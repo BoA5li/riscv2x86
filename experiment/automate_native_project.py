@@ -86,9 +86,13 @@ def main(argv=None):
     api_assess.add_argument('--complete-api', action='store_true', help='finish the same original API task when runtime is required')
     api_assess.add_argument('--output', required=True)
     api_assess.add_argument('--resume', action='store_true')
+    api_assess.add_argument('--l3-registry', help='existing seed L3 capability-registry descriptor; environment must match the checked project')
     api_inventory = sub.add_parser('api-inventory', help='inventory all findings in registered checked project contexts')
     api_inventory.add_argument('--preflight', action='append', required=True)
     api_inventory.add_argument('--output', required=True)
+    api_tasks = sub.add_parser('api-tasks', help='build original executable corpus tasks from checked registered preflights')
+    api_tasks.add_argument('--inventory', required=True)
+    api_tasks.add_argument('--output', required=True)
     api_eval = sub.add_parser('api-evaluation-request', help='connect a checked typed entry to the original requirement-driven L2 registry')
     api_eval.add_argument('--l2-result', required=True)
     api_eval.add_argument('--output', required=True)
@@ -96,7 +100,7 @@ def main(argv=None):
         origin = command.add_mutually_exclusive_group(required=True)
         origin.add_argument('--spec', help='checked original-project-evaluation contract')
         origin.add_argument('--progress', help='checked diagnostic progress; discover project and reuse existing builds')
-    for command in (run, resume, formal, build, check, timings, evidence, replan, api_inspect, api_run, api_request, api_full, api_replay, api_eval, api_batch, api_assess, api_inventory):
+    for command in (run, resume, formal, build, check, timings, evidence, replan, api_inspect, api_run, api_request, api_full, api_replay, api_eval, api_batch, api_assess, api_inventory, api_tasks):
         command.add_argument('--profile-output', help='new diagnostic JSON file outside the evidence output directory')
         command.add_argument('--verification-cache-mib', type=int, default=256,
                              help='operation-local pure-derivation budget; 0 disables reuse')
@@ -135,15 +139,18 @@ def execute(args):
             path = project.request(api_refs['spec']['path'], args.output,
                 refs['applicability']['path'], api_l2_result=args.l2_result)
             print(json.dumps({'request': str(path), 'semanticApproval': False})); return 0
+        if args.operation == 'api-tasks':
+            from riscv2x86_py import native_inventory_tasks
+            print(json.dumps(native_inventory_tasks.acquire(args.inventory, args.output))); return 0
         if args.operation == 'api-inventory':
             print(json.dumps(instance_inventory.acquire(args.preflight, args.output))); return 0
         if args.operation == 'api-assess':
             if args.complete_api:
                 if args.campaign_result: raise ValueError('API_ASSESS_EXPLICIT_OR_AUTOMATIC_RUNTIME_REQUIRED')
-                value = api_assessment.complete(args.preflight, args.output, resume=args.resume)
+                value = api_assessment.complete(args.preflight, args.output, resume=args.resume, l3_registry=args.l3_registry)
             else:
                 value = api_assessment.acquire(args.preflight, args.output,
-                    campaign_path=args.campaign_result, resume=args.resume)
+                    campaign_path=args.campaign_result, resume=args.resume, l3_registry=args.l3_registry)
             print(json.dumps(value))
             return 0 if value['evaluationStatus'] == 'verified' else 1
         if args.operation == 'api-corpus':
@@ -212,6 +219,9 @@ def execute(args):
         if args.operation == 'check':
             from riscv2x86_py import native_project_l2 as typed_l2
             schema = project.d.read(args.input).get('schemaVersion')
+            from riscv2x86_py import native_inventory_tasks
+            if schema == native_inventory_tasks.SCHEMA:
+                print(json.dumps(native_inventory_tasks.check(args.input))); return 0
             if schema == instance_inventory.SCHEMA:
                 print(json.dumps(instance_inventory.check(args.input))); return 0
             if schema == api_assessment.RESULT:

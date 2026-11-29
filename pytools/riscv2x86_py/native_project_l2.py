@@ -210,7 +210,12 @@ def registry_descriptor(config, fragment_ids, manifest, report, resolved):
     else:
         from .native_project_shell import effect_config, PROVIDER as SHELL_PROVIDER
         shell_config = effect_config(config)
-        for key in ('workDirectory', 'replayDirectory', 'compilerEliminationDirectory'):
+        # RTL/object erasure are the SAME source/target/profile/instance
+        # subject, independent of observation dimension. Their original
+        # inspectors recheck live recipes, bytes and subjects on every call.
+        # Share those retained compiler runs, never a validity decision. Keep
+        # operand and shell executions/evidence in separate directories.
+        for key in ('workDirectory', 'replayDirectory'):
             if key in shell_config: shell_config[key] += '-shell'
         descriptor['config']['environmentCapabilities'].append('shell_observation')
         descriptor['config']['providers'].append({

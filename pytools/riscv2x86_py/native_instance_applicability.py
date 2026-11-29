@@ -13,7 +13,7 @@ from . import project_native_binding as binding
 from .native_context_bridge import validated_input
 from .native_external_providers import checked
 from .compiler_native_instance_binding import _nodes
-from .native_integer_contracts import term
+from .native_integer_contracts import term, integer_type, builtin_contract
 
 
 def constant(node):
@@ -27,6 +27,15 @@ def constant(node):
     if op=='!':return int(not constant(args[0]))
     if op=='&&':return int(bool(constant(args[0])) and bool(constant(args[1])))
     if op=='||':return int(bool(constant(args[0])) or bool(constant(args[1])))
+    if op in ('*', '>>'):
+        # These are the unsigned operations admitted by the ORIGINAL typed
+        # term builder. Do not extend signed arithmetic/shift semantics here.
+        typ = node['type']
+        if typ['signed']: raise ValueError('UNSIGNED_CONSTANT_OPERATION_REQUIRED')
+        left, right = map(constant, args)
+        if op == '*': return (left * right) % (1 << typ['bits'])
+        if not 0 <= right < typ['bits']: raise ValueError('SHIFT_RANGE')
+        return left >> right
     left,right=map(constant,args) if len(args)==2 else (None,None)
     if op in ('==','!=','<','<=','>','>='):
         return int({'==':left==right,'!=':left!=right,'<':left<right,'<=':left<=right,
@@ -35,17 +44,36 @@ def constant(node):
 
 
 def guard_value(node,path,proofs,model):
+    def literal(value, number):
+        integer_type(value, model)
+        return {'kind': 'IntegerLiteral', 'type': deepcopy(value['type']), 'value': str(number)}
     def substitute(value,current):
+        children = value.get('inner', [])
+        if (value.get('kind') == 'BinaryOperator' and value.get('opcode') in ('&&', '||')
+                and len(children) == 2):
+            if integer_type(value, model) != {'bits': int(model['__SIZEOF_INT__'])*8, 'signed': True}:
+                raise ValueError('NATIVE_INTEGER_PREDICATE_RESULT_TYPE_INVALID')
+            left = substitute(children[0], [*current, 0])
+            truth = bool(constant(term(left, model, lambda ref: ref)))
+            if (value['opcode'] == '&&' and not truth) or (value['opcode'] == '||' and truth):
+                # C does not evaluate the right operand. In particular, do not
+                # demand witnesses for an unevaluated call or volatile read.
+                return literal(value, int(truth))
+            right = substitute(children[1], [*current, 1])
+            return literal(value, int(bool(constant(term(right, model, lambda ref: ref)))))
         if value.get('kind')=='CallExpr':
             proof=proofs.get(tuple(current));contract=proof.get('contract',{}) if proof else {}
-            if (contract.get('operation')!='compiler-integer-literal-constant-query'
-                    or type(contract.get('result')) is not int
-                    or contract.get('result')!=1
-                    or contract.get('requiredWitness')!='source-and-target-compiler-static-assert'):
-                raise ValueError('COMPILER_QUERY_WITNESS_REQUIRED')
-            # This is a conditional analysis under the RECORDED contract, not
-            # verification of the witness or permission to change the program.
-            return {'kind':'IntegerLiteral','type':value['type'],'value':'1'}
+            if (contract.get('operation')=='compiler-integer-literal-constant-query'
+                    and type(contract.get('result')) is int
+                    and contract.get('result')==1
+                    and contract.get('requiredWitness')=='source-and-target-compiler-static-assert'):
+                return literal(value, 1)
+            # Reuse the original declaration-bound branch-hint value rule;
+            # this says nothing about physical prediction or L3 intent.
+            actual = builtin_contract(value, model, lambda ref: ref)
+            if actual['operation'] == 'typed-value-with-branch-expectation':
+                return literal(value, constant(actual['result']))
+            raise ValueError('COMPILER_QUERY_WITNESS_REQUIRED')
         result=deepcopy(value)
         result['inner']=[substitute(child,[*current,i]) for i,child in enumerate(value.get('inner',[]))]
         return result

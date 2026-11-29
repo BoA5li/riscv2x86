@@ -528,6 +528,19 @@ def _environment_provenance(
     }
 
 
+def _native_l3_requirements(request, report_path):
+    # The same checked captured-project/report ingress owns both requirement
+    # dimensions. Native reports are external audited receipts, not staged
+    # report sidecars. Ordinary staged evaluation keeps its original checks.
+    template = getattr(request, 'runtime_registry_template', {})
+    if not isinstance(template, Mapping) or 'L3' not in template.get('validators', {}):
+        return None
+    if _native_l2_requirements(request, report_path) is None:
+        return None
+    from .l3_intent_requirements import classify_l3_requirements
+    return classify_l3_requirements(json.loads(report_path.read_text(encoding='utf-8'))).to_dict()
+
+
 def _native_l2_requirements(request, report_path):
     """Only independently audited native reports use explicit native manifests.
 
@@ -867,7 +880,8 @@ def run_evaluation(
             if effective_plan.profile in {ValidationProfile.MICROARCH, ValidationProfile.MICROARCH_DIAGNOSTIC}:
                 from .l3_intent_requirements import parse_l3_requirement_manifest
                 sidecar = report.with_name(report.name + ".l3-requirements.json")
-                if sidecar.is_file():
+                l3_manifest = _native_l3_requirements(request, report)
+                if l3_manifest is None and sidecar.is_file():
                     l3_manifest = parse_l3_requirement_manifest(
                         json.loads(sidecar.read_text(encoding="utf-8"))
                     ).to_dict()
@@ -1115,8 +1129,8 @@ def _translation_evaluation_linkage(
         from .requirement_staging import read_staged_requirements
         l2_requirements = read_staged_requirements(report_path)["l2"]
     l3_path = report_path.with_name(report_path.name + ".l3-requirements.json")
-    l3_requirements: object = None
-    if l3_path.is_file():
+    l3_requirements: object = _native_l3_requirements(request, report_path)
+    if l3_requirements is None and l3_path.is_file():
         from .requirement_staging import read_staged_requirements
         l3_requirements = read_staged_requirements(report_path)["l3"]
     requirement_by_finding = {
