@@ -33,6 +33,7 @@ jobs:
         run: >-
           python -m pytest -q -rs --junitxml=phase214-tests.xml
           pytools/tests/test_phase214_comparison_contracts.py
+          pytools/tests/test_l2_program_evidence.py
           pytools/tests/test_phase213_scoped_acquisition.py
           pytools/tests/test_phase212_typed_shell.py
           pytools/tests/test_automatic_l2_effect.py

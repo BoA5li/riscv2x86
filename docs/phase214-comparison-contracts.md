@@ -12,6 +12,9 @@
 当前源排除实例应进入原提供者的适用性判定后保留拒绝，不能得到执行覆盖通过。
 有限过程匹配、记录检查通过、合同适配成功都不能替代上述证明。
 
+同时修复原程序级 L2 证据消费者的兼容接入：非工程的旧上下文没有工程运行时目录时，
+仍必须走原 staged-requirements 检查，不授予工程报告豁免。新增该路线原有回归。
+
 本轮不能通过只修改旧收据来复用结果。包源码改变验证器身份，需要新目录重跑原链。
 旧 Phase208 结果仅用于恢复原输入选择。不要强制改变待测程序中的分支。
 
@@ -44,7 +47,7 @@ printf 'PHASE214_PARENT=%s\n' "$PHASE214_PARENT"
 
 ### 2. 完整回归
 
-从随分支登记的 CI 清单读取全部 33 个测试文件，不改变被测比较策略。
+从随分支登记的 CI 清单读取全部 34 个测试文件，不改变被测比较策略。
 
 ```bash
 python3 - <<'PY' > "$PHASE214_PARENT/regression.log" 2>&1
@@ -56,7 +59,7 @@ from pathlib import Path
 root = Path(os.environ["PHASE214_TOOLING"])
 workflow = root / ".github/workflows/phase214-comparison-contracts.yml"
 paths = re.findall(r"^          (pytools/tests/\S+\.py)$", workflow.read_text(), re.M)
-if len(paths) != 33 or not all((root / p).is_file() for p in paths):
+if len(paths) != 34 or not all((root / p).is_file() for p in paths):
     raise SystemExit("Regression selection invalid")
 raise SystemExit(subprocess.call([sys.executable, "-m", "pytest", "-q", "-rs", *[str(root / p) for p in paths]]))
 PY

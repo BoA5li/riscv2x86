@@ -165,3 +165,18 @@ def test_live_contract_dependencies_are_rechecked(generated):
     path = Path(config['semanticProfilePath']); old = path.read_bytes()
     path.write_bytes(old + b' ')
     with pytest.raises(ValueError): comparisons.validate(config)
+
+
+def test_legacy_context_has_no_native_requirement_exemption():
+    from types import SimpleNamespace
+    assert evaluation._native_l2_requirements(SimpleNamespace(), Path('/unused-report')) is None
+    with pytest.raises(ValueError, match='REGISTRY_INVALID'):
+        evaluation._native_l2_requirements(
+            SimpleNamespace(runtime_registry_template=True), Path('/unused-report'))
+
+
+def test_inner_original_resolver_does_not_silently_accept_policy_extensions(generated):
+    _, _, config, _ = generated
+    from riscv2x86_py.validation_runtime_registry import _requirement_driven_l2_validator
+    with pytest.raises(ValueError, match='registry config is malformed'):
+        _requirement_driven_l2_validator(config, runners([]))

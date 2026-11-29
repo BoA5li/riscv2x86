@@ -288,8 +288,7 @@ def _requirement_driven_l2_validator(
                 "fragmentId", "semanticProfileSource", "providerSelectionUnit",
                 "environmentCapabilities", "environmentExecutionProfiles",
                 "executionProfile", "resolvedPlanPath", "providers"}
-    if (set(config) not in (expected, expected | {"comparisonContract"})
-            or config.get("schemaVersion") != L2_REQUIREMENT_DRIVEN_REGISTRY_SCHEMA):
+    if set(config) != expected or config.get("schemaVersion") != L2_REQUIREMENT_DRIVEN_REGISTRY_SCHEMA:
         raise ValueError("requirement-driven L2 registry config is malformed")
     manifest_path = config.get("requirementManifestPath")
     semantic_profile_path = config.get("semanticProfilePath")
