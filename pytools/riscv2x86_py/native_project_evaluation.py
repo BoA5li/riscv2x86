@@ -514,6 +514,7 @@ def request_payload(spec_path, output, applicability_path=None, *, api_l2_result
     from .evaluation import EVALUATION_REQUEST_SCHEMA, evaluation_request_from_dict
     from .translation_validation import validation_plan_from_dict, target_environment_from_dict
     from .validation_runtime_registry import VALIDATION_RUNTIME_REGISTRY_SCHEMA
+    from .native_project_comparison import PROCESS_POLICY
     spec = check(spec_path); run = route.check_run(spec['run']['path'])
     root = Path(output).resolve()
     plan = root / 'validation-plan.json'; env = root / 'environment.json'
@@ -550,7 +551,7 @@ def request_payload(spec_path, output, applicability_path=None, *, api_l2_result
                    'config': {'specPath': str(Path(spec_path).resolve()), 'level': level,
                               'workDirectory': '${WORK_DIR}/project-${ATTEMPT_ID}-' + level}} for level in ('L0', 'L1')}},
            'translationArtifacts': {}, **builders, 'translationCommand': [],
-           'comparisonPolicy': 'exit-code-stdout-stderr-exact-bytes.v1',
+           'comparisonPolicy': PROCESS_POLICY,
            'validationUnit': 'program', 'validationGroupId': '', 'selectedAttemptIds': []}
     if applicability_path is not None:
         from .native_original_applicability import check as check_applicability
@@ -583,6 +584,9 @@ def request_payload(spec_path, output, applicability_path=None, *, api_l2_result
         # An ordinary requirement-driven original registry. Other dimensions
         # remain required and cannot be replaced by finite API observations.
         raw['runtimeRegistryTemplate']['validators']['L2'] = d.read(l2['registryDescriptor']['path'])
+    from .native_project_comparison import contract
+    l2_config = raw['runtimeRegistryTemplate']['validators']['L2']['config']
+    l2_config['comparisonContract'] = contract(spec_path, spec['projectEvaluationIdentity'], l2_config)
     evaluation_request_from_dict(raw); validation_plan_from_dict(plan_value); target_environment_from_dict(env_value)
     return {'validation-plan.json': plan_value, 'environment.json': env_value,
             'l2-requirements.json': requirements, 'request.json': raw}

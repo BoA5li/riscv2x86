@@ -43,6 +43,9 @@ def contracts(request_path):
     for level, descriptor in request.runtime_registry_template.get('validators', {}).items():
         if isinstance(descriptor, dict) and descriptor.get('type') == 'requirement-driven':
             config = descriptor['config']
+            if 'comparisonContract' in config:
+                from .native_project_comparison import validate
+                validate(config)
             templates = [p for p in config.get('providers', [])
                          if p.get('validatorType') in ('automatic-l2-operand-differential',
                                                        'automatic-l2-effect-differential')
@@ -228,7 +231,11 @@ def typed_l2_context(result, request, work, attempt):
     variables.update(ATTEMPT_ID=attempt['attemptArtifactId'], FRAGMENT_ID=artifact.fragment_id,
                      TRANSLATION_ID=artifact.identity)
     descriptor = request.runtime_registry_template['validators']['L2']
-    return artifact, original._replace(descriptor['config'], variables)
+    config = original._replace(descriptor['config'], variables)
+    if 'comparisonContract' in config:
+        from .native_project_comparison import validate
+        validate(config)
+    return artifact, config
 
 
 def check_typed_l2_layer(layer, artifact, config, work):
