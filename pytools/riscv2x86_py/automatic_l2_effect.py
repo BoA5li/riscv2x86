@@ -721,7 +721,12 @@ def _sample_traces_match(source, target):
         [dict((k, v) for k, v in item.items() if k not in ignored) for item in target]
 
 
-def build_auto_l2_effect_validator(config: Mapping[str, object]):
+def build_auto_l2_effect_validator(config: Mapping[str, object], *, readback=False):
+    if config.get('mode') == 'typed-project-register-shell':
+        from .native_project_shell import build_validator
+        return build_validator(config, readback=readback)
+    if readback:
+        raise ValueError('L2_EFFECT_READBACK_PROJECT_ENTRY_REQUIRED')
     expected = {"schemaVersion", "mode", "sourcePath", "sourceDigest", "targetPath",
                 "targetDigest", "translatedReport", "functions", "workDirectory",
                 "replayDirectory", "timeoutSeconds", "qemuBinary"}

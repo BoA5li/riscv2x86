@@ -59,7 +59,11 @@ def check_inputs(path):
 
 
 def request_arguments(inputs):
-    return {'api_l2_result': inputs['apiL2']['path'] if inputs['apiL2'] else None}
+    if inputs['apiL2'] is not None:
+        return {'api_l2_result': inputs['apiL2']['path']}
+    preflight = d.read(inputs['preflight']['path'])
+    d.verify_snapshot(preflight['request'])
+    return {'api_entry_request': preflight['request']['path']}
 
 
 def layer_accounting(facts, required_levels):

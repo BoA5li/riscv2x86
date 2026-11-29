@@ -31,20 +31,25 @@ def inspect(project_identity, references):
     refs = [references['project'], *references['builds'].values()]
     if references['machineInventory'] is not None: refs.append(references['machineInventory'])
     for ref in refs: d.verify_snapshot(ref)
-    spec = project.check(references['project']['path'])
-    if spec['projectEvaluationIdentity'] != project_identity:
-        raise ValueError('PROGRAM_EVIDENCE_PROJECT_MISMATCH')
-    builds = api.current_builds(spec, {'builds': references['builds']})
-    for side, build in builds.items():
-        if build_reference(build['program']) != references['builds'][side]:
-            raise ValueError('PROGRAM_EVIDENCE_BUILD_LOCATION_MISMATCH')
     kinds = ['recorded-project-builds']
     if references['machineInventory'] is not None:
         from .program_machine_inventory import check
+        # The original inventory checker already checks the project and both
+        # canonical build receipts. Consume that exact dependency graph once,
+        # rather than traversing it once here and again inside check(). This
+        # is no cache: every public inspect still runs the live checker.
         inventory = check(references['machineInventory']['path'])
         if (inventory['project'] != references['project'] or inventory['builds'] != references['builds']
                 or inventory['facts']['projectEvaluationIdentity'] != project_identity):
             raise ValueError('PROGRAM_EVIDENCE_INVENTORY_BINDING_MISMATCH')
         kinds.append('bounded-machine-inventory')
+    else:
+        spec = project.check(references['project']['path'])
+        if spec['projectEvaluationIdentity'] != project_identity:
+            raise ValueError('PROGRAM_EVIDENCE_PROJECT_MISMATCH')
+        builds = api.current_builds(spec, {'builds': references['builds']})
+        for side, build in builds.items():
+            if build_reference(build['program']) != references['builds'][side]:
+                raise ValueError('PROGRAM_EVIDENCE_BUILD_LOCATION_MISMATCH')
     for ref in refs: d.verify_snapshot(ref)
     return kinds

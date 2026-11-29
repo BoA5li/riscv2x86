@@ -99,6 +99,50 @@ def configuration(api_result, output):
     return value, inputs, spec, translation, report, config
 
 
+def entry_descriptor(spec_path, request_path, applicability_path, manifest, resolved):
+    """Bind a checked typed request to the ORIGINAL formal builds, lazily.
+
+    No API success is required to declare a provider. Its original entry
+    backend checks the actual build receipts and instance admission when run.
+    L0/L1 and all runtime/noninterference preconditions remain mandatory.
+    """
+    spec, request, selected, _, _ = api.request_context(spec_path, request_path)
+    from .native_original_applicability import check as check_applicability
+    app = check_applicability(applicability_path)
+    if app['project'] != d.snapshot(spec_path):
+        raise ValueError('L2_TYPED_ENTRY_APPLICABILITY_PROJECT_MISMATCH')
+    run = d.read(spec['run']['path']); translation = d.read(run['translation']['path'])
+    report = d.read(translation['report']['path'])
+    rows = selected_findings(report, selected)
+    cfg = {'schemaVersion': 'riscv2x86.auto-l2-operand-runner.v1',
+        'translatedReport': translation['report']['path'], 'functions': report['functions'],
+        'workDirectory': '${WORK_DIR}/project-typed-L2/${ATTEMPT_ID}',
+        'replayDirectory': '${REPLAY_DIR}/${ATTEMPT_ID}-project-typed-L2',
+        'compilerEliminationDirectory': '${WORK_DIR}/project-typed-L2/${ATTEMPT_ID}/compiler-elimination',
+        'timeoutSeconds': spec['timeoutSeconds'], 'seed': 0, 'qemuBinary': spec['qemu']['path'],
+        'typedProjectEntry': {'specPath': str(Path(spec_path).resolve()),
+            'requestPath': str(Path(request_path).resolve()),
+            'applicabilityPath': str(Path(applicability_path).resolve()),
+            'sourceBuild': '${SOURCE_ARTIFACT_PATH}.project/result.json',
+            'targetBuild': '${TARGET_ARTIFACT_PATH}.project/result.json'}}
+    for side in api.SIDES:
+        cfg[side + 'Path'] = '${' + side.upper() + '_PATH}'
+        cfg[side + 'Digest'] = project.expected_input_digest(spec, side)
+    return registry_descriptor(cfg, [(f['fragment']['id']) for _, f in rows],
+        manifest, translation['report']['path'], resolved)
+
+
+def check_entry_template(provider, registry_config):
+    """Validate only the exact original formal-build template, never any '$' path."""
+    cfg = provider['config']; typed = cfg['typedProjectEntry']
+    expected = entry_descriptor(typed['specPath'], typed['requestPath'], typed['applicabilityPath'],
+        registry_config['requirementManifestPath'], registry_config['resolvedPlanPath'])
+    matches = [p for p in expected['config']['providers'] if p['providerId'] == provider['providerId']]
+    if len(matches) != 1 or matches[0] != provider:
+        raise ValueError('ORIGINAL_TYPED_L2_FORMAL_BUILD_TEMPLATE_MISMATCH')
+    return {key: typed[key] for key in ('specPath', 'requestPath', 'applicabilityPath')}
+
+
 def selected_findings(report, selected):
     """Select by compiler INSTANCE identity; names never grant membership."""
     identities = selected['instanceBindingIdentities']
@@ -141,6 +185,19 @@ def registry_descriptor(config, fragment_ids, manifest, report, resolved):
     if config is None:
         descriptor['config']['providers'] = []
         descriptor['config']['environmentCapabilities'] = []
+    else:
+        from .native_project_shell import effect_config, PROVIDER as SHELL_PROVIDER
+        shell_config = effect_config(config)
+        for key in ('workDirectory', 'replayDirectory', 'compilerEliminationDirectory'):
+            if key in shell_config: shell_config[key] += '-shell'
+        descriptor['config']['environmentCapabilities'].append('shell_observation')
+        descriptor['config']['providers'].append({
+            'providerId': SHELL_PROVIDER, 'supportedDimensions': ['shell_semantics'],
+            'supportedPatterns': ['scalar'], 'requiredCapabilities': ['shell_observation'],
+            'executionProfiles': ['rv64gc-user-to-x86_64-user'], 'bindingKind': 'automatic',
+            'validatorType': 'automatic-l2-effect-differential',
+            'configSchemaVersion': shell_config['schemaVersion'], 'config': shell_config,
+            'fragmentIds': sorted(fragment_ids)})
     return descriptor
 
 
@@ -206,6 +263,19 @@ def derive(root, *, readback, checking_path=None):
             dimension='logical_operands', provider_id=PROVIDER) if layer.status is ValidationStatus.VERIFIED else (None, ()))
         if layer.status is ValidationStatus.VERIFIED and (closure is None or closure_reasons):
             raise ValueError('L2_TYPED_ORIGINAL_EVIDENCE_CLOSURE_REJECTED:' + ','.join(closure_reasons))
+        shell_layer = None; shell_closure = None
+        if layer.status is ValidationStatus.VERIFIED:
+            from .native_project_shell import build_validator, effect_config
+            # Reuse the SAME retained execution through original readback;
+            # shell proof/visit checks add a distinct dimension, not a rerun.
+            shell_layer = build_validator(effect_config(cfg), readback=readback, operand_readback=True)(
+                level=ValidationLevel.L2, comparison_policy=ARCHITECTURAL_COMPARISON_POLICY,
+                translation_artifact=artifact, l2_provider_id=PROVIDER)
+            if shell_layer.status is ValidationStatus.VERIFIED:
+                shell_closure, shell_reasons = validated_provider_evidence(json.loads(shell_layer.detail),
+                    artifact, dimension='shell_semantics', provider_id=PROVIDER)
+                if shell_closure is None or shell_reasons:
+                    raise ValueError('L2_TYPED_SHELL_EVIDENCE_CLOSURE_REJECTED')
         rows.append({'findingId': key, 'fragmentId': fragment_id, 'translationArtifactIdentity': artifact.identity,
             'typedEntryIdentity': entry['entryIdentity'], 'operandAuthorityReady': detail['operandAuthorityReady'],
             'authorityReasonCode': detail['authorityReasonCode'], 'sourceConditionExcluded': excluded,
@@ -213,6 +283,9 @@ def derive(root, *, readback, checking_path=None):
             'authorityDiagnostic': (finding.get('approvalArtifact') or {}).get('l2ScalarAuthorityFailure'),
             'status': layer.status.value, 'evidenceIdentity': layer.evidence_identity, 'detail': detail,
             'logicalOperandEvidenceChecked': closure is not None,
+            'shellSemanticsEvidenceChecked': shell_closure is not None,
+            'shellStatus': shell_layer.status.value if shell_layer else 'not_run',
+            'shellDetail': json.loads(shell_layer.detail) if shell_layer else None,
             'canonicalInstructionCoverageVerified': False})
     if not rows: raise ValueError('L2_TYPED_SELECTED_TRANSLATION_ARTIFACT_REQUIRED')
     manifest = classify_l2_requirements(report)

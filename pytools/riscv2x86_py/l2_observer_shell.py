@@ -17,6 +17,12 @@ RULE = 'scalar-register-whole-statement-normal-call-v2'
 _SHA = re.compile(r'sha256:[0-9a-f]{64}')
 
 
+def source_shell_identity(fragment):
+    return identity({key: fragment.get(key) for key in (
+        'outputs', 'inputs', 'clobbers', 'isVolatile', 'gotoLabels',
+        'hasAsmGoto', 'hasExternalControlFlow', 'hasNonLocalControlDependency')})
+
+
 @dataclass(frozen=True)
 class ObserverShellCompatibilityDecision:
     fragment_id: str
@@ -167,13 +173,10 @@ def assess_observer_shell(finding, compiler_boundary, boundary, graph, statement
     if not isinstance(replacement, str) or not replacement:
         reasons.add('L2_OBSERVER_TARGET_REPLACEMENT_MISSING')
         replacement = ''
-    shell_payload = {key: fragment.get(key) for key in (
-        'outputs', 'inputs', 'clobbers', 'isVolatile', 'gotoLabels',
-        'hasAsmGoto', 'hasExternalControlFlow', 'hasNonLocalControlDependency')}
     return ObserverShellCompatibilityDecision(
         boundary.fragment_id, compiler_boundary['sourceDigest'],
         compiler_boundary['boundaryIdentity'], boundary.boundary_identity, graph.graph_identity,
-        str(approval.get('proofIdentity', '')), effect_id, shell_id, identity(shell_payload),
+        str(approval.get('proofIdentity', '')), effect_id, shell_id, source_shell_identity(fragment),
         identity({'replacement': replacement, 'begin': before, 'end': after}), renderer_id,
         authority_id, relation_set_id,
         (before, after), tuple(sorted(classes)), tuple(sorted(reasons)))

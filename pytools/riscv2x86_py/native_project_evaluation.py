@@ -509,7 +509,7 @@ def factory(config):
     return validator
 
 
-def request_payload(spec_path, output, applicability_path=None, *, api_l2_result=None):
+def request_payload(spec_path, output, applicability_path=None, *, api_l2_result=None, api_entry_request=None):
     """Produce a real ORIGINAL EvaluationRequest; no manually fabricated template."""
     from .evaluation import EVALUATION_REQUEST_SCHEMA, evaluation_request_from_dict
     from .translation_validation import validation_plan_from_dict, target_environment_from_dict
@@ -564,6 +564,13 @@ def request_payload(spec_path, output, applicability_path=None, *, api_l2_result
     raw['runtimeRegistryTemplate']['validators']['L2'] = planning_descriptor(
         root / 'l2-requirements.json', translation['report']['path'],
         '${REPLAY_DIR}/${ATTEMPT_ID}-project-L2-plan.json')
+    if api_entry_request is not None:
+        if applicability_path is None or api_l2_result is not None:
+            raise ValueError('PROJECT_TYPED_ENTRY_SINGLE_AUTHORITY_REQUIRED')
+        from .native_project_l2 import entry_descriptor
+        raw['runtimeRegistryTemplate']['validators']['L2'] = entry_descriptor(
+            spec_path, api_entry_request, applicability_path, root / 'l2-requirements.json',
+            '${REPLAY_DIR}/${ATTEMPT_ID}-project-L2-plan.json')
     if api_l2_result is not None:
         from . import native_project_l2 as typed_l2
         l2 = typed_l2.check(api_l2_result)
@@ -581,19 +588,22 @@ def request_payload(spec_path, output, applicability_path=None, *, api_l2_result
             'l2-requirements.json': requirements, 'request.json': raw}
 
 
-def request(spec_path, output, applicability_path=None, *, api_l2_result=None):
-    payload = request_payload(spec_path, output, applicability_path, api_l2_result=api_l2_result)
+def request(spec_path, output, applicability_path=None, *, api_l2_result=None, api_entry_request=None):
+    payload = request_payload(spec_path, output, applicability_path, api_l2_result=api_l2_result,
+                              api_entry_request=api_entry_request)
     root = Path(output).resolve(); root.mkdir()
     for name, value in payload.items(): write(root / name, value)
-    check_request(root / 'request.json', spec_path, applicability_path, api_l2_result=api_l2_result)
+    check_request(root / 'request.json', spec_path, applicability_path, api_l2_result=api_l2_result,
+                  api_entry_request=api_entry_request)
     return root / 'request.json'
 
 
-def check_request(path, spec_path, applicability_path=None, *, api_l2_result=None):
+def check_request(path, spec_path, applicability_path=None, *, api_l2_result=None, api_entry_request=None):
     """Rederive all contracts without overwriting or executing anything."""
     path = Path(path).resolve(strict=True)
     if path.name != 'request.json': raise ValueError('PROJECT_REQUEST_NAME_INVALID')
-    expected = request_payload(spec_path, path.parent, applicability_path, api_l2_result=api_l2_result)
+    expected = request_payload(spec_path, path.parent, applicability_path, api_l2_result=api_l2_result,
+                               api_entry_request=api_entry_request)
     for name, value in expected.items():
         # These are exclusively generated contracts, so their original byte
         # representation is known. Do not lose companion-file mutations when

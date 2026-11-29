@@ -44,14 +44,20 @@ def contracts(request_path):
         if isinstance(descriptor, dict) and descriptor.get('type') == 'requirement-driven':
             config = descriptor['config']
             for index, provider in enumerate(config.get('providers', [])):
-                if provider.get('validatorType') != 'automatic-l2-operand-differential': continue
+                if provider.get('validatorType') not in ('automatic-l2-operand-differential',
+                                                         'automatic-l2-effect-differential'): continue
                 typed = provider.get('config', {}).get('typedProjectEntry')
                 if typed is None: continue
                 from .native_project_l2_entry import ProjectEntry
-                ProjectEntry(provider['config'])  # original checked project ingress
+                if any('${' in path for path in typed.values()):
+                    from .native_project_l2 import check_entry_template
+                    paths = check_entry_template(provider, config)
+                else:
+                    ProjectEntry(provider['config'])  # original checked project ingress
+                    paths = typed
                 # Pin only schema-defined dependencies; never guess paths by
                 # scanning arbitrary strings in an execution template.
-                paths = {**typed, 'report': provider['config']['translatedReport'],
+                paths = {**paths, 'report': provider['config']['translatedReport'],
                          'requirements': config['requirementManifestPath']}
                 for name, path in paths.items():
                     if not Path(path).is_absolute():
@@ -176,6 +182,72 @@ def check_original_result(result, request, work):
             raise ValueError('ORIGINAL_EVALUATION_PROGRAM_CHANGED:' + side)
     summary(result)
     check_project_machine_inventory(result, request, work)
+    check_typed_l2_records(result, request, work)
+
+
+def check_typed_l2_records(result, request, work):
+    """Reproduce typed child results from retained executions, without tools.
+
+    The original provider reader first audits central dimension closure. Child
+    configs must then match the actual request, not a resealed invocation index.
+    """
+    descriptor = request.runtime_registry_template.get('validators', {}).get('L2', {})
+    if descriptor.get('type') != 'requirement-driven': return
+    providers = descriptor['config']['providers']
+    if not any(p.get('config', {}).get('typedProjectEntry') for p in providers): return
+    if not any(layer['level'] == 'L2' for attempt in result['attempts']
+               for layer in (attempt.get('validation') or {}).get('layers', [])):
+        return  # Build/L0/L1 refusal may legitimately have no program artifact.
+    from .l2_results import L2FragmentResult
+    from .l2_provider_artifacts import read_provider_evidence, raw_result
+    from .translation_validation import translation_artifact_from_dict, ValidationLevel
+    from .l1_differential import ARCHITECTURAL_COMPARISON_POLICY
+    work = Path(work).resolve()
+    variables = {'WORK_DIR': str(work), 'REPLAY_DIR': str(work / 'replay'),
+        'SOURCE_PATH': str(Path(request.source_root) / request.source_relative_path),
+        'TARGET_PATH': str(work / 'candidate-staging' / request.target_relative_path),
+        'TRANSLATED_REPORT': request.translated_report, 'ATTEMPT_ARCHIVE': request.attempt_archive}
+    for side in ('source', 'target'):
+        program = result[side + 'ProgramArtifact']
+        if program is None: raise ValueError('ORIGINAL_TYPED_L2_PROGRAM_ARTIFACT_REQUIRED')
+        variables[side.upper() + '_ARTIFACT_PATH'] = program['artifact_path']
+        variables[side.upper() + '_ARTIFACT_DIGEST'] = program['artifact_digest']
+    for attempt in result['attempts']:
+        layers = [l for l in (attempt.get('validation') or {}).get('layers', []) if l['level'] == 'L2']
+        if not layers: continue
+        artifact = translation_artifact_from_dict(attempt['translationArtifact'])
+        context = {**variables, 'ATTEMPT_ID': attempt['attemptArtifactId'],
+                   'FRAGMENT_ID': artifact.fragment_id, 'TRANSLATION_ID': artifact.identity}
+        config = original._replace(descriptor['config'], context)
+        for layer in layers:
+            fragment = L2FragmentResult.from_dict(json.loads(layer['detail']))
+            if (layer['status'] != fragment.status.value
+                    or layer['evidenceIdentity'] != fragment.evidence_identity):
+                raise ValueError('ORIGINAL_TYPED_L2_LAYER_RESULT_MISMATCH')
+            if fragment.provider_evidence_index is None:
+                if layer['status'] == 'verified': raise ValueError('ORIGINAL_TYPED_L2_INVOCATIONS_REQUIRED')
+                continue
+            records = read_provider_evidence(fragment, case_root=Path(config['resolvedPlanPath']).parent)
+            for record in records:
+                provider = record['providerDefinition']
+                matches = [p for p in config['providers'] if p['providerId'] == record['providerId']]
+                if len(matches) != 1 or provider != matches[0]:
+                    raise ValueError('ORIGINAL_TYPED_L2_PROVIDER_REQUEST_MISMATCH')
+                if not provider['config'].get('typedProjectEntry'): continue
+                for key in ('workDirectory', 'replayDirectory'):
+                    if not Path(provider['config'][key]).resolve().is_relative_to(work):
+                        raise ValueError('ORIGINAL_TYPED_L2_REPLAY_PATH_INVALID')
+                if provider['validatorType'] == 'automatic-l2-operand-differential':
+                    from .automatic_l2_operand import build_auto_l2_operand_validator
+                    runner = build_auto_l2_operand_validator(provider['config'], readback=True)
+                elif provider['validatorType'] == 'automatic-l2-effect-differential':
+                    from .automatic_l2_effect import build_auto_l2_effect_validator
+                    runner = build_auto_l2_effect_validator(provider['config'], readback=True)
+                else: raise ValueError('ORIGINAL_TYPED_L2_READBACK_PROVIDER_UNSUPPORTED')
+                fresh = runner(level=ValidationLevel.L2, comparison_policy=ARCHITECTURAL_COMPARISON_POLICY,
+                    translation_artifact=artifact, l2_provider_id=provider['providerId'])
+                if raw_result(fresh) != record['reportedResult']:
+                    raise ValueError('ORIGINAL_TYPED_L2_EXECUTION_REDERIVATION_MISMATCH')
 
 
 def check_project_machine_inventory(result, request, work):
