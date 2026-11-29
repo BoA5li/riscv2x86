@@ -10,14 +10,14 @@ import os
 from pathlib import Path
 import re
 
-from .verification_session import measured
+from .verification_session import measured, ContentBytes
 from .native_audit_evidence import strict_json
 from .native_dependency_inventory import checked_records
 from .native_elf_runtime import parse
 from .native_experiment_driver import command
 from .native_external_providers import checked
 from .project_build_records import identity
-from .project_compile_context import digest, ENV_KEYS
+from .project_compile_context import digest, read_content, ENV_KEYS
 
 PLAN = 'riscv2x86.captured-deployment-plan.v1'
 RESULT = 'riscv2x86.captured-deployment-result.v1'
@@ -32,19 +32,50 @@ def seal(body, key):
     return dict(body, **{key: identity(body)})
 
 
-@measured('deployment.snapshot')
-def snapshot(path, cwd=None):
+def _snapshot_content(path, cwd, *, check_resolution):
     p = Path(path)
     if not p.is_absolute():
         p = Path(cwd or os.getcwd())/p
-    p = Path(os.path.abspath(p))
-    return {'path': str(p), 'resolvedPath': str(p.resolve(strict=True)), 'digest': digest(p)}
+    p = Path(os.path.abspath(p)); resolved = p.resolve(strict=True)
+    content = ContentBytes(read_content(p))
+    if check_resolution and p.resolve(strict=True) != resolved:
+        raise ValueError('DEPLOYMENT_INPUT_RESOLUTION_CHANGED:' + str(p))
+    return {'path': str(p), 'resolvedPath': str(resolved),
+            'digest': 'sha256:' + content.digest.hex()}, content
+
+
+@measured('deployment.snapshot_content')
+def snapshot_content(path, cwd=None):
+    """One fresh read supplies BOTH identity and content, with alias checks."""
+    return _snapshot_content(path, cwd, check_resolution=True)
+
+
+@measured('deployment.snapshot')
+def snapshot(path, cwd=None):
+    # Preserve the original snapshot contract/cost. Parsers that consume these
+    # same bytes use snapshot_content() and its additional resolution barrier.
+    return _snapshot_content(path, cwd, check_resolution=False)[0]
 
 
 @measured('deployment.verify_snapshot')
 def verify_snapshot(row):
     if snapshot(row['path']) != row:
         raise ValueError('DEPLOYMENT_INPUT_CHANGED:'+row['path'])
+
+
+def verify_snapshots(rows):
+    """Deduplicate exact references within ONE check, never validity decisions."""
+    seen = {}
+    for row in rows:
+        if not isinstance(row, dict) or set(row) != {'path', 'resolvedPath', 'digest'}:
+            raise ValueError('DEPLOYMENT_SNAPSHOT_REFERENCE_INVALID')
+        if any(not isinstance(row[k], str) for k in row):
+            raise ValueError('DEPLOYMENT_SNAPSHOT_REFERENCE_INVALID')
+        previous = seen.get(row['path'])
+        if previous is not None and previous != row:
+            raise ValueError('DEPLOYMENT_SNAPSHOT_REFERENCE_CONFLICT:' + row['path'])
+        if previous is None:
+            verify_snapshot(row); seen[row['path']] = dict(row)
 
 
 def definitions(elf):
@@ -96,17 +127,17 @@ def captured_link(action):
         elif arg.startswith('-') or arg.startswith('@'):
             raise ValueError('DEPLOYMENT_OPTION_UNSUPPORTED:'+arg)
         else:
-            row = snapshot(arg, cwd)
-            raw = Path(row['path']).read_bytes()
+            row, content = snapshot_content(arg, cwd)
+            raw = content.raw
             if raw.startswith(b'!<arch>\n'):
                 from .native_dependency_evidence import archive_members
-                members = archive_members(raw)
+                members = archive_members(content, readonly=True)
                 if not members:
                     raise ValueError('DEPLOYMENT_EMPTY_ARCHIVE_UNSUPPORTED')
                 for member in members:
-                    if parse(member['bytes'])['elfType'] != 1:
+                    if parse(member['bytes'], readonly=True)['elfType'] != 1:
                         raise ValueError('DEPLOYMENT_ARCHIVE_ELF_OBJECT_REQUIRED')
-            elif parse(raw)['elfType'] not in (1, 3):
+            elif parse(content, readonly=True)['elfType'] not in (1, 3):
                 raise ValueError('DEPLOYMENT_ELF_INPUT_REQUIRED')
             inputs.append(dict(argumentIndex=i, **row))
     if pending or output_index is None or not inputs:

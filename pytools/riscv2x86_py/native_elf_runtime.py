@@ -4,6 +4,7 @@ This is metadata interpretation, not loader emulation, ABI or behavioral proof.
 Stripped sectionless objects, extended numbering and unsupported formats reject.
 """
 import struct
+from .verification_session import ContentBytes, pure, measured
 
 POLICY = 'riscv2x86.elf64-le-runtime-metadata.v1'
 
@@ -17,7 +18,19 @@ def version_hash(name):
     return value
 
 
-def parse(raw):
+def parse(raw, *, readonly=False):
+    """Reuse only metadata derived from the exact current bytes.
+
+    Public callers receive an owned result. Internal readers may request an
+    immutable view; files, bindings, approvals and tool decisions are NOT cached.
+    """
+    content = raw if type(raw) is ContentBytes else ContentBytes(bytes(raw))
+    return pure('native-elf-runtime-metadata.v1', (content,),
+                lambda: _parse(content.raw), readonly=readonly)
+
+
+@measured('native-elf.metadata-derive')
+def _parse(raw):
     def take(offset, size):
         if offset < 0 or size < 0 or offset + size > len(raw):
             raise ValueError('RUNTIME_ELF_RANGE_INVALID')
