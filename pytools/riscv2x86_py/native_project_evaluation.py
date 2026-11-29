@@ -509,7 +509,7 @@ def factory(config):
     return validator
 
 
-def request_payload(spec_path, output, applicability_path=None, *, api_l2_result=None, api_entry_request=None):
+def request_payload(spec_path, output, applicability_path=None, *, api_l2_result=None, api_entry_request=None, l3_registry=None):
     """Produce a real ORIGINAL EvaluationRequest; no manually fabricated template."""
     from .evaluation import EVALUATION_REQUEST_SCHEMA, evaluation_request_from_dict
     from .translation_validation import validation_plan_from_dict, target_environment_from_dict
@@ -584,30 +584,38 @@ def request_payload(spec_path, output, applicability_path=None, *, api_l2_result
         # An ordinary requirement-driven original registry. Other dimensions
         # remain required and cannot be replaced by finite API observations.
         raw['runtimeRegistryTemplate']['validators']['L2'] = d.read(l2['registryDescriptor']['path'])
+    from .native_project_intent import contracts as intent_contracts
+    intent_manifest, intent_routing, l3_descriptor = intent_contracts(
+        d.read(translation['report']['path']), spec['projectEvaluationIdentity'], l3_registry)
+    if intent_routing['L3Requested']:
+        plan_value['profile'] = 'microarch'
+        plan_value['experimentContractId'] = 'resolved-per-fragment'
+        raw['runtimeRegistryTemplate']['validators']['L3'] = l3_descriptor
     from .native_project_comparison import contract
     l2_config = raw['runtimeRegistryTemplate']['validators']['L2']['config']
     l2_config['comparisonContract'] = contract(spec_path, spec['projectEvaluationIdentity'], l2_config)
     evaluation_request_from_dict(raw); validation_plan_from_dict(plan_value); target_environment_from_dict(env_value)
     return {'validation-plan.json': plan_value, 'environment.json': env_value,
-            'l2-requirements.json': requirements, 'request.json': raw}
+            'l2-requirements.json': requirements, 'l3-requirements.json': intent_manifest,
+            'intent-routing.json': intent_routing, 'request.json': raw}
 
 
-def request(spec_path, output, applicability_path=None, *, api_l2_result=None, api_entry_request=None):
+def request(spec_path, output, applicability_path=None, *, api_l2_result=None, api_entry_request=None, l3_registry=None):
     payload = request_payload(spec_path, output, applicability_path, api_l2_result=api_l2_result,
-                              api_entry_request=api_entry_request)
+                              api_entry_request=api_entry_request, l3_registry=l3_registry)
     root = Path(output).resolve(); root.mkdir()
     for name, value in payload.items(): write(root / name, value)
     check_request(root / 'request.json', spec_path, applicability_path, api_l2_result=api_l2_result,
-                  api_entry_request=api_entry_request)
+                  api_entry_request=api_entry_request, l3_registry=l3_registry)
     return root / 'request.json'
 
 
-def check_request(path, spec_path, applicability_path=None, *, api_l2_result=None, api_entry_request=None):
+def check_request(path, spec_path, applicability_path=None, *, api_l2_result=None, api_entry_request=None, l3_registry=None):
     """Rederive all contracts without overwriting or executing anything."""
     path = Path(path).resolve(strict=True)
     if path.name != 'request.json': raise ValueError('PROJECT_REQUEST_NAME_INVALID')
     expected = request_payload(spec_path, path.parent, applicability_path, api_l2_result=api_l2_result,
-                               api_entry_request=api_entry_request)
+                               api_entry_request=api_entry_request, l3_registry=l3_registry)
     for name, value in expected.items():
         # These are exclusively generated contracts, so their original byte
         # representation is known. Do not lose companion-file mutations when

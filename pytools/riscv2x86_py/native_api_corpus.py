@@ -27,13 +27,17 @@ def make_plan(input_path, *, evaluate=False):
         raise ValueError('API_CORPUS_INPUT_INVALID')
     rows = []; names = set(); selectors = set()
     for task in raw['tasks']:
-        if (not isinstance(task, dict) or set(task) != {
-                'taskId', 'configuration', 'domain', 'functionAstPath', 'assumptionSources'}
+        required = {'taskId', 'configuration', 'domain', 'functionAstPath', 'assumptionSources'}
+        if (not isinstance(task, dict) or set(task) not in (required, required | {'l3Registry'})
                 or not isinstance(task['taskId'], str) or not task['taskId']
                 or task['taskId'] in names or not isinstance(task['assumptionSources'], list)):
             raise ValueError('API_CORPUS_TASK_INVALID')
         names.add(task['taskId'])
         paths = [task['configuration'], task['domain'], *task['assumptionSources']]
+        if 'l3Registry' in task:
+            if not evaluate:
+                raise ValueError('API_CORPUS_L3_REQUIRES_FORMAL_EVALUATION')
+            paths.append(task['l3Registry'])
         if any(not isinstance(p, str) or not Path(p).is_absolute() for p in paths):
             raise ValueError('API_CORPUS_ABSOLUTE_SELECTOR_PATH_REQUIRED')
         plan = campaign.inputs(task['configuration'], task['domain'], task['functionAstPath'],
@@ -44,7 +48,9 @@ def make_plan(input_path, *, evaluate=False):
         if key in selectors:
             raise ValueError('API_CORPUS_DUPLICATE_SELECTORS')
         selectors.add(key)
-        rows.append({'taskId': task['taskId'], 'campaignPlan': plan})
+        row = {'taskId': task['taskId'], 'campaignPlan': plan}
+        if 'l3Registry' in task: row['l3Registry'] = d.snapshot(task['l3Registry'])
+        rows.append(row)
     d.verify_snapshot(reference)
     return d.seal({'schemaVersion': EVALUATION_PLAN if evaluate else PLAN,
                    'input': reference, 'tasks': rows}, 'apiCorpusPlanIdentity')
@@ -129,6 +135,8 @@ def assessed_row_facts(root, index, task, row):
     inputs = d.read(value['inputs']['path'])
     if inputs['preflight'] != row['preflight'] or inputs['apiCampaign'] != row['result']:
         raise ValueError('API_CORPUS_ASSESSMENT_TASK_MISMATCH')
+    if inputs.get('l3Registry') != task.get('l3Registry'):
+        raise ValueError('API_CORPUS_ASSESSMENT_L3_REGISTRY_MISMATCH')
     prefix = 'source-excluded-evaluated-' if status == 'source-excluded' else 'evaluated-'
     return prefix + value['evaluationStatus']
 
@@ -234,7 +242,8 @@ def execute(input_path, output, *, max_tasks=1, resume=False, retry_blocked=Fals
                     from . import native_api_assessment as assessment
                     value = assessment.acquire(row['preflight']['path'], folder / 'assessment',
                         campaign_path=row['result']['path'] if row['result'] else None,
-                        resume=(folder / 'assessment').exists())
+                        resume=(folder / 'assessment').exists(),
+                        **({'l3_registry': task['l3Registry']['path']} if 'l3Registry' in task else {}))
                     row['assessment'] = d.snapshot(folder / 'assessment/result.json')
                     prefix = ('source-excluded-evaluated-' if
                               not preflight['selection']['runtimeAcquisitionRecommended'] else 'evaluated-')

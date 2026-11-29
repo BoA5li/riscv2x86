@@ -19,7 +19,7 @@ INPUT = 'riscv2x86.original-api-assessment-input.v1'
 RESULT = 'riscv2x86.original-api-assessment.v1'
 
 
-def context(preflight_path, campaign_path=None):
+def context(preflight_path, campaign_path=None, l3_registry=None):
     preflight_ref = d.snapshot(preflight_path)
     preflight = campaign.check_preflight(preflight_path)
     spec_ref = preflight['project']; d.verify_snapshot(spec_ref)
@@ -39,10 +39,12 @@ def context(preflight_path, campaign_path=None):
         raise ValueError('API_ASSESSMENT_APPLICABILITY_PROJECT_MISMATCH')
     for ref in (preflight_ref, spec_ref, applicability, spec['run']):
         d.verify_snapshot(ref)
+    intent_ref = d.snapshot(l3_registry) if l3_registry is not None else None
     return preflight, spec, d.seal({
         'schemaVersion': INPUT, 'verifier': current(), 'preflight': preflight_ref,
         'project': spec_ref, 'applicability': applicability, 'run': spec['run'],
         'apiCampaign': runtime_ref, 'apiL2': l2_ref,
+        **({'l3Registry': intent_ref} if intent_ref is not None else {}),
     }, 'apiAssessmentInputIdentity')
 
 
@@ -51,19 +53,24 @@ def check_inputs(path):
     compare(value['verifier'], current())
     for key in ('preflight', 'project', 'applicability', 'run', 'apiCampaign', 'apiL2'):
         if value[key] is not None: d.verify_snapshot(value[key])
+    intent = value.get('l3Registry')
+    if intent is not None: d.verify_snapshot(intent)
     expected = context(value['preflight']['path'],
-                       value['apiCampaign']['path'] if value['apiCampaign'] else None)[2]
+                       value['apiCampaign']['path'] if value['apiCampaign'] else None,
+                       intent['path'] if intent else None)[2]
     if value != expected:
         raise ValueError('API_ASSESSMENT_INPUT_REDERIVATION_MISMATCH')
     return value
 
 
 def request_arguments(inputs):
+    intent = inputs.get('l3Registry')
+    extra = {'l3_registry': intent['path']} if intent else {}
     if inputs['apiL2'] is not None:
-        return {'api_l2_result': inputs['apiL2']['path']}
+        return {'api_l2_result': inputs['apiL2']['path'], **extra}
     preflight = d.read(inputs['preflight']['path'])
     d.verify_snapshot(preflight['request'])
-    return {'api_entry_request': preflight['request']['path']}
+    return {'api_entry_request': preflight['request']['path'], **extra}
 
 
 def layer_accounting(facts, required_levels):
@@ -107,6 +114,8 @@ def derive(root, reference):
         'unexecutedRequiredLevelsWithoutAttempts': list(required) if not facts['attempts'] else [],
         'readiness': value['readiness'],
         'scopedL2Acquisition': value['scopedL2Acquisition'],
+        'intentRouting': d.read(root / 'contracts/intent-routing.json')
+            if (root / 'contracts/intent-routing.json').is_file() else None,
         'finiteApiScope': {
             'functionBindingIdentity': preflight['functionBindingIdentity'],
             'caseCount': preflight['caseCount'],
@@ -133,8 +142,8 @@ def check(path):
     return value
 
 
-def acquire(preflight_path, output, *, campaign_path=None, resume=False):
-    _, _, expected = context(preflight_path, campaign_path)
+def acquire(preflight_path, output, *, campaign_path=None, resume=False, l3_registry=None):
+    _, _, expected = context(preflight_path, campaign_path, l3_registry)
     requested = Path(output).absolute()
     if requested.is_symlink(): raise ValueError('API_ASSESSMENT_OUTPUT_LINK_UNSUPPORTED')
     root = requested.resolve()
@@ -173,7 +182,7 @@ def acquire(preflight_path, output, *, campaign_path=None, resume=False):
         return value
 
 
-def complete(preflight_path, output, *, resume=False):
+def complete(preflight_path, output, *, resume=False, l3_registry=None):
     """Finish the SAME original API campaign if required, then evaluate."""
     preflight = campaign.check_preflight(preflight_path)
     runtime = None
@@ -184,4 +193,4 @@ def complete(preflight_path, output, *, resume=False):
                          plan['functionAstPath'], [r['path'] for r in plan['assumptionSources']],
                          root, resume=True)
         runtime = root / 'result.json'
-    return acquire(preflight_path, output, campaign_path=runtime, resume=resume)
+    return acquire(preflight_path, output, campaign_path=runtime, resume=resume, l3_registry=l3_registry)

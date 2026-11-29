@@ -350,7 +350,7 @@ def test_request_companion_is_checked_without_rewriting_it(toy_project, monkeypa
     monkeypatch.setattr(p.route, 'check_run', lambda path: run)
     request = p.request(specfile, root / 'request-contracts')
     files = p.check_request(request, specfile)
-    assert len(files) == 4
+    assert len(files) == 6
     companion = request.parent / 'environment.json'
     companion.write_bytes(companion.read_bytes() + b' ')
     changed = companion.read_bytes()
