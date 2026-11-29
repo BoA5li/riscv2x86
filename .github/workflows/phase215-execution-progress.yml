@@ -1,7 +1,7 @@
 name: Phase 215 checked execution progress
 on:
   pull_request:
-    branches: [phase215-layer-comparison-contracts]
+    branches: [phase214-layer-comparison-contracts]
   workflow_dispatch:
 permissions:
   contents: read
@@ -21,7 +21,7 @@ jobs:
           from pathlib import Path
           import re
           import subprocess
-          blocks = re.findall(r"```bash\n(.*?)\n```", Path("docs/phase215-comparison-contracts.md").read_text(), re.S)
+          blocks = re.findall(r"```bash\n(.*?)\n```", Path("docs/phase215-execution-progress.md").read_text(), re.S)
           assert blocks
           for block in blocks:
               subprocess.run(["bash", "-n"], input=block, text=True, check=True)
