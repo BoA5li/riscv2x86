@@ -99,9 +99,10 @@ def contracts(request_path):
     return refs, plan
 
 
-def inspect(run_path, request_path=None):
-    """Report acquisition gaps without pretending they are a semantic check."""
+def _inspection_context(run_path, request_path=None):
+    """One live original ingress; consumers receive no reusable approval."""
     run = route.check_run(run_path)
+    refs = {}
     report = {'originalRunIdentity': run['originalRunIdentity'],
               'originalCandidateRouteComplete': True,
               'evaluationImplementation': 'riscv2x86_py.evaluation.run_evaluation',
@@ -125,7 +126,12 @@ def inspect(run_path, request_path=None):
                 d.read(refs['projectL2Requirements']['path']),
                 d.read(refs['projectL2Report']['path']), validators['L2']['config'])
     report['scope'] = 'request-availability-not-semantic-readiness'
-    return report
+    return report, run, refs
+
+
+def inspect(run_path, request_path=None):
+    """Report acquisition gaps without pretending they are a semantic check."""
+    return _inspection_context(run_path, request_path)[0]
 
 
 def summary(result):
@@ -379,9 +385,7 @@ def check_project_machine_inventory(result, request, work):
 
 
 def acquire(run_path, request_path, output):
-    readiness = inspect(run_path, request_path)
-    run = route.check_run(run_path)
-    refs, _ = contracts(request_path)
+    readiness, run, refs = _inspection_context(run_path, request_path)
     # Bind before execution and verify again afterwards. Mutation during a run
     # leaves diagnostic files and a failed status, never a checked result.
     inputs = {'run': d.snapshot(run_path), 'requestTemplate': d.snapshot(request_path),

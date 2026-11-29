@@ -127,7 +127,7 @@ class VerificationSession:
             'retainedCacheBytes': self.cache_bytes,
             'memoization': deepcopy(self.memo),
             'timings': deepcopy(self.timings),
-            'fileReads': {'scope': 'project_compile_context.digest-only-not-all-IO',
+            'fileReads': {'scope': 'project_compile_context.content-reads-not-all-IO',
                 'totals': dict(self.file_read_totals),
                 'trackedPathCount': len(self.file_reads), 'pathBudget': 2048,
                 'untrackedReadCount': self.file_read_overflow,

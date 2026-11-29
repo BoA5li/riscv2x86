@@ -11,7 +11,15 @@ def bytes_digest(raw):
     return 'sha256:' + sha256(raw).hexdigest()
 
 
-def archive_members(raw):
+def archive_members(raw, *, readonly=False):
+    """Pure member decoding; callers must still bind fresh archive bytes."""
+    from .verification_session import ContentBytes, pure
+    content = raw if type(raw) is ContentBytes else ContentBytes(bytes(raw))
+    return pure('native-archive-members.v1', (content,),
+                lambda: _archive_members(content.raw), readonly=readonly)
+
+
+def _archive_members(raw):
     if raw[:8] != b'!<arch>\n':
         raise ValueError('DEPENDENCY_REGULAR_ARCHIVE_REQUIRED')
     result = []; offset = 8; long_names = None

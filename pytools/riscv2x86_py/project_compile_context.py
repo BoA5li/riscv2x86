@@ -36,14 +36,18 @@ ENV_KEYS = ('PATH', 'CPATH', 'C_INCLUDE_PATH', 'CPLUS_INCLUDE_PATH', 'SDKROOT',
             'LD_PRELOAD', 'SOURCE_DATE_EPOCH')
 
 
-def digest(path):
+def read_content(path):
+    """Fresh bytes on EVERY call; diagnostic accounting is never a read cache."""
     started = time.monotonic(); size = 0; failed = True
     try:
-        raw = Path(path).read_bytes(); size = len(raw)
-        value = 'sha256:' + sha256(raw).hexdigest(); failed = False
-        return value
+        raw = Path(path).read_bytes(); size = len(raw); failed = False
+        return raw
     finally:
         record_file_read(str(Path(path).absolute()), size, time.monotonic() - started, failed)
+
+
+def digest(path):
+    return 'sha256:' + sha256(read_content(path)).hexdigest()
 
 
 def absolute(path, cwd):

@@ -40,15 +40,17 @@ class ProjectEntry:
         self.verify()
 
     def verify(self):
-        for row in self.refs: d.verify_snapshot(row)
+        refs = list(self.refs)
         for row in self.builds.values():
-            for key in ('input', 'object', 'library', 'program'): d.verify_snapshot(row[key])
+            refs.extend(row[key] for key in ('input', 'object', 'library', 'program'))
         for p in self.spec['profiles'].values():
-            d.verify_snapshot(p['compile']['compiler'])
-            d.verify_snapshot(p['entry']['compiler'])
-            for row in p['entry']['inputs']:
-                d.verify_snapshot({k: row[k] for k in ('path', 'resolvedPath', 'digest')})
-        d.verify_snapshot(self.spec['qemu'])
+            refs.extend((p['compile']['compiler'], p['entry']['compiler']))
+            refs.extend({k: row[k] for k in ('path', 'resolvedPath', 'digest')}
+                        for row in p['entry']['inputs'])
+        refs.append(self.spec['qemu'])
+        # The next verify() reads the live files again, including duplicate
+        # aliases. Only exact references within this invocation are grouped.
+        d.verify_snapshots(refs)
 
     def bind(self, function):
         self.profile = entry.bind(function, self.selected, self.request['domain'])

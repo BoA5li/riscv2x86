@@ -290,7 +290,11 @@ def test_project_contract_roundtrip_rederives_recipes_and_rejects_resealed_envir
                     if path.is_file() and path.read_bytes().startswith(b'\x7fELF')}
     # Confirm no target object/library is accidentally in the mocked boundary.
     assert Path(target_plan['originalObject']['path']).read_bytes() not in source_bytes
-    monkeypatch.setattr(d, 'parse', lambda raw: dict(parse(raw), machine=243) if raw in source_bytes else parse(raw))
+    def source_metadata(raw, **kwargs):
+        content = raw.raw if isinstance(raw, d.ContentBytes) else raw
+        result = parse(raw, **kwargs)
+        return dict(result, machine=243) if content in source_bytes else result
+    monkeypatch.setattr(d, 'parse', source_metadata)
     record_paths = []
     for role in ('libraryRecords', 'testRecords'):
         record = d.read(source_plan[role]['path'])
