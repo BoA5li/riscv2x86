@@ -534,7 +534,10 @@ def _native_l2_requirements(request, report_path):
     All other routes retain their original automatic-command staging checks.
     No request flag can authorize bypassing staging for an arbitrary report.
     """
-    validators = request.runtime_registry_template.get('validators', {})
+    registry = getattr(request, 'runtime_registry_template', {})
+    if not isinstance(registry, Mapping):
+        raise ValueError('PROJECT_REQUIREMENTS_REGISTRY_INVALID')
+    validators = registry.get('validators', {})
     descriptor = validators.get('L2', {})
     if descriptor.get('type') != 'requirement-driven': return None
     owners = [validators.get(level, {}) for level in ('L0', 'L1')]

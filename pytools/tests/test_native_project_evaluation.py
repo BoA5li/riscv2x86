@@ -380,13 +380,18 @@ def test_project_request_admits_checked_original_l2_descriptor_only_for_same_pro
     p.write(apiroot / 'inputs.json', {'spec': d.snapshot(specfile)})
     p.write(l2root / 'inputs.json', {'apiResult': {'path': str(apiroot / 'result.json')},
                                    'applicability': d.snapshot(app)})
-    descriptor = {'type': 'requirement-driven', 'config': {'fixture': 'unresolved-original-dimensions'}}
+    descriptor = typed_l2.planning_descriptor(root / 'out/l2-requirements.json',
+        report, '${REPLAY_DIR}/${ATTEMPT_ID}-project-L2-plan.json')
     desc = l2root / 'descriptor.json'; p.write(desc, descriptor)
     # Only upstream L2 checking is fixture-owned; exercise exact request and
     # project binding here. Original provider execution is tested separately.
     monkeypatch.setattr(typed_l2, 'check', lambda path: {'registryDescriptor': d.snapshot(desc)})
     payload = p.request_payload(specfile, root / 'out', app, api_l2_result=l2root / 'result.json')
-    assert payload['request.json']['runtimeRegistryTemplate']['validators']['L2'] == descriptor
+    actual = deepcopy(payload['request.json']['runtimeRegistryTemplate']['validators']['L2'])
+    contract = actual['config'].pop('comparisonContract')
+    assert actual == descriptor
+    assert contract['incomingPolicy'] == payload['request.json']['comparisonPolicy']
+    assert contract['level'] == 'L2' and contract['owner'] == 'original-captured-project'
     assert set(payload['request.json']['runtimeRegistryTemplate']['validators']) == {'L0', 'L1', 'L2'}
     p.write(apiroot / 'inputs.json', {'spec': {'digest': 'wrong-project'}})
     with pytest.raises(ValueError, match='L2_SPEC_BINDING_MISMATCH'):

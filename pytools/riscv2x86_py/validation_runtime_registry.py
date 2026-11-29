@@ -708,7 +708,15 @@ def validation_runtime_registry_from_dict(
                 raise ValueError("requirement-driven validation is only supported for L2 in registry v2")
             if set(raw_descriptor) != {"type", "config"} or not isinstance(raw_descriptor.get("config"), Mapping):
                 raise ValueError("requirement-driven validation runner descriptor is malformed")
-            validators[level] = _requirement_driven_l2_validator(raw_descriptor["config"], factories)
+            config = raw_descriptor["config"]
+            if "comparisonContract" in config:
+                from .native_project_comparison import validate, wrap
+                validate(config)
+                child = _requirement_driven_l2_validator(
+                    {k: v for k, v in config.items() if k != "comparisonContract"}, factories)
+                validators[level] = wrap(child, config)
+            else:
+                validators[level] = _requirement_driven_l2_validator(config, factories)
             continue
         if runner_type == "composite":
             if schema_version != VALIDATION_RUNTIME_REGISTRY_SCHEMA:
