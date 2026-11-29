@@ -106,6 +106,7 @@ def derive(root, reference):
         'requiredLevels': required, 'attempts': layer_accounting(facts, required),
         'unexecutedRequiredLevelsWithoutAttempts': list(required) if not facts['attempts'] else [],
         'readiness': value['readiness'],
+        'scopedL2Acquisition': value['scopedL2Acquisition'],
         'finiteApiScope': {
             'functionBindingIdentity': preflight['functionBindingIdentity'],
             'caseCount': preflight['caseCount'],

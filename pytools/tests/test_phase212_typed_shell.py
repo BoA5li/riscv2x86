@@ -143,14 +143,17 @@ def test_typed_registry_declares_both_dimensions_with_separate_providers():
     assert l2.planning_descriptor('r', 's', 't')['config']['providers'] == []
 
 
-def test_formal_build_template_is_rederived_and_cannot_hide_arbitrary_placeholders(monkeypatch):
+def test_formal_build_template_is_rederived_and_cannot_hide_arbitrary_placeholders(monkeypatch, tmp_path):
+    paths = {}
+    for name in ('spec', 'request', 'app'):
+        path = tmp_path / name; path.write_text('{}'); paths[name] = str(path)
     expected = l2.registry_descriptor({'schemaVersion': operand.AUTO_L2_OPERAND_SCHEMA,
-        'typedProjectEntry': {'specPath': '/spec', 'requestPath': '/request', 'applicabilityPath': '/app',
+        'typedProjectEntry': {'specPath': paths['spec'], 'requestPath': paths['request'], 'applicabilityPath': paths['app'],
             'sourceBuild': '${SOURCE_ARTIFACT_PATH}.project/result.json',
             'targetBuild': '${TARGET_ARTIFACT_PATH}.project/result.json'}}, ['f'], 'r', 's', 't')
     monkeypatch.setattr(l2, 'entry_descriptor', lambda *a: deepcopy(expected))
     provider = expected['config']['providers'][0]
-    assert l2.check_entry_template(provider, expected['config'])['requestPath'] == '/request'
+    assert l2.check_entry_template(provider, expected['config'])['requestPath'] == paths['request']
     bad = deepcopy(provider); bad['config']['typedProjectEntry']['sourceBuild'] = '${WORK_DIR}/foreign.json'
     with pytest.raises(ValueError, match='TEMPLATE_MISMATCH'): l2.check_entry_template(bad, expected['config'])
 
@@ -206,6 +209,8 @@ def test_formal_readback_reexecutes_no_tools_and_rejects_resealed_child_results(
     fragment = SimpleNamespace(provider_evidence_index={'fixture': True},
         status=SimpleNamespace(value='verified'), evidence_identity=H(3))
     monkeypatch.setattr(L2FragmentResult, 'from_dict', classmethod(lambda cls, value: fragment))
+    # Current manifest/plan binding has its own adversarial integration tests.
+    monkeypatch.setattr(bridge, 'check_typed_l2_plan', lambda *args: None)
     record = {'providerId': shell.PROVIDER, 'providerDefinition': provider,
               'reportedResult': artifacts.raw_result(retained)}
     monkeypatch.setattr(artifacts, 'read_provider_evidence', lambda *a, **k: (deepcopy(record),))

@@ -134,13 +134,35 @@ def entry_descriptor(spec_path, request_path, applicability_path, manifest, reso
 
 def check_entry_template(provider, registry_config):
     """Validate only the exact original formal-build template, never any '$' path."""
-    cfg = provider['config']; typed = cfg['typedProjectEntry']
-    expected = entry_descriptor(typed['specPath'], typed['requestPath'], typed['applicabilityPath'],
-        registry_config['requirementManifestPath'], registry_config['resolvedPlanPath'])
-    matches = [p for p in expected['config']['providers'] if p['providerId'] == provider['providerId']]
-    if len(matches) != 1 or matches[0] != provider:
-        raise ValueError('ORIGINAL_TYPED_L2_FORMAL_BUILD_TEMPLATE_MISMATCH')
-    return {key: typed[key] for key in ('specPath', 'requestPath', 'applicabilityPath')}
+    return check_entry_templates([provider], registry_config)[0]
+
+
+def check_entry_templates(providers, registry_config):
+    """Check siblings together; no validity survives this public operation.
+
+    Operand and shell providers share one checked entry. Regenerating that
+    entire entry for every dimension recursively rechecked the same project.
+    This local grouping performs one live derivation, then compares EACH exact
+    provider and rechecks the referenced bytes before returning.
+    """
+    groups = {}; rows = []
+    for provider in providers:
+        typed = provider['config']['typedProjectEntry']
+        paths = {key: typed[key] for key in ('specPath', 'requestPath', 'applicabilityPath')}
+        key = tuple(paths.values())
+        if key not in groups:
+            refs = [d.snapshot(path) for path in key]
+            expected = entry_descriptor(*key, registry_config['requirementManifestPath'],
+                                        registry_config['resolvedPlanPath'])
+            groups[key] = expected['config']['providers'], refs
+        expected, _ = groups[key]
+        matches = [p for p in expected if p['providerId'] == provider['providerId']]
+        if len(matches) != 1 or matches[0] != provider:
+            raise ValueError('ORIGINAL_TYPED_L2_FORMAL_BUILD_TEMPLATE_MISMATCH')
+        rows.append(paths)
+    for _, refs in groups.values():
+        for ref in refs: d.verify_snapshot(ref)
+    return rows
 
 
 def selected_findings(report, selected):

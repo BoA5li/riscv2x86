@@ -144,12 +144,17 @@ def project_assessment(spec, observation=None, applicability=None, *, project_ev
             observable = 'observed-match'
     l1_pending = [r['reasonCode'] for r in rows if r['phase'] in ('before-L1', 'after-L1')
                   and r['status'] != 'verified']
+    if observable == 'observed-mismatch':
+        l1_pending.append('L1_PROCESS_OBSERVATION_MISMATCH')
     from .validation_status import ValidationStatus
     # Real checked producers must discharge these before bounded observation
     # can support a complete L1 result. L2/audit obligations are kept separately.
-    status = (ValidationStatus.INCONCLUSIVE if l1_pending or observable in
+    # A retained counterexample must not be hidden by unrelated missing proofs.
+    # Agreement still cannot discharge any of the strict program obligations.
+    status = (ValidationStatus.FAILED if observable == 'observed-mismatch' else
+              ValidationStatus.INCONCLUSIVE if l1_pending or observable in
               ('not-observed', 'execution-unavailable', 'outside-declared-exit-domain') else
-              ValidationStatus.FAILED if observable == 'observed-mismatch' else ValidationStatus.VERIFIED)
+              ValidationStatus.VERIFIED)
     return {'schemaVersion': 'riscv2x86.project-obligation-assessment.v1',
             'obligations': rows, 'l1Status': status.value, 'l1ReasonCodes': l1_pending,
             'boundedProcessObservableStatus': observable, 'claimConsumption': consumption,

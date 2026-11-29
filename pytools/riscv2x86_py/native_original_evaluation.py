@@ -43,6 +43,13 @@ def contracts(request_path):
     for level, descriptor in request.runtime_registry_template.get('validators', {}).items():
         if isinstance(descriptor, dict) and descriptor.get('type') == 'requirement-driven':
             config = descriptor['config']
+            templates = [p for p in config.get('providers', [])
+                         if p.get('validatorType') in ('automatic-l2-operand-differential',
+                                                       'automatic-l2-effect-differential')
+                         and p.get('config', {}).get('typedProjectEntry') is not None
+                         and any('${' in path for path in p['config']['typedProjectEntry'].values())]
+            from .native_project_l2 import check_entry_templates
+            template_paths = iter(check_entry_templates(templates, config))
             for index, provider in enumerate(config.get('providers', [])):
                 if provider.get('validatorType') not in ('automatic-l2-operand-differential',
                                                          'automatic-l2-effect-differential'): continue
@@ -50,8 +57,7 @@ def contracts(request_path):
                 if typed is None: continue
                 from .native_project_l2_entry import ProjectEntry
                 if any('${' in path for path in typed.values()):
-                    from .native_project_l2 import check_entry_template
-                    paths = check_entry_template(provider, config)
+                    paths = next(template_paths)
                 else:
                     ProjectEntry(provider['config'])  # original checked project ingress
                     paths = typed
@@ -198,10 +204,16 @@ def check_typed_l2_records(result, request, work):
     if not any(layer['level'] == 'L2' for attempt in result['attempts']
                for layer in (attempt.get('validation') or {}).get('layers', [])):
         return  # Build/L0/L1 refusal may legitimately have no program artifact.
-    from .l2_results import L2FragmentResult
-    from .l2_provider_artifacts import read_provider_evidence, raw_result
-    from .translation_validation import translation_artifact_from_dict, ValidationLevel
-    from .l1_differential import ARCHITECTURAL_COMPARISON_POLICY
+    for attempt in result['attempts']:
+        for layer in (attempt.get('validation') or {}).get('layers', []):
+            if layer['level'] == 'L2':
+                artifact, config = typed_l2_context(result, request, work, attempt)
+                check_typed_l2_layer(layer, artifact, config, work)
+
+
+def typed_l2_context(result, request, work, attempt):
+    """Expand the SAME provider template for formal and scoped acquisition."""
+    from .translation_validation import translation_artifact_from_dict
     work = Path(work).resolve()
     variables = {'WORK_DIR': str(work), 'REPLAY_DIR': str(work / 'replay'),
         'SOURCE_PATH': str(Path(request.source_root) / request.source_relative_path),
@@ -212,42 +224,100 @@ def check_typed_l2_records(result, request, work):
         if program is None: raise ValueError('ORIGINAL_TYPED_L2_PROGRAM_ARTIFACT_REQUIRED')
         variables[side.upper() + '_ARTIFACT_PATH'] = program['artifact_path']
         variables[side.upper() + '_ARTIFACT_DIGEST'] = program['artifact_digest']
-    for attempt in result['attempts']:
-        layers = [l for l in (attempt.get('validation') or {}).get('layers', []) if l['level'] == 'L2']
-        if not layers: continue
-        artifact = translation_artifact_from_dict(attempt['translationArtifact'])
-        context = {**variables, 'ATTEMPT_ID': attempt['attemptArtifactId'],
-                   'FRAGMENT_ID': artifact.fragment_id, 'TRANSLATION_ID': artifact.identity}
-        config = original._replace(descriptor['config'], context)
-        for layer in layers:
-            fragment = L2FragmentResult.from_dict(json.loads(layer['detail']))
-            if (layer['status'] != fragment.status.value
-                    or layer['evidenceIdentity'] != fragment.evidence_identity):
-                raise ValueError('ORIGINAL_TYPED_L2_LAYER_RESULT_MISMATCH')
-            if fragment.provider_evidence_index is None:
-                if layer['status'] == 'verified': raise ValueError('ORIGINAL_TYPED_L2_INVOCATIONS_REQUIRED')
-                continue
-            records = read_provider_evidence(fragment, case_root=Path(config['resolvedPlanPath']).parent)
-            for record in records:
-                provider = record['providerDefinition']
-                matches = [p for p in config['providers'] if p['providerId'] == record['providerId']]
-                if len(matches) != 1 or provider != matches[0]:
-                    raise ValueError('ORIGINAL_TYPED_L2_PROVIDER_REQUEST_MISMATCH')
-                if not provider['config'].get('typedProjectEntry'): continue
-                for key in ('workDirectory', 'replayDirectory'):
-                    if not Path(provider['config'][key]).resolve().is_relative_to(work):
-                        raise ValueError('ORIGINAL_TYPED_L2_REPLAY_PATH_INVALID')
-                if provider['validatorType'] == 'automatic-l2-operand-differential':
-                    from .automatic_l2_operand import build_auto_l2_operand_validator
-                    runner = build_auto_l2_operand_validator(provider['config'], readback=True)
-                elif provider['validatorType'] == 'automatic-l2-effect-differential':
-                    from .automatic_l2_effect import build_auto_l2_effect_validator
-                    runner = build_auto_l2_effect_validator(provider['config'], readback=True)
-                else: raise ValueError('ORIGINAL_TYPED_L2_READBACK_PROVIDER_UNSUPPORTED')
-                fresh = runner(level=ValidationLevel.L2, comparison_policy=ARCHITECTURAL_COMPARISON_POLICY,
-                    translation_artifact=artifact, l2_provider_id=provider['providerId'])
-                if raw_result(fresh) != record['reportedResult']:
-                    raise ValueError('ORIGINAL_TYPED_L2_EXECUTION_REDERIVATION_MISMATCH')
+    artifact = translation_artifact_from_dict(attempt['translationArtifact'])
+    variables.update(ATTEMPT_ID=attempt['attemptArtifactId'], FRAGMENT_ID=artifact.fragment_id,
+                     TRANSLATION_ID=artifact.identity)
+    descriptor = request.runtime_registry_template['validators']['L2']
+    return artifact, original._replace(descriptor['config'], variables)
+
+
+def check_typed_l2_layer(layer, artifact, config, work):
+    """Read original provider closures and retained executions without tools."""
+    from .l2_results import L2FragmentResult
+    from .l2_provider_artifacts import read_provider_evidence, raw_result, context_payload
+    from .translation_validation import ValidationLevel
+    from .l1_differential import ARCHITECTURAL_COMPARISON_POLICY
+    work = Path(work).resolve()
+    fragment = L2FragmentResult.from_dict(json.loads(layer['detail']))
+    if (layer['status'] != fragment.status.value
+            or layer['evidenceIdentity'] != fragment.evidence_identity):
+        raise ValueError('ORIGINAL_TYPED_L2_LAYER_RESULT_MISMATCH')
+    check_typed_l2_plan(fragment, artifact, config)
+    if fragment.provider_evidence_index is None:
+        if layer['status'] == 'verified': raise ValueError('ORIGINAL_TYPED_L2_INVOCATIONS_REQUIRED')
+        return
+    records = read_provider_evidence(fragment, case_root=Path(config['resolvedPlanPath']).parent,
+                                     translation_artifact=context_payload(artifact))
+    for record in records:
+        provider = record['providerDefinition']
+        matches = [p for p in config['providers'] if p['providerId'] == record['providerId']]
+        if len(matches) != 1 or provider != matches[0]:
+            raise ValueError('ORIGINAL_TYPED_L2_PROVIDER_REQUEST_MISMATCH')
+        if not provider['config'].get('typedProjectEntry'): continue
+        for key in ('workDirectory', 'replayDirectory'):
+            if not Path(provider['config'][key]).resolve().is_relative_to(work):
+                raise ValueError('ORIGINAL_TYPED_L2_REPLAY_PATH_INVALID')
+        if provider['validatorType'] == 'automatic-l2-operand-differential':
+            from .automatic_l2_operand import build_auto_l2_operand_validator
+            runner = build_auto_l2_operand_validator(provider['config'], readback=True)
+        elif provider['validatorType'] == 'automatic-l2-effect-differential':
+            from .automatic_l2_effect import build_auto_l2_effect_validator
+            runner = build_auto_l2_effect_validator(provider['config'], readback=True)
+        else: raise ValueError('ORIGINAL_TYPED_L2_READBACK_PROVIDER_UNSUPPORTED')
+        fresh = runner(level=ValidationLevel.L2, comparison_policy=ARCHITECTURAL_COMPARISON_POLICY,
+            translation_artifact=artifact, l2_provider_id=provider['providerId'])
+        if raw_result(fresh) != record['reportedResult']:
+            raise ValueError('ORIGINAL_TYPED_L2_EXECUTION_REDERIVATION_MISMATCH')
+
+
+def check_typed_l2_plan(fragment, artifact, config):
+    """Bind the retained dimension set/plan to the CURRENT original request.
+
+    Rehashing a self-consistent invocation index cannot delete a required
+    dimension, substitute its requirement, or invent a precondition refusal.
+    """
+    from .l2_eligibility import load_l2_requirement_manifest
+    from .l2_results import L2FragmentResult
+    from .native_project_l2 import resolve_requirements
+    manifest = load_l2_requirement_manifest(config['requirementManifestPath'])
+    rows = [r for r in manifest['requirements'] if r['fragmentId'] == artifact.fragment_id]
+    requirement = rows[0] if len(rows) == 1 else None
+    missing = requirement is None
+    expected_id = '' if missing else requirement['requirementIdentity']
+    expected_dimensions = [] if missing else requirement['requiredDimensions']
+    if (fragment.fragment_id != artifact.fragment_id or fragment.requirement_identity != expected_id
+            or [d.value for d in fragment.required_dimensions] != expected_dimensions):
+        raise ValueError('ORIGINAL_TYPED_L2_REQUIREMENT_BINDING_MISMATCH')
+    rejection = None
+    if missing:
+        rejection = ('requirement_ingress', ['l2.requirement.fragment-missing'])
+    elif (requirement['semanticProfileIdentity'] and (
+            artifact.l2_semantic_profile_identity != requirement['semanticProfileIdentity']
+            or artifact.l2_pattern_kind != requirement['patternKind'])):
+        rejection = ('profile_binding', ['l2.semantic-profile.binding-mismatch'])
+    elif requirement['eligibilityStatus'] != 'eligible':
+        rejection = ('requirement_classification', requirement['reasonCodes'] or ['l2.requirement.not-eligible'])
+    if rejection is not None:
+        expected = L2FragmentResult.reject_precondition(fragment_id=artifact.fragment_id,
+            requirement_identity=expected_id, required_dimensions=fragment.required_dimensions,
+            reason_codes=rejection[1], failure_stage=rejection[0],
+            eligibility_status='missing' if missing else requirement['eligibilityStatus'])
+        if fragment != expected:
+            raise ValueError('ORIGINAL_TYPED_L2_PRECONDITION_REDERIVATION_MISMATCH')
+        return
+    if fragment.provider_evidence_index is None:
+        raise ValueError('ORIGINAL_TYPED_L2_INVOCATIONS_REQUIRED')
+    plans = resolve_requirements(manifest, d.read(config['semanticProfilePath']), config)
+    plans = [r['plan'] for r in plans if r['fragmentId'] == artifact.fragment_id]
+    if len(plans) != 1 or plans[0] is None:
+        raise ValueError('ORIGINAL_TYPED_L2_CURRENT_PLAN_REQUIRED')
+    ref = Path(fragment.provider_evidence_index['artifactPath'])
+    root = Path(config['resolvedPlanPath']).parent.resolve()
+    ref = ref if ref.is_absolute() else root / ref
+    if not ref.resolve().is_relative_to(root):
+        raise ValueError('ORIGINAL_TYPED_L2_INDEX_PATH_INVALID')
+    if d.read(ref)['resolvedPlan'] != plans[0] or d.read(config['resolvedPlanPath']) != plans[0]:
+        raise ValueError('ORIGINAL_TYPED_L2_PLAN_REDERIVATION_MISMATCH')
 
 
 def check_project_machine_inventory(result, request, work):
@@ -321,12 +391,18 @@ def acquire(run_path, request_path, output):
         result_path = runner.output / 'evaluation-result.json'
         original.persist_evaluation_result(result, result_path)
         check_original_result(result, request, work)
+        from . import native_scoped_l2 as scoped
+        runner.state['currentStage'] = 'original-scoped-L2-acquisition'; runner.save()
+        scoped_path = runner.output / 'scoped-l2-acquisition.json'
+        scoped_value = scoped.acquire(result, request, work, scoped_path)
         for ref in inputs.values(): d.verify_snapshot(ref)
         value = d.seal({'schemaVersion': SCHEMA, 'verifier': current(),
                        'inputs': inputs, 'readiness': readiness,
                        'boundRequest': d.snapshot(request_path_bound),
                        'evaluationResult': d.snapshot(result_path),
                        'evaluationFiles': inventory(work), 'facts': summary(result),
+                       'scopedL2Acquisition': {'record': d.snapshot(scoped_path),
+                                               'facts': scoped.summary(scoped_value)},
                        'originalEvaluationInvoked': True,
                        'independentProgramAuditPerformed': False,
                        'semanticApproval': False, 'productionAcceptanceComplete': False},
@@ -360,7 +436,15 @@ def check(path):
     if value['evaluationFiles'] != inventory(work):
         raise ValueError('ORIGINAL_EVALUATION_FILES_CHANGED')
     result = d.read(value['evaluationResult']['path'])
-    check_original_result(result, original.load_evaluation_request(value['boundRequest']['path']), work)
+    request = original.load_evaluation_request(value['boundRequest']['path'])
+    check_original_result(result, request, work)
+    from . import native_scoped_l2 as scoped
+    scoped_path = Path(path).resolve().parent / 'scoped-l2-acquisition.json'
+    acquisition = value['scopedL2Acquisition']
+    if acquisition['record'] != d.snapshot(scoped_path):
+        raise ValueError('ORIGINAL_SCOPED_L2_RECORD_MISMATCH')
+    if acquisition['facts'] != scoped.summary(scoped.check(scoped_path, result, request, work)):
+        raise ValueError('ORIGINAL_SCOPED_L2_SUMMARY_MISMATCH')
     if (value['facts'] != summary(result) or value['readiness'] != inspect(value['inputs']['run']['path'], template)
             or value['originalEvaluationInvoked'] is not True
             or value['independentProgramAuditPerformed'] is not False
