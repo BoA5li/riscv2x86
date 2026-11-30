@@ -22,9 +22,9 @@ class MappedImage:
         self.sections = [struct.unpack_from('<IIQQQQIIQQ', self.raw, shoff + stride * i) for i in range(count)]
         phoff = struct.unpack_from('<Q', self.raw, 32)[0]
         phstride, phcount = struct.unpack_from('<HH', self.raw, 54)
-        self.loads = [(i, struct.unpack_from('<IIQQQQQQ', self.raw, phoff + phstride * i))
-                      for i in range(phcount)]
-        self.loads = [(i, s) for i, s in self.loads if s[0] == 1]
+        self.segments = [(i, struct.unpack_from('<IIQQQQQQ', self.raw, phoff + phstride * i))
+                         for i in range(phcount)]
+        self.loads = [(i, s) for i, s in self.segments if s[0] == 1]
         for _, segment in self.loads:
             _, _, offset, address, _, filesz, memsz, align = segment
             if (address + memsz > 1 << 64 or align not in (0, 1) and
@@ -101,9 +101,72 @@ class MappedImage:
                 'availableEnd': min(section[3] + section[5], segment[3] + segment[5])}
 
     def _deny(self, address, size, reason):
-        if len(self.denied) < MAX_READ_BYTES:
-            self.denied[address, size] = {'address': address, 'widthBytes': size, 'reasonCode': reason}
+        if (address, size) not in self.denied and len(self.denied) < MAX_READ_BYTES:
+            self.denied[address, size] = {'address': address, 'widthBytes': size, 'reasonCode': reason,
+                                         'mappingAssessment': self.assess_mapping(address, size)}
         return None
+
+    def assess_mapping(self, address, size):
+        """Byte-bound diagnostic only; RELRO never authorizes a file read.
+
+        Report every intersecting section/load rather than guessing which one
+        the loader will choose. A post-loader protection event or a proved
+        write-invariant is a separate producer, not inferred from PT_GNU_RELRO.
+        """
+        body = {'imageDigest': self.digest, 'address': address, 'widthBytes': size,
+                'reasonCodes': [], 'sections': [], 'loads': [], 'relroRanges': [],
+                'runtimeProtectionVerified': False,
+                'scope': 'recorded-ELF-mapping-diagnostic-not-loader-or-memory-authority'}
+        if (type(address) is not int or type(size) is not int or address < 0 or size <= 0
+                or address + size > 1 << 64):
+            body['reasonCodes'] = ['MACHINE_TABLE_ADDRESS_RANGE_INVALID']
+            return body
+        end = address + size
+        sections = [(i, s) for i, s in enumerate(self.sections)
+                    if s[2] & 2 and max(address, s[3]) < min(end, s[3] + s[5])]
+        loads = [(i, s) for i, s in self.loads
+                 if max(address, s[3]) < min(end, s[3] + s[6])]
+        reasons = set()
+        for i, s in sections:
+            body['sections'].append({'index': i, 'name': self.section_names[i], 'type': s[1],
+                'flags': s[2], 'addressRange': [s[3], s[3] + s[5]],
+                'fileRange': [s[4], s[4] + s[5]], 'coversAccess': s[3] <= address and end <= s[3] + s[5]})
+        for i, s in loads:
+            body['loads'].append({'index': i, 'flags': s[1],
+                'addressRange': [s[3], s[3] + s[6]], 'fileBackedAddressEnd': s[3] + s[5],
+                'fileRange': [s[2], s[2] + s[5]],
+                'coversFileBackedAccess': s[3] <= address and end <= s[3] + s[5]})
+        if len(sections) != 1:
+            reasons.add('MACHINE_TABLE_ALLOCATED_SECTION_UNIQUENESS_REQUIRED')
+        if len(loads) != 1:
+            reasons.add('MACHINE_TABLE_LOAD_MAPPING_UNIQUENESS_REQUIRED')
+        valid_sections = [(i, s) for i, s in sections if s[1] == 1 and s[3] <= address and end <= s[3] + s[5]]
+        valid_loads = [(i, s) for i, s in loads if s[3] <= address and end <= s[3] + s[5]]
+        if not valid_sections: reasons.add('MACHINE_TABLE_PROGBITS_COVERAGE_REQUIRED')
+        if not valid_loads: reasons.add('MACHINE_TABLE_FILE_BACKED_LOAD_COVERAGE_REQUIRED')
+        if any(s[2] & 1 for _, s in sections): reasons.add('MACHINE_TABLE_SECTION_WRITABLE')
+        if any(s[1] & 2 for _, s in loads): reasons.add('MACHINE_TABLE_LOAD_WRITABLE')
+        if any(not s[1] & 4 for _, s in loads): reasons.add('MACHINE_TABLE_LOAD_READ_PERMISSION_REQUIRED')
+        if len(valid_sections) == len(valid_loads) == 1:
+            section = valid_sections[0][1]; segment = valid_loads[0][1]
+            offset = section[4] + address - section[3]
+            if offset != segment[2] + address - segment[3]:
+                reasons.add('MACHINE_TABLE_FILE_OFFSET_CONGRUENCE_REQUIRED')
+            if offset < 0 or offset + size > len(self.raw): reasons.add('MACHINE_TABLE_FILE_BYTES_REQUIRED')
+            aliases = [i for i, s in self.loads if s[1] & 2 and
+                       max(offset, s[2]) < min(offset + size, s[2] + s[5])]
+            if aliases: reasons.add('MACHINE_TABLE_WRITABLE_FILE_ALIAS')
+            body['writableFileAliasLoadIndices'] = aliases
+        for i, s in self.segments:
+            if s[0] == 0x6474e552 and max(address, s[3]) < min(end, s[3] + s[6]):
+                body['relroRanges'].append({'segmentIndex': i, 'addressRange': [s[3], s[3] + s[6]],
+                                           'coversAccess': s[3] <= address and end <= s[3] + s[6]})
+        body['relocationWriteRanges'] = [[a, b] for a, b in self.relocation_ranges
+                                        if max(address, a) < min(end, b)]
+        if body['relocationWriteRanges']: reasons.add('MACHINE_TABLE_RELOCATION_OVERLAP')
+        if self.memory_reason: reasons.add(self.memory_reason)
+        body['reasonCodes'] = sorted(reasons)
+        return body
 
     def read(self, address, size):
         if not 0 < size <= 8 or self.memory_reason:

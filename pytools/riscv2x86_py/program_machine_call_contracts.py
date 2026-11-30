@@ -87,7 +87,7 @@ def _call_info(state, child, machine, sp, ra, continuation):
             'scope': 'normal-GPR-frame-transfer-not-full-call-effects-or-ABI'}
 
 
-def _step(op, state, machine, sp, call=None):
+def _step(op, state, machine, sp, call=None, *, _assume_write_separation=False):
     values, memory = dict(state[0]), dict(state[1])
     code = op['opcode']; args = op.get('inputs', []); out = op.get('output'); key = _key(out)
     if code in ('CALL', 'CALLIND', 'CALLOTHER'):
@@ -109,7 +109,11 @@ def _step(op, state, machine, sp, call=None):
         size = args[2].get('size') if len(args) == 3 else None
         if (address is None or address[0] != 'sp' or not isinstance(size, int)
                 or args[0].get('addressSpace') != 'ram'):
-            memory = {}
+            # Only an explicit conditional theorem may assume this write does
+            # not alias tracked frame bytes. The normal path always forgets.
+            if not (_assume_write_separation and len(args) == 3 and
+                    args[0].get('addressSpace') == 'ram' and type(size) is int and 0 < size <= 16):
+                memory = {}
         else:
             offset = address[1]
             for old in list(memory):
@@ -131,6 +135,14 @@ def _step(op, state, machine, sp, call=None):
             result = ('sp', _signed(a[1] + b[1], 64), 8)
         elif a[0] == b[0] == 'constant' and a[2] == b[2]:
             result = ('constant', (a[1] + sign * b[1]) & ((1 << (a[2] * 8)) - 1), a[2])
+        elif a[0] in ('entry', 'entry-affine') and b[0] == 'constant' and a[2] == b[2] == out['size'] == 8:
+            origin, offset = (a[1], 0) if a[0] == 'entry' else a[1]
+            offset = _signed(offset + sign * b[1], 64)
+            result = ('entry-affine', (origin, offset), 8) if offset else ('entry', origin, 8)
+        elif code == 'INT_ADD' and b[0] in ('entry', 'entry-affine') and a[0] == 'constant' and a[2] == b[2] == out['size'] == 8:
+            origin, offset = (b[1], 0) if b[0] == 'entry' else b[1]
+            offset = _signed(offset + a[1], 64)
+            result = ('entry-affine', (origin, offset), 8) if offset else ('entry', origin, 8)
     elif code in ('INT_ZEXT', 'INT_SEXT', 'INT_NEGATE') and len(vals) == 1 and vals[0] is not None and vals[0][0] == 'constant':
         n = vals[0][1]
         if code == 'INT_SEXT': n = _signed(n, vals[0][2] * 8)
@@ -147,7 +159,7 @@ def _step(op, state, machine, sp, call=None):
 
 
 @measured('program_machine_call_contracts.frame-dataflow')
-def _lemma(facts, children):
+def _lemma(facts, children, *, _assume_write_separation=False):
     cfg = facts['machineControlPrerequisites']; model = facts.get('machineRegisterModel')
     machine = facts['machine']; entry = tuple(cfg['entry']) if cfg['entry'] else None
     reasons = set(); calls = {}; tails = {}; exits = {}
@@ -163,8 +175,9 @@ def _lemma(facts, children):
     initial[sp] = ('sp', 0, 8)
     initial_memory = {(0, 8): ('return', 0, 8)} if machine == 62 else {}
     if machine == 243: initial[ra] = ('return', 0, 8)
-    nodes = {}; continuations = {}
+    nodes = {}; continuations = {}; instruction_rows = {}
     for row in facts['instructions']:
+        instruction_rows[row['address']] = row
         ops = row['structuredPcode'] or [{'opcode': 'NOP', 'inputs': [], 'output': None}]
         for i, op in enumerate(ops): nodes[row['address'], i] = op
         continuations[row['address']] = row['address'] + row['size']
@@ -178,7 +191,8 @@ def _lemma(facts, children):
             node = queue.popleft(); queued.remove(node); used_steps += 1
             op = nodes[node]
             call = _call_info(incoming[node], children.get(node), machine, sp, ra, continuations[node[0]]) if op['opcode'] in ('CALL', 'CALLIND') else None
-            state = _step(op, incoming[node], machine, sp, call)
+            state = _step(op, incoming[node], machine, sp, call,
+                          _assume_write_separation=_assume_write_separation)
             for target in (() if node in blocked else base_edges[node]):
                 values = {k: v for k, v in state[0].items() if target[0] == node[0] or k[0] != 'unique'}
                 memory = state[1]
@@ -214,6 +228,12 @@ def _lemma(facts, children):
                 expression = {'kind': 'entry-register-value', 'register': {
                     'space': address[1][0], 'offset': address[1][1], 'size': address[1][2]},
                     'pointerRoleVerified': False}
+            elif address is not None and address[0] == 'entry-affine':
+                origin, offset = address[1]
+                expression = {'kind': 'entry-register-plus-constant-modulo-64',
+                    'register': {'space': origin[0], 'offset': origin[1], 'size': origin[2]},
+                    'offsetBytes': offset, 'pointerRoleVerified': False,
+                    'objectBoundsVerified': False}
             elif address is not None and address[0] == 'constant':
                 expression = {'kind': 'constant-in-recorded-coordinates', 'value': address[1],
                               'loadBiasRelationVerified': False}
@@ -227,6 +247,12 @@ def _lemma(facts, children):
                 'requiredFacts': ['code-bound-object-lifetime-bounds-and-permission'] +
                     (['write-region-disjoint-from-live-control-storage'] if code == 'STORE' and not within else []),
                 'scope': 'machine-access-obligation-not-object-permission-or-no-alias-proof'})
+            memory_requirements[-1]['protectedEntrySpRelativeRanges'] = [
+                [start, start + length] for start, length in sorted(memory)]
+            instruction = instruction_rows[node[0]]
+            memory_requirements[-1]['instructionEvidence'] = {
+                'address': node[0], 'bytes': instruction['bytes'], 'size': instruction['size'],
+                'pcodeIndex': node[1], 'operation': op}
         if code in ('CALL', 'CALLIND'):
             calls[node] = _call_info(state, child, machine, sp, ra, continuations[node[0]])
         is_tail = child is not None and code == 'BRANCH'
@@ -262,7 +288,9 @@ def _lemma(facts, children):
             if (address is None or address[0] != 'sp' or delta is None or delta[0] != 'sp'
                     or not delta[1] <= address[1] or address[1] + size > 0
                     or not 0 < size <= 16 or args[0].get('addressSpace') != 'ram'):
-                reasons.add('MACHINE_FRAME_NONLOCAL_WRITE_SEPARATION_REQUIRED')
+                if (not _assume_write_separation or len(args) != 3 or
+                        args[0].get('addressSpace') != 'ram' or type(size) is not int or not 0 < size <= 16):
+                    reasons.add('MACHINE_FRAME_NONLOCAL_WRITE_SEPARATION_REQUIRED')
         if op.get('output') and op['output'].get('space') == 'ram':
             reasons.add('MACHINE_FRAME_NONLOCAL_WRITE_SEPARATION_REQUIRED')
     for row in cfg['nodes']:
@@ -301,6 +329,52 @@ def _summary(facts, reasons, preserved, frame, no_return):
             'scope': 'normal-integer-register-frame-not-memory-legality-exceptions-termination-or-full-ABI',
             'completeMachineAbiVerified': False, 'semanticApproval': False}
     return dict(body, contractIdentity=identity(body))
+
+
+def _conditional_frame(facts, children, ordinary):
+    """Derive P => frame over the SAME transfer engine; never derive P.
+
+    P requires each non-frame write to preserve tracked entry-SP storage and
+    the caller's live storage. It is code/instance bound and remains undischarged.
+    The conditional context is intentionally discarded, so no public checker or
+    call consumer can accidentally acquire its assumed memory effects.
+    """
+    if 'MACHINE_FRAME_NONLOCAL_WRITE_SEPARATION_REQUIRED' not in ordinary['reasonCodes']:
+        return None
+    summary, context = _lemma(facts, children, _assume_write_separation=True)
+    writes = [r for r in context.memory_requirements
+              if r['access'] == 'write' and not r['withinCurrentAllocatedFrame']]
+    # An explicit RAM output has no supported STORE address semantics. Its
+    # ordinary reason remains in summary, so it cannot acquire this theorem.
+    premises = []
+    for access in writes:
+        predicate = {'kind': 'effective-write-range-disjoint-from-protected-storage',
+            'node': access['node'], 'widthBytes': access['widthBytes'],
+            'addressExpression': access['addressExpression'], 'addressVarnode': access['addressVarnode'],
+            'protectedEntrySpRelativeRanges': access['protectedEntrySpRelativeRanges'],
+            'callerLiveStorageMustBePreserved': True,
+            'addressArithmetic': 'machine-64-bit-modular-byte-footprint',
+            'instructionEvidence': access['instructionEvidence'],
+            'quantification': 'every-normal-execution-reaching-this-operation',
+            'satisfied': False}
+        premises.append(dict(predicate, premiseIdentity=identity({
+            'subject': facts['functionSubject'], 'codeDigest': facts['codeDigest'],
+            'machineRegionIdentity': (facts.get('machineRegionEvidence') or {}).get('regionIdentity'),
+            'predicate': predicate})))
+    body = {'schemaVersion': 'riscv2x86.conditional-machine-frame-contract.v1',
+        'functionSubject': facts['functionSubject'], 'codeDigest': facts['codeDigest'],
+        'machineRegionIdentity': (facts.get('machineRegionEvidence') or {}).get('regionIdentity'),
+        'ordinaryContractIdentity': ordinary['contractIdentity'],
+        'normalFrameTransferUnderSeparationVerified': summary['normalFrameTransferVerified'],
+        'noNormalReturnUnderSeparationVerified': summary['noNormalReturnVerified'],
+        'entryAssumptions': summary['entryAssumptions'],
+        'preservedRegistersUnderSeparation': summary['preservedRegisters'],
+        'premises': premises, 'premisesVerified': False,
+        'remainingReasonCodes': summary['reasonCodes'],
+        'ordinaryCallConsumptionGranted': False, 'objectAccessProofProduced': False,
+        'completeMachineAbiVerified': False, 'semanticApproval': False,
+        'scope': 'conditional-normal-frame-theorem-not-premise-proof-or-call-authority'}
+    return dict(body, conditionalContractIdentity=identity(body))
 
 
 def derive(raw, root, derive_region):
@@ -401,6 +475,7 @@ def derive(raw, root, derive_region):
                         'functionSubject': facts['functionSubject'],
                         'byteSize': facts['byteSize'], 'contract': summary, 'dependencies': links,
                         'regionDiagnostics': region_diagnostics(facts),
+                        'conditionalFrameContract': _conditional_frame(facts, children, summary),
                         'memoryAccessRequirements': context.memory_requirements})
         active.remove(region)
         return summary
