@@ -106,10 +106,22 @@ def _extent_evidence(raw, elf, selected, address, code):
 
 
 @measured('program_machine_inventory.derive')
-def _derive_region(raw, symbol=None, *, subject=None):
+def _derive_declared_region(raw, symbol=None, *, subject=None, _code_end=None):
     import pypcode
     elf, address, code = function_region(raw, symbol, subject=subject)
     selected = _select_symbol(raw, elf, symbol, subject)
+    declared_code = code
+    if _code_end is not None:
+        from .program_machine_image import produce
+        image = produce(raw)
+        mapping = image.mapping(address, _code_end - address, execute=True)
+        barriers = [r['value'] for r in elf['staticSymbols'] + elf['dynamicSymbols']
+                    if r['defined'] and r['type'] == 2 and r['value'] > address]
+        if (mapping is None or _code_end <= address + len(code) or _code_end - address > MAX_BYTES
+                or any(value < _code_end for value in barriers)):
+            raise ValueError('MACHINE_REGION_MAPPED_PREFIX_REQUIRED')
+        start = mapping['fileOffset']
+        code = raw[start:start + _code_end - address]
     ctx = pypcode.Context(LANGUAGES[elf['machine']])
     def var(v):
         return {'space': v.space.name, 'offset': v.offset, 'size': v.size,
@@ -197,7 +209,7 @@ def _derive_region(raw, symbol=None, *, subject=None):
     control_facts = analyze(rows, address, address + len(code), elf['machine'],
                       decode_complete=cursor == len(code), other_entries=other_entries,
                       stack_register=var(stack_var) if stack_var is not None else None,
-                      external_transfers=external_by_address)
+                      external_transfers=external_by_address, _image=raw)
     from .program_machine_call_contracts import register_model
     return {'functionSymbol': selected['name'],
             'functionSubject': symbol_subject('sha256:' + hashlib.sha256(raw).hexdigest(), selected),
@@ -213,7 +225,7 @@ def _derive_region(raw, symbol=None, *, subject=None):
             'machineControlPrerequisites': control_facts,
             'declaredFunctionBoundaryContradicted': any(g['reasonCode'] == 'MACHINE_FUNCTION_BOUNDARY_CONTRADICTED' for g in gaps),
             'functionExtentVerified': False,
-            'extentEvidence': _extent_evidence(raw, elf, selected, address, code),
+            'extentEvidence': _extent_evidence(raw, elf, selected, address, declared_code),
             'relocations': [r for r in elf['relocations'] if address <= r['offset'] < address + len(code)],
             'failureByteWindows': [
                 {'address': location, 'bytes': code[location-address:location-address+16].hex()}
@@ -224,22 +236,111 @@ def _derive_region(raw, symbol=None, *, subject=None):
             'scope': 'linear-sized-function-bytes-and-decoder-pcode-not-reachability-or-program-proof'}
 
 
+
+MAX_REGION_ATTEMPTS = 32
+MAX_REGION_EXTRA_BYTES = 512
+
+
+def effective_region(facts):
+    """Only fresh producers call this; public receipts rederive the selection."""
+    return facts.get('machineRegionAnalysis') or facts
+
+
+def _structural_region_closed(facts):
+    if not facts['linearByteDecodeComplete'] or facts['gaps']:
+        return False
+    pending_calls = {'MACHINE_CFG_CALL_EFFECT_CONTRACT_REQUIRED',
+                     'MACHINE_CFG_EXTERNAL_TRANSFER_CONTRACT_REQUIRED',
+                     'MACHINE_CFG_TERMINAL_CALL_RETURN_CONTRACT_REQUIRED'}
+    control = facts['machineControlPrerequisites']
+    if set(control['reasonCodes']) - pending_calls:
+        return False
+    starts = {r['address'] for r in facts['instructions']}
+    external = {r['entryAddress']: r for r in facts['externalTransferIdentities']}
+    for op in facts['controlOperations']:
+        if op['opcode'] in ('BRANCH', 'CBRANCH') and op['inputs']:
+            target = op['inputs'][0]
+            if target.get('space') == 'ram' and target['offset'] not in starts:
+                if not external.get(target['offset'], {}).get('staticTargetIdentityChecked'):
+                    return False
+    return True
+
+
+def _derive_region(raw, symbol=None, *, subject=None):
+    """Preserve declared bytes; separately prove a mapped normal-flow region.
+
+    A symbol's st_size is provenance, not a hardware execution boundary.
+    Expansion stops on structural closure of ALL retained paths, not on a
+    mnemonic or the first return, and never crosses another function entry.
+    """
+    if not isinstance(raw, (bytes, bytearray, memoryview)):
+        raise ValueError('MACHINE_IMAGE_BYTES_REQUIRED')
+    raw = bytes(raw)
+    facts = _derive_declared_region(raw, symbol, subject=subject)
+    reasons = set(facts['machineControlPrerequisites']['reasonCodes'])
+    eligible = ('MACHINE_CFG_REGION_FALLTHROUGH' in reasons or any(
+        g['reasonCode'] in ('MACHINE_DECLARED_RANGE_TRUNCATES_INSTRUCTION',
+                           'MACHINE_FUNCTION_BOUNDARY_CONTRADICTED') for g in facts['gaps']))
+    if not eligible or any(g['reasonCode'] == 'MACHINE_PCODE_BUDGET_EXCEEDED' for g in facts['gaps']):
+        return facts
+    from .program_machine_image import produce
+    image = produce(raw); begin = facts['virtualAddress']; declared_end = begin + facts['byteSize']
+    ceiling = image.executable_limit(begin)
+    if ceiling is None:
+        facts['machineRegionAttempt'] = {'status': 'mapped-executable-region-unavailable'}
+        return facts
+    others = [r['value'] for r in image.elf['staticSymbols'] + image.elf['dynamicSymbols']
+              if r['defined'] and r['type'] == 2 and r['value'] > begin]
+    ceiling = min([ceiling, begin + MAX_BYTES, declared_end + MAX_REGION_EXTRA_BYTES, *others])
+    stride = 2 if facts['machine'] == 243 else 1
+    tried = []
+    for end in range(declared_end + stride, ceiling + 1, stride):
+        if len(tried) >= MAX_REGION_ATTEMPTS:
+            break
+        tried.append(end)
+        candidate = _derive_declared_region(raw, subject=facts['functionSubject'], _code_end=end)
+        if not _structural_region_closed(candidate):
+            continue
+        evidence = {'imageDigest': image.digest, 'functionSubject': facts['functionSubject'],
+                    'declaredRange': [begin, declared_end], 'machineRange': [begin, end],
+                    'mapping': image.mapping(begin, end - begin, execute=True),
+                    'allRetainedNormalEdgesBoundedOrExplicitCallExits': True,
+                    'functionExtentVerified': False, 'runtimeExecutionVerified': False,
+                    'scope': 'mapped-entry-region-not-symbol-size-repair-or-full-ABI'}
+        evidence['regionIdentity'] = d.identity(evidence)
+        candidate['machineRegionEvidence'] = evidence
+        candidate['declaredRegionGaps'] = facts['gaps']
+        candidate['declaredExtentEvidence'] = facts['extentEvidence']
+        facts['machineRegionAnalysis'] = candidate
+        facts['machineRegionAttempt'] = {'status': 'structurally-closed-mapped-region',
+                                        'candidateEnds': tried, 'regionIdentity': evidence['regionIdentity']}
+        return facts
+    facts['machineRegionAttempt'] = {'status': 'normal-region-closure-unproved', 'candidateEnds': tried,
+                                    'guardEnd': ceiling, 'attemptBudget': MAX_REGION_ATTEMPTS}
+    return facts
+
+
 @measured('program_machine_inventory.interprocedural')
 def derive(raw, symbol):
     """Recompute bounded child frame lemmas, then consume them in the SAME CFG."""
+    if not isinstance(raw, (bytes, bytearray, memoryview)):
+        raise ValueError('MACHINE_IMAGE_BYTES_REQUIRED')
+    raw = bytes(raw)
     facts = _derive_region(raw, symbol)
     from .program_machine_call_contracts import derive as contracts
     graph, context = contracts(raw, facts, _derive_region)
     facts['derivedCallContracts'] = graph
     from .program_machine_cfg import analyze
-    model = facts['machineRegisterModel']
+    analyzed = effective_region(facts)
+    facts['analysisCodeDigest'] = analyzed['codeDigest']
+    model = analyzed['machineRegisterModel']
     stack = next((r for r in model['registers'] if r['registerName'] == model['stackName']), None) if model else None
     facts['machineControlPrerequisites'] = analyze(
-        facts['instructions'], facts['virtualAddress'], facts['virtualAddress'] + facts['byteSize'], facts['machine'],
-        decode_complete=facts['linearByteDecodeComplete'], stack_register=stack,
-        other_entries=facts['otherFunctionEntriesInRegion'],
-        external_transfers={t['entryAddress']: t for t in facts['externalTransferIdentities']},
-        _contracts=context)
+        analyzed['instructions'], analyzed['virtualAddress'], analyzed['virtualAddress'] + analyzed['byteSize'], analyzed['machine'],
+        decode_complete=analyzed['linearByteDecodeComplete'], stack_register=stack,
+        other_entries=analyzed['otherFunctionEntriesInRegion'],
+        external_transfers={t['entryAddress']: t for t in analyzed['externalTransferIdentities']},
+        _contracts=context, _image=raw)
     return facts
 
 

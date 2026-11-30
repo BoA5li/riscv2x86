@@ -80,7 +80,7 @@ def _transfer(op, state, contract=None, stack_register=None):
 
 @measured('program_machine_cfg.analyze')
 def analyze(instructions, address, end, machine, *, decode_complete, other_entries=(), stack_register=None,
-            external_transfers=None, _contracts=None):
+            external_transfers=None, _contracts=None, _image=None):
     """Conservative normal-flow prerequisites, never a complete ABI certificate."""
     if machine not in (62, 243) or type(address) is not int or type(end) is not int or end <= address:
         raise ValueError('MACHINE_CFG_REGION_INVALID')
@@ -196,7 +196,7 @@ def analyze(instructions, address, end, machine, *, decode_complete, other_entri
 
     entry = starts.get(address)
     from .program_machine_indirect import resolve
-    indirect = resolve(nodes, starts, edges, entry)
+    indirect = resolve(nodes, starts, edges, entry, image_bytes=_image)
     for target_fact in indirect:
         if target_fact['allTargetsInternalInstructionBoundaries']:
             issues[tuple(target_fact['node'])].remove('MACHINE_CFG_UNRESOLVED_CONTROL_EFFECT')
