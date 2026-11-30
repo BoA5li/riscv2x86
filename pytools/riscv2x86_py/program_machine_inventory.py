@@ -97,6 +97,9 @@ def derive(raw, symbol):
     # particular, some linked RV symbols retain stale st_size after relaxation.
     # Do not silently extend to the next symbol or truncate a branch target.
     starts = {r['address'] for r in rows}; transfers = []
+    from .program_machine_transfers import catalogue
+    external = catalogue(raw, elf, control, address, address + len(code), ctx)
+    external_by_address = {row['entryAddress']: row for row in external}
     other_entries = {s['value'] for s in elf['staticSymbols'] if s['defined'] and s['type'] == 2
                      and s['value'] != address}
     for op in control:
@@ -107,11 +110,15 @@ def derive(raw, symbol):
         if dest not in starts:
             if address <= dest < address + len(code):
                 kind = 'not-an-instruction-boundary'
-            elif op['opcode'] == 'BRANCH' and dest in other_entries:
+            elif external_by_address.get(dest, {}).get('staticTargetIdentityChecked'):
                 kind = 'external-function-entry-not-a-proved-tail-call'
             else:
                 kind = 'outside-declared-function'
-            if kind != 'external-function-entry-not-a-proved-tail-call':
+            # Only an interior conflict, or a conditional edge outside the
+            # extent with no known external target, contradicts this boundary.
+            # Unknown unconditional exits require target/effect proof instead.
+            if (kind == 'not-an-instruction-boundary' or
+                    kind == 'outside-declared-function' and op['opcode'] == 'CBRANCH'):
                 gaps.append({'reasonCode': 'MACHINE_FUNCTION_BOUNDARY_CONTRADICTED',
                              'instructionAddress': op['instructionAddress'], 'targetAddress': dest,
                              'disposition': kind})
@@ -121,13 +128,15 @@ def derive(raw, symbol):
     stack_var = getattr(ctx, 'registers', {}).get('RSP' if elf['machine'] == 62 else 'sp')
     control_facts = analyze(rows, address, address + len(code), elf['machine'],
                       decode_complete=cursor == len(code), other_entries=other_entries,
-                      stack_register=var(stack_var) if stack_var is not None else None)
+                      stack_register=var(stack_var) if stack_var is not None else None,
+                      external_transfers=external_by_address)
     return {'functionSymbol': symbol, 'machine': elf['machine'], 'language': LANGUAGES[elf['machine']],
             'virtualAddress': address, 'byteSize': len(code), 'codeDigest': d.identity(code.hex()),
             'decodedByteCount': cursor, 'linearByteDecodeComplete': cursor == len(code),
             'instructions': rows, 'opcodeCounts': dict(sorted(counts.items())),
             'memoryOperations': memory, 'controlOperations': control,
             'directBranchBoundaryObservations': transfers,
+            'externalTransferIdentities': external,
             'machineControlPrerequisites': control_facts,
             'declaredFunctionBoundaryContradicted': any(g['reasonCode'] == 'MACHINE_FUNCTION_BOUNDARY_CONTRADICTED' for g in gaps),
             'functionExtentVerified': False,
@@ -149,8 +158,10 @@ def project_facts(spec_path, builds):
         path = tuple(record['functionAstPath'] or ())
         owners.setdefault(path, []).append(record['instanceBindingIdentity'])
     rows = []; decoders = {}
+    from .program_machine_call_declarations import observations, attach
     for path, instances in sorted(owners.items()):
         node = nodes.get(path, {}); symbol = node.get('mangledName')
+        call_declarations = observations(ast, path, spec['projectEvaluationIdentity'])
         for side in ('source', 'target'):
             build = builds[side]; library = build['library']; obj = build['object']
             for ref in (library, obj): d.verify_snapshot(ref)
@@ -170,6 +181,7 @@ def project_facts(spec_path, builds):
                         raw = Path(library['path']).read_bytes()
                         if d.parse(raw)['machine'] != machine: raise ValueError('MACHINE_BUILD_ARCHITECTURE_MISMATCH')
                         row['facts'] = derive(raw, symbol)
+                        attach(row['facts'], call_declarations)
                         if not row['facts']['linearByteDecodeComplete']:
                             row['reasonCodes'].append('MACHINE_LINEAR_DECODE_INCOMPLETE')
                         row['reasonCodes'].extend(sorted({g['reasonCode'] for g in row['facts']['gaps']}))

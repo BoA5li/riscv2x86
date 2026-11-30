@@ -62,6 +62,12 @@ def inspect_details(project_identity, references):
                 'stackPointerRelationChecked': control['stackPointerRelationChecked'],
                 'reasonCodes': control['reasonCodes'], 'stackReasonCodes': control['stackReasonCodes'],
                 'callSiteCount': len(control['callSites']), 'returnSiteCount': len(control['returnSites']),
+                'tailTransferCandidateCount': len(control['tailTransferCandidates']),
+                'terminalCallSiteCount': len(control['terminalCallSites']),
+                'externalTransferIdentities': [
+                    {k: target[k] for k in ('entryAddress', 'disposition', 'staticTargetIdentityChecked',
+                                            'runtimeBindingVerified', 'calleeEffectsVerified')}
+                    for target in facts['externalTransferIdentities']],
                 'scope': control['scope'], 'machineAbiClosureVerified': False,
                 'canonicalInstructionCoverageVerified': False})
     else:

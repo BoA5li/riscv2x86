@@ -36,7 +36,10 @@ def main():
                               'side': row['side'],
                               'prerequisites': {k: row['facts']['machineControlPrerequisites'][k] for k in (
                                   'normalControlFlowClosed', 'stackPointerRelationChecked', 'reasonCodes',
-                                  'stackReasonCodes', 'callSites', 'returnSites')}
+                                  'stackReasonCodes', 'callSites', 'returnSites',
+                                  'tailTransferCandidates', 'terminalCallSites', 'exitSites')},
+                              'externalTransferIdentities': row['facts']['externalTransferIdentities'],
+                              'declaredFunctionBoundaryContradicted': row['facts']['declaredFunctionBoundaryContradicted']
                           } for row in result['functions']],
                           'scope': result['scope'], 'semanticApproval': False}, sort_keys=True))
     except (OSError, ValueError, KeyError, TypeError) as exc:

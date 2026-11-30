@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""Run retained-image analysis and two independent original checker processes.
+
+This orchestrates analyze_program_machine.py; it does not validate a program or
+execute any corpus binary. Every output directory must be new.
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--manifest', required=True)
+    parser.add_argument('--function', required=True)
+    parser.add_argument('--output', required=True)
+    args = parser.parse_args()
+    root = Path(__file__).resolve().parents[1]
+    cli = root / 'experiment/analyze_program_machine.py'
+    output = Path(args.output).absolute()
+    try:
+        manifest = Path(args.manifest).resolve(strict=True)
+        if not manifest.is_file():
+            raise ValueError('MACHINE_CHECK_MANIFEST_FILE_REQUIRED')
+        output.mkdir(parents=True, exist_ok=False)
+        env = dict(os.environ, PYTHONPATH=str(root / 'pytools'), PYTHONDONTWRITEBYTECODE='1')
+        result = output / 'machine-analysis.json'
+        stages = [
+            ('machine-analysis', ['--manifest', str(manifest), '--function', args.function, '--output', str(result)]),
+            ('machine-check-cached', ['--check', str(result)]),
+            ('machine-check-no-cache', ['--check', str(result), '--verification-cache-mib', '0']),
+        ]
+        statuses = {}
+        for name, argv in stages:
+            with (output / (name + '.log')).open('xb') as stream:
+                process = subprocess.run([sys.executable, str(cli), *argv,
+                    '--profile-output', str(output / (name + '-profile.json'))],
+                    stdout=stream, stderr=subprocess.STDOUT, env=env)
+            statuses[name] = process.returncode
+            if process.returncode:
+                print(json.dumps({'stageStatuses': statuses, 'failedStage': name,
+                                  'log': str(output / (name + '.log')), 'semanticApproval': False}))
+                return 2
+        equal = ((output / 'machine-check-cached.log').read_bytes() ==
+                 (output / 'machine-check-no-cache.log').read_bytes())
+        if not equal:
+            raise ValueError('MACHINE_CHECK_CACHE_RESULTS_DIFFER')
+        analysis = json.loads(result.read_text())
+        summary = {'analysisIdentity': analysis['analysisIdentity'], 'stageStatuses': statuses,
+                   'checkOutputsMatch': equal, 'functions': [], 'semanticApproval': False,
+                   'programProofProduced': False, 'scope': analysis['scope']}
+        for row in analysis['functions']:
+            facts = row['facts']; cfg = facts['machineControlPrerequisites']
+            summary['functions'].append({
+                'side': row['side'], 'functionSymbol': facts['functionSymbol'],
+                'declaredFunctionBoundaryContradicted': facts['declaredFunctionBoundaryContradicted'],
+                'reasonCodes': cfg['reasonCodes'], 'stackReasonCodes': cfg['stackReasonCodes'],
+                'callSiteCount': len(cfg['callSites']), 'returnSiteCount': len(cfg['returnSites']),
+                'tailTransferCandidateCount': len(cfg['tailTransferCandidates']),
+                'terminalCallSiteCount': len(cfg['terminalCallSites']),
+                'unknownAlignmentCallCount': sum(r['stackAlignmentStatus'] == 'unknown' for r in cfg['callSites']),
+                'externalTargets': [{'entryAddress': target['entryAddress'],
+                                     'disposition': target['disposition'],
+                                     'symbol': target.get('symbol', {}).get('name'),
+                                     'slotAddress': target.get('slotAddress'),
+                                     'runtimeBindingVerified': target['runtimeBindingVerified']}
+                                    for target in facts['externalTransferIdentities']]})
+        (output / 'summary.json').write_text(json.dumps(summary, indent=2, ensure_ascii=False) + '\n')
+        print(json.dumps(summary, ensure_ascii=False))
+        return 0
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        print(json.dumps({'error': type(exc).__name__, 'detail': str(exc), 'semanticApproval': False}))
+        return 2
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

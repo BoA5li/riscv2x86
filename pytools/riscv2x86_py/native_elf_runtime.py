@@ -203,7 +203,7 @@ def _parse(raw):
             if symbol>=len(tables[section[6]]):raise ValueError('RUNTIME_ELF_RELOCATION_SYMBOL_INVALID')
             row={'section':section_names[index],'targetSection':section_names[section[7]],
                  'offset':offset,'type':info&0xffffffff,'symbolIndex':symbol,
-                 'symbol':tables[section[6]][symbol]['name']}
+                 'symbol':tables[section[6]][symbol]['name'], 'symbolTableIndex': section[6]}
             if size==24:row['addend']=unpack('<q',section[4]+n*size+16)[0]
             relocations.append(row)
     return {'policy':POLICY,'machine':machine,'elfType':kind,'classBits':64,'byteOrder':'little',

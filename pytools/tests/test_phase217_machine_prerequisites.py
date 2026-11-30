@@ -57,7 +57,7 @@ def test_real_stack_corruption_and_partial_register_writes_cannot_pass(tmp_path,
 @pytest.mark.parametrize('body,reason', [
     ('sub $8,%rsp\ncall other@PLT\nadd $8,%rsp\nret', 'MACHINE_CFG_CALL_EFFECT_CONTRACT_REQUIRED'),
     ('jmp *%rdi', 'MACHINE_CFG_UNRESOLVED_CONTROL_EFFECT'),
-    ('jmp other@PLT', 'MACHINE_CFG_EXTERNAL_OR_MISALIGNED_BRANCH'),
+    ('jmp other@PLT', 'MACHINE_CFG_EXTERNAL_TRANSFER_CONTRACT_REQUIRED'),
     ('ud2', 'MACHINE_CFG_UNRESOLVED_CONTROL_EFFECT'),
 ])
 def test_calls_indirection_tail_branches_and_traps_remain_obligations(tmp_path, body, reason):

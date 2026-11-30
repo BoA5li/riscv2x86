@@ -71,7 +71,8 @@ def _transfer(op, state):
     return result
 
 
-def analyze(instructions, address, end, machine, *, decode_complete, other_entries=(), stack_register=None):
+def analyze(instructions, address, end, machine, *, decode_complete, other_entries=(), stack_register=None,
+            external_transfers=None):
     """Conservative normal-flow prerequisites, never a complete ABI certificate."""
     if machine not in (62, 243) or type(address) is not int or type(end) is not int or end <= address:
         raise ValueError('MACHINE_CFG_REGION_INVALID')
@@ -97,6 +98,8 @@ def analyze(instructions, address, end, machine, *, decode_complete, other_entri
                     sp = found
     next_pc = dict(zip(order, order[1:])); edges = {node: [] for node in nodes}
     issues = {node: [] for node in nodes}; calls = []; returns = []; escapes = []
+    external_transfers = external_transfers or {}
+    tail_candidates = []; terminal_calls = []
 
     def fallthrough(node):
         pc, index = node
@@ -114,8 +117,17 @@ def analyze(instructions, address, end, machine, *, decode_complete, other_entri
             if dest.get('space') == 'ram':
                 target = starts.get(dest.get('offset'))
                 if target is None:
-                    issues[node].append('MACHINE_CFG_EXTERNAL_OR_MISALIGNED_BRANCH')
-                    escapes.append({'node': list(node), 'target': dest.get('offset')})
+                    outside = not address <= dest.get('offset', address) < end
+                    reason = ('MACHINE_CFG_EXTERNAL_TRANSFER_CONTRACT_REQUIRED' if outside
+                              else 'MACHINE_CFG_BRANCH_NOT_INSTRUCTION_BOUNDARY')
+                    issues[node].append(reason)
+                    escape = {'node': list(node), 'target': dest.get('offset'),
+                              'targetIdentity': external_transfers.get(dest.get('offset')),
+                              'kind': 'external-transfer' if outside else 'invalid-interior-target'}
+                    escapes.append(escape)
+                    if outside and code == 'BRANCH':
+                        tail_candidates.append(dict(escape, kind='tail-transfer-candidate',
+                                                    tailCallVerified=False))
             elif dest.get('space') == 'const' and type(dest.get('offset')) is int and type(dest.get('size')) is int and 0 < dest['size'] <= 8:
                 target = (node[0], node[1] + _signed(dest['offset'], dest['size'] * 8))
                 if target not in nodes:
@@ -134,10 +146,20 @@ def analyze(instructions, address, end, machine, *, decode_complete, other_entri
         elif code in ('BRANCHIND', 'CALLOTHER'):
             issues[node].append('MACHINE_CFG_UNRESOLVED_CONTROL_EFFECT')
         elif code in ('CALL', 'CALLIND'):
-            calls.append({'node': list(node), 'kind': code, 'target': args[0] if args else None})
+            callee = args[0] if args else None
+            call = {'node': list(node), 'kind': code, 'target': callee,
+                    'targetIdentity': external_transfers.get(callee.get('offset'))
+                        if isinstance(callee, dict) and callee.get('space') == 'ram' else None,
+                    'returnBehavior': 'unknown'}
+            calls.append(call)
             issues[node].append('MACHINE_CFG_CALL_EFFECT_CONTRACT_REQUIRED')
             # The successor is possible ONLY if the unresolved callee returns.
-            fallthrough(node)
+            if (node[0], node[1] + 1) in nodes or next_pc.get(node[0]) in starts:
+                fallthrough(node)
+            else:
+                terminal_calls.append(dict(call, kind='terminal-call-return-behavior-unproved',
+                                           noReturnVerified=False))
+                issues[node].append('MACHINE_CFG_TERMINAL_CALL_RETURN_CONTRACT_REQUIRED')
             edges[node] = [(n, 'conditional-on-callee-return') for n, _ in edges[node]]
         elif code == 'RETURN':
             returns.append(node)
@@ -191,13 +213,24 @@ def analyze(instructions, address, end, machine, *, decode_complete, other_entri
             continue
         delta = offset(starts[node[0]])
         call_sites.append({**call, 'entrySpOffset': delta,
-                           'stackAlignmentSatisfied': delta is not None and (delta + (8 if machine == 62 else 0)) % 16 == 0,
+                           'stackAlignmentSatisfied': None if delta is None else (delta + (8 if machine == 62 else 0)) % 16 == 0,
+                           'stackAlignmentStatus': 'unknown' if delta is None else
+                               ('satisfied' if (delta + (8 if machine == 62 else 0)) % 16 == 0 else 'violated'),
                            'calleeEffectsVerified': False})
+    tail_sites = [dict(row, entrySpOffset=offset(tuple(row['node'])),
+                       expectedEntrySpOffset=0, returnAddressIdentityVerified=False,
+                       calleeSavedRegistersVerified=False)
+                  for row in tail_candidates if tuple(row['node']) in reached]
+    terminal_sites = [row for row in terminal_calls if tuple(row['node']) in reached]
     stack_reasons = []
     if not sp:
         stack_reasons.append('MACHINE_FRAME_STACK_REGISTER_UNAVAILABLE')
-    if not exits:
+    if not exits and not tail_sites and not terminal_sites:
         stack_reasons.append('MACHINE_FRAME_NORMAL_RETURN_UNAVAILABLE')
+    if tail_sites:
+        stack_reasons.append('MACHINE_FRAME_TAIL_EXIT_CONTRACT_REQUIRED')
+    if terminal_sites:
+        stack_reasons.append('MACHINE_FRAME_TERMINAL_CALL_CONTRACT_REQUIRED')
     if any(e['postInstructionSpOffset'] != e['expectedPostInstructionSpOffset'] for e in exits):
         stack_reasons.append('MACHINE_FRAME_RETURN_STACK_OFFSET_UNPROVEN')
     if call_sites:
@@ -206,7 +239,7 @@ def analyze(instructions, address, end, machine, *, decode_complete, other_entri
         stack_reasons.append('MACHINE_FRAME_CONTROL_FLOW_INCOMPLETE')
     # Even an exact SP result is NOT a proof of saved registers, return-address
     # identity, legal memory, exceptional exits or termination.
-    return {'schemaVersion': 'riscv2x86.decoded-machine-control-prerequisites.v1',
+    return {'schemaVersion': 'riscv2x86.decoded-machine-control-prerequisites.v2',
             'entry': list(entry) if entry else None, 'region': [address, end],
             'nodes': [{'node': list(n), 'opcode': nodes[n]['opcode'], 'reachable': n in reached}
                       for n in sorted(nodes)],
@@ -215,6 +248,8 @@ def analyze(instructions, address, end, machine, *, decode_complete, other_entri
             'reachableInstructionAddresses': sorted({n[0] for n in reached}),
             'unreachableDecodedInstructionAddresses': sorted(set(starts) - {n[0] for n in reached}),
             'callSites': call_sites, 'returnSites': exits, 'branchEscapes': escapes,
+            'tailTransferCandidates': tail_sites, 'terminalCallSites': terminal_sites,
+            'exitSites': [dict(row, kind='direct-return') for row in exits] + tail_sites + terminal_sites,
             'normalControlFlowClosed': not reasons, 'reasonCodes': sorted(reasons),
             'stackPointerRelationChecked': not stack_reasons,
             'stackReasonCodes': sorted(stack_reasons),
