@@ -22,6 +22,11 @@ def references(spec_path, builds, inventory=None):
 
 @measured('program-evidence.checked-subclaims')
 def inspect(project_identity, references):
+    return inspect_details(project_identity, references)['checkedKinds']
+
+
+@measured('program-evidence.checked-prerequisites')
+def inspect_details(project_identity, references):
     from . import native_original_api as api
     from . import native_project_evaluation as project
     if not isinstance(references, dict) or set(references) != {'project', 'builds', 'machineInventory'}:
@@ -32,6 +37,7 @@ def inspect(project_identity, references):
     if references['machineInventory'] is not None: refs.append(references['machineInventory'])
     for ref in refs: d.verify_snapshot(ref)
     kinds = ['recorded-project-builds']
+    prerequisites = []
     if references['machineInventory'] is not None:
         from .program_machine_inventory import check
         # The original inventory checker already checks the project and both
@@ -43,6 +49,21 @@ def inspect(project_identity, references):
                 or inventory['facts']['projectEvaluationIdentity'] != project_identity):
             raise ValueError('PROGRAM_EVIDENCE_INVENTORY_BINDING_MISMATCH')
         kinds.append('bounded-machine-inventory')
+        for row in inventory['facts']['functions']:
+            facts = row.get('facts') or {}
+            control = facts.get('machineControlPrerequisites')
+            if control is None:
+                continue
+            prerequisites.append({
+                'side': row['side'], 'functionAstPath': row['functionAstPath'],
+                'instanceBindingIdentities': row['instanceBindingIdentities'],
+                'functionSymbol': facts['functionSymbol'], 'codeDigest': facts['codeDigest'],
+                'normalControlFlowClosed': control['normalControlFlowClosed'],
+                'stackPointerRelationChecked': control['stackPointerRelationChecked'],
+                'reasonCodes': control['reasonCodes'], 'stackReasonCodes': control['stackReasonCodes'],
+                'callSiteCount': len(control['callSites']), 'returnSiteCount': len(control['returnSites']),
+                'scope': control['scope'], 'machineAbiClosureVerified': False,
+                'canonicalInstructionCoverageVerified': False})
     else:
         spec = project.check(references['project']['path'])
         if spec['projectEvaluationIdentity'] != project_identity:
@@ -52,4 +73,4 @@ def inspect(project_identity, references):
             if build_reference(build['program']) != references['builds'][side]:
                 raise ValueError('PROGRAM_EVIDENCE_BUILD_LOCATION_MISMATCH')
     for ref in refs: d.verify_snapshot(ref)
-    return kinds
+    return {'checkedKinds': kinds, 'machinePrerequisites': prerequisites}

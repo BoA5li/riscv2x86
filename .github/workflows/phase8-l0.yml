@@ -60,7 +60,7 @@ jobs:
           pytools/tests/test_l2_concurrency_runner.py
           pytools/tests/test_l3_experiment_runner.py
 
-  real-l0-smoke:
+  real-l0-matrix:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -71,15 +71,15 @@ jobs:
       - name: Install RV64 and x86-64 toolchains
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-riscv64-linux-gnu binutils
-      - name: Run real executable L0 smoke
+          sudo apt-get install -y gcc-riscv64-linux-gnu clang binutils
+      - name: Run real executable L0 matrix
         env:
           PYTHONPATH: pytools
-        run: python pytools/tests/run_real_l0_matrix.py --link-kind executable --matrix-profile smoke
-      - name: Run real shared-library L0 smoke
+        run: python pytools/tests/run_real_l0_matrix.py --link-kind executable --matrix-profile full
+      - name: Run real shared-library L0 matrix
         env:
           PYTHONPATH: pytools
-        run: python pytools/tests/run_real_l0_matrix.py --link-kind shared_library --matrix-profile smoke
+        run: python pytools/tests/run_real_l0_matrix.py --link-kind shared_library --matrix-profile full
 
   small-real-l1:
     runs-on: ubuntu-24.04
