@@ -28,7 +28,7 @@ def decoder(machine):
 
 
 def function_region(raw, symbol):
-    elf = d.parse(raw)
+    elf = d.parse(raw, readonly=True)
     if elf['machine'] not in LANGUAGES or elf['elfType'] not in (2, 3):
         raise ValueError('MACHINE_INVENTORY_LINKED_RV64_OR_AMD64_REQUIRED')
     matches = {(s['value'], s['size'], s['sectionIndex']) for s in elf['staticSymbols'] + elf['dynamicSymbols']
@@ -47,7 +47,7 @@ def function_region(raw, symbol):
 
 
 @measured('program_machine_inventory.derive')
-def derive(raw, symbol):
+def _derive_region(raw, symbol):
     import pypcode
     elf, address, code = function_region(raw, symbol)
     ctx = pypcode.Context(LANGUAGES[elf['machine']])
@@ -130,13 +130,16 @@ def derive(raw, symbol):
                       decode_complete=cursor == len(code), other_entries=other_entries,
                       stack_register=var(stack_var) if stack_var is not None else None,
                       external_transfers=external_by_address)
+    from .program_machine_call_contracts import register_model
     return {'functionSymbol': symbol, 'machine': elf['machine'], 'language': LANGUAGES[elf['machine']],
+            'machineRegisterModel': register_model(ctx, elf['machine']),
             'virtualAddress': address, 'byteSize': len(code), 'codeDigest': d.identity(code.hex()),
             'decodedByteCount': cursor, 'linearByteDecodeComplete': cursor == len(code),
             'instructions': rows, 'opcodeCounts': dict(sorted(counts.items())),
             'memoryOperations': memory, 'controlOperations': control,
             'directBranchBoundaryObservations': transfers,
             'externalTransferIdentities': external,
+            'otherFunctionEntriesInRegion': sorted(e for e in other_entries if address <= e < address + len(code)),
             'machineControlPrerequisites': control_facts,
             'declaredFunctionBoundaryContradicted': any(g['reasonCode'] == 'MACHINE_FUNCTION_BOUNDARY_CONTRADICTED' for g in gaps),
             'functionExtentVerified': False,
@@ -144,6 +147,25 @@ def derive(raw, symbol):
             'gaps': gaps, 'controlFlowGraphVerified': False, 'machineAbiClosureVerified': False,
             'legalObjectDomainVerified': False, 'candidateInstructionExecutionCoverageVerified': False,
             'scope': 'linear-sized-function-bytes-and-decoder-pcode-not-reachability-or-program-proof'}
+
+
+@measured('program_machine_inventory.interprocedural')
+def derive(raw, symbol):
+    """Recompute bounded child frame lemmas, then consume them in the SAME CFG."""
+    facts = _derive_region(raw, symbol)
+    from .program_machine_call_contracts import derive as contracts
+    graph, context = contracts(raw, facts, _derive_region)
+    facts['derivedCallContracts'] = graph
+    from .program_machine_cfg import analyze
+    model = facts['machineRegisterModel']
+    stack = next((r for r in model['registers'] if r['registerName'] == model['stackName']), None) if model else None
+    facts['machineControlPrerequisites'] = analyze(
+        facts['instructions'], facts['virtualAddress'], facts['virtualAddress'] + facts['byteSize'], facts['machine'],
+        decode_complete=facts['linearByteDecodeComplete'], stack_register=stack,
+        other_entries=facts['otherFunctionEntriesInRegion'],
+        external_transfers={t['entryAddress']: t for t in facts['externalTransferIdentities']},
+        _contracts=context)
+    return facts
 
 
 @measured('program_machine_inventory.project_facts')

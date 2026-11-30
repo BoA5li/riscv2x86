@@ -36,12 +36,18 @@ def _value(var, state):
     return state.get(_key(var))
 
 
-def _transfer(op, state):
+def _transfer(op, state, contract=None, stack_register=None):
     result = dict(state)
     output = op.get('output'); key = _key(output)
     if op['opcode'] in ('CALL', 'CALLIND', 'CALLOTHER'):
-        # No ABI assumptions are obtained from the fact that code is callable.
-        return {}
+        if not contract or not contract['normalFrameTransferVerified']:
+            return {}
+        keep = {_key(v) for v in contract['preservedRegisters']}
+        result = {k: v for k, v in state.items() if k in keep}
+        value = state.get(stack_register)
+        if value is not None and value[2] == 8:
+            result[stack_register] = (value[0], (value[1] + contract['returnSpAdjustment']) & MASK, 8)
+        return result
     if key is None:
         return result
     # Partial register writes invalidate every overlapping register view.
@@ -72,10 +78,16 @@ def _transfer(op, state):
 
 
 def analyze(instructions, address, end, machine, *, decode_complete, other_entries=(), stack_register=None,
-            external_transfers=None):
+            external_transfers=None, _contracts=None):
     """Conservative normal-flow prerequisites, never a complete ABI certificate."""
     if machine not in (62, 243) or type(address) is not int or type(end) is not int or end <= address:
         raise ValueError('MACHINE_CFG_REGION_INVALID')
+    if _contracts is not None:
+        from .program_machine_call_contracts import DerivedContracts
+        if not isinstance(_contracts, DerivedContracts):
+            raise ValueError('MACHINE_DERIVED_CONTRACT_PRODUCER_REQUIRED')
+    call_contracts = _contracts.calls if _contracts is not None else {}
+    tail_contracts = _contracts.tails if _contracts is not None else {}
     nodes = {}; starts = {}; order = []; op_counts = {}; previous_end = address
     sp = _key(stack_register) if stack_register is not None else None
     if sp is not None and (sp[0] != 'register' or sp[2] != 8):
@@ -120,7 +132,8 @@ def analyze(instructions, address, end, machine, *, decode_complete, other_entri
                     outside = not address <= dest.get('offset', address) < end
                     reason = ('MACHINE_CFG_EXTERNAL_TRANSFER_CONTRACT_REQUIRED' if outside
                               else 'MACHINE_CFG_BRANCH_NOT_INSTRUCTION_BOUNDARY')
-                    issues[node].append(reason)
+                    if not tail_contracts.get(node, {}).get('normalTailExitVerified'):
+                        issues[node].append(reason)
                     escape = {'node': list(node), 'target': dest.get('offset'),
                               'targetIdentity': external_transfers.get(dest.get('offset')),
                               'kind': 'external-transfer' if outside else 'invalid-interior-target'}
@@ -146,15 +159,24 @@ def analyze(instructions, address, end, machine, *, decode_complete, other_entri
         elif code in ('BRANCHIND', 'CALLOTHER'):
             issues[node].append('MACHINE_CFG_UNRESOLVED_CONTROL_EFFECT')
         elif code in ('CALL', 'CALLIND'):
+            contract = call_contracts.get(node, {})
+            frame_verified = contract.get('normalFrameTransferVerified', False)
+            no_return = contract.get('noNormalReturnVerified', False)
             callee = args[0] if args else None
             call = {'node': list(node), 'kind': code, 'target': callee,
                     'targetIdentity': external_transfers.get(callee.get('offset'))
                         if isinstance(callee, dict) and callee.get('space') == 'ram' else None,
-                    'returnBehavior': 'unknown'}
+                    'returnBehavior': 'no-normal-return-proved' if no_return else
+                        'frame-proved-if-normal-return' if frame_verified else 'unknown',
+                    'calleeNormalFrameTransferVerified': frame_verified,
+                    'frameContractIdentity': contract.get('summaryIdentity')}
             calls.append(call)
-            issues[node].append('MACHINE_CFG_CALL_EFFECT_CONTRACT_REQUIRED')
+            if not frame_verified:
+                issues[node].append('MACHINE_CFG_CALL_EFFECT_CONTRACT_REQUIRED')
             # The successor is possible ONLY if the unresolved callee returns.
-            if (node[0], node[1] + 1) in nodes or next_pc.get(node[0]) in starts:
+            if no_return:
+                terminal_calls.append(dict(call, kind='proved-no-normal-return', noReturnVerified=True))
+            elif (node[0], node[1] + 1) in nodes or next_pc.get(node[0]) in starts:
                 fallthrough(node)
             else:
                 terminal_calls.append(dict(call, kind='terminal-call-return-behavior-unproved',
@@ -185,7 +207,7 @@ def analyze(instructions, address, end, machine, *, decode_complete, other_entri
     queue = deque([entry] if entry else []); queued = set(queue); steps = 0
     while queue and steps < MAX_STEPS:
         node = queue.popleft(); queued.remove(node); steps += 1
-        state = _transfer(nodes[node], incoming[node])
+        state = _transfer(nodes[node], incoming[node], call_contracts.get(node), sp)
         for target, _ in edges[node]:
             new = {k: v for k, v in state.items() if target[0] == node[0] or k[0] != 'unique'}
             if target in incoming:
@@ -203,9 +225,17 @@ def analyze(instructions, address, end, machine, *, decode_complete, other_entri
         value = incoming.get(node, {}).get(sp)
         return _signed(value[1], 64) if value is not None and value[0] == 1 and value[2] == 8 else None
 
-    exits = [{'node': list(n), 'postInstructionSpOffset': offset(n),
+    checked_exits = _contracts.exits if _contracts is not None else {}
+    def joined_offset(node, checked):
+        original = offset(node)
+        if original is not None and checked is not None and original != checked:
+            raise ValueError('MACHINE_FRAME_DERIVED_OFFSET_CONFLICT')
+        return checked if checked is not None else original
+
+    exits = [{'node': list(n), 'postInstructionSpOffset': joined_offset(n, checked_exits.get(n, {}).get('postInstructionSpOffset')),
               'expectedPostInstructionSpOffset': 8 if machine == 62 else 0,
-              'returnAddressIdentityVerified': False} for n in returns if n in reached]
+              'returnAddressIdentityVerified': checked_exits.get(n, {}).get('returnAddressIdentityVerified', False)}
+             for n in returns if n in reached]
     call_sites = []
     for call in calls:
         node = tuple(call['node'])
@@ -217,9 +247,13 @@ def analyze(instructions, address, end, machine, *, decode_complete, other_entri
                            'stackAlignmentStatus': 'unknown' if delta is None else
                                ('satisfied' if (delta + (8 if machine == 62 else 0)) % 16 == 0 else 'violated'),
                            'calleeEffectsVerified': False})
-    tail_sites = [dict(row, entrySpOffset=offset(tuple(row['node'])),
-                       expectedEntrySpOffset=0, returnAddressIdentityVerified=False,
-                       calleeSavedRegistersVerified=False)
+    tail_sites = [dict(row, entrySpOffset=joined_offset(tuple(row['node']), tail_contracts.get(tuple(row['node']), {}).get('entrySpOffset')),
+                       expectedEntrySpOffset=0, expectedOffsetAppliesToReturningTail=True,
+                       returnAddressIdentityVerified=tail_contracts.get(tuple(row['node']), {}).get('returnAddressIdentityVerified', False),
+                       calleeSavedRegistersVerified=False,
+                       noNormalReturnVerified=tail_contracts.get(tuple(row['node']), {}).get('noNormalReturnVerified', False),
+                       normalTailExitVerified=tail_contracts.get(tuple(row['node']), {}).get('normalTailExitVerified', False),
+                       frameContractIdentity=tail_contracts.get(tuple(row['node']), {}).get('summaryIdentity'))
                   for row in tail_candidates if tuple(row['node']) in reached]
     terminal_sites = [row for row in terminal_calls if tuple(row['node']) in reached]
     stack_reasons = []
@@ -227,13 +261,13 @@ def analyze(instructions, address, end, machine, *, decode_complete, other_entri
         stack_reasons.append('MACHINE_FRAME_STACK_REGISTER_UNAVAILABLE')
     if not exits and not tail_sites and not terminal_sites:
         stack_reasons.append('MACHINE_FRAME_NORMAL_RETURN_UNAVAILABLE')
-    if tail_sites:
+    if any(not row['normalTailExitVerified'] for row in tail_sites):
         stack_reasons.append('MACHINE_FRAME_TAIL_EXIT_CONTRACT_REQUIRED')
-    if terminal_sites:
+    if any(not row['noReturnVerified'] for row in terminal_sites):
         stack_reasons.append('MACHINE_FRAME_TERMINAL_CALL_CONTRACT_REQUIRED')
     if any(e['postInstructionSpOffset'] != e['expectedPostInstructionSpOffset'] for e in exits):
         stack_reasons.append('MACHINE_FRAME_RETURN_STACK_OFFSET_UNPROVEN')
-    if call_sites:
+    if any(not row['calleeNormalFrameTransferVerified'] for row in call_sites):
         stack_reasons.append('MACHINE_FRAME_CALLEE_TRANSFER_REQUIRED')
     if reasons:
         stack_reasons.append('MACHINE_FRAME_CONTROL_FLOW_INCOMPLETE')
@@ -241,7 +275,8 @@ def analyze(instructions, address, end, machine, *, decode_complete, other_entri
     # identity, legal memory, exceptional exits or termination.
     return {'schemaVersion': 'riscv2x86.decoded-machine-control-prerequisites.v2',
             'entry': list(entry) if entry else None, 'region': [address, end],
-            'nodes': [{'node': list(n), 'opcode': nodes[n]['opcode'], 'reachable': n in reached}
+            'nodes': [{'node': list(n), 'opcode': nodes[n]['opcode'], 'reachable': n in reached,
+                       'reasonCodes': issues[n]}
                       for n in sorted(nodes)],
             'edges': [{'source': list(n), 'target': list(t), 'kind': kind}
                       for n in sorted(nodes) for t, kind in edges[n]],

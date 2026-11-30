@@ -54,6 +54,7 @@ def main():
                    'programProofProduced': False, 'scope': analysis['scope']}
         for row in analysis['functions']:
             facts = row['facts']; cfg = facts['machineControlPrerequisites']
+            graph = facts['derivedCallContracts']
             summary['functions'].append({
                 'side': row['side'], 'functionSymbol': facts['functionSymbol'],
                 'declaredFunctionBoundaryContradicted': facts['declaredFunctionBoundaryContradicted'],
@@ -62,9 +63,20 @@ def main():
                 'tailTransferCandidateCount': len(cfg['tailTransferCandidates']),
                 'terminalCallSiteCount': len(cfg['terminalCallSites']),
                 'unknownAlignmentCallCount': sum(r['stackAlignmentStatus'] == 'unknown' for r in cfg['callSites']),
+                'consumedNormalFrameCallCount': sum(r['calleeNormalFrameTransferVerified'] for r in cfg['callSites']),
+                'normalFrameContract': graph['rootContract'],
+                'analyzedFunctionCount': graph['analyzedFunctionCount'],
+                'analyzedCodeBytes': graph['analyzedCodeBytes'],
+                'unclosedDependencies': [dict(dep, callerFunctionSymbol=function['functionSymbol'])
+                    for function in graph['functions'] for dep in function['dependencies']
+                    if dep['reachableUnderDerivedNormalFlow'] and (dep.get('reasonCode') or not dep.get('bindingChecked')
+                    or not (dep.get('candidateNormalFrameTransferVerified') or dep.get('candidateNoNormalReturnVerified')))],
                 'externalTargets': [{'entryAddress': target['entryAddress'],
                                      'disposition': target['disposition'],
                                      'symbol': target.get('symbol', {}).get('name'),
+                                     'symbolNames': sorted({s['name'] for s in target.get('symbols', [])}
+                                                          | {target['symbol']['name']} if target.get('symbol') else
+                                                          {s['name'] for s in target.get('symbols', [])}),
                                      'slotAddress': target.get('slotAddress'),
                                      'runtimeBindingVerified': target['runtimeBindingVerified']}
                                     for target in facts['externalTransferIdentities']]})

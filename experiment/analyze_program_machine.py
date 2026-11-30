@@ -39,6 +39,8 @@ def main():
                                   'stackReasonCodes', 'callSites', 'returnSites',
                                   'tailTransferCandidates', 'terminalCallSites', 'exitSites')},
                               'externalTransferIdentities': row['facts']['externalTransferIdentities'],
+                              'normalFrameContract': row['facts']['derivedCallContracts']['rootContract'],
+                              'analyzedFunctionCount': row['facts']['derivedCallContracts']['analyzedFunctionCount'],
                               'declaredFunctionBoundaryContradicted': row['facts']['declaredFunctionBoundaryContradicted']
                           } for row in result['functions']],
                           'scope': result['scope'], 'semanticApproval': False}, sort_keys=True))

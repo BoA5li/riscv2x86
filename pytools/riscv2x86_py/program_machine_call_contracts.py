@@ -1,0 +1,369 @@
+"""Derived normal-machine-frame lemmas over ORIGINAL SLEIGH inventories.
+
+No supplied contract booleans, ABI name guesses, or declaration-only noreturn
+claims are admitted. Direct image calls can consume rederived child lemmas;
+default-visible dynamic slots remain unbound. General memory effects, exception
+semantics, argument domains and program acceptance are outside this lemma.
+"""
+from collections import deque
+import hashlib
+
+from .project_build_records import identity
+from .program_machine_cfg import _key, _signed
+
+MAX_FUNCTIONS = 64
+MAX_DEPTH = 12
+MAX_TOTAL_BYTES = 262144
+MAX_STEPS = 200000
+MAX_FRAME_SPAN = 1048576
+_TOKEN = object()
+
+
+class DerivedContracts:
+    """Internal capability: public JSON inputs cannot grant machine effects."""
+    def __init__(self, calls, tails, exits, *, token=None, reached=()):
+        if token is not _TOKEN:
+            raise ValueError('MACHINE_DERIVED_CONTRACT_PRODUCER_REQUIRED')
+        self.calls, self.tails, self.exits = calls, tails, exits
+        self.reached = frozenset(reached)
+
+
+def register_model(ctx, machine):
+    names = (['RAX', 'RBX', 'RCX', 'RDX', 'RSI', 'RDI', 'RBP', 'RSP', 'RIP'] +
+             ['R' + str(i) for i in range(8, 16)] if machine == 62 else
+             ['ra', 'sp', 'gp', 'tp'] + ['t' + str(i) for i in range(7)] +
+             ['s' + str(i) for i in range(12)] + ['a' + str(i) for i in range(8)])
+    saved = {'RBX', 'RBP', 'R12', 'R13', 'R14', 'R15'} if machine == 62 else {
+        'gp', 'tp', *('s' + str(i) for i in range(12))}
+    regs = []
+    for name in names:
+        v = getattr(ctx, 'registers', {}).get(name)
+        if v is None:
+            return None
+        regs.append({'space': 'register', 'offset': v.offset, 'size': v.size,
+                     'registerName': name, 'calleeSaved': name in saved})
+    return {'registers': regs, 'stackName': 'RSP' if machine == 62 else 'sp',
+            'returnName': 'RIP' if machine == 62 else 'ra'}
+
+
+def _value(v, values):
+    if not isinstance(v, dict):
+        return None
+    if v.get('space') == 'const' and type(v.get('offset')) is int and 0 < v.get('size', 0) <= 8:
+        return ('constant', v['offset'] & ((1 << (v['size'] * 8)) - 1), v['size'])
+    return values.get(_key(v))
+
+
+def _put(values, key, value):
+    if key is None:
+        return
+    for old in list(values):
+        if old[0] == key[0] and old[1] < key[1] + key[2] and key[1] < old[1] + old[2]:
+            del values[old]
+    if value is not None:
+        values[key] = value
+
+
+def _call_info(state, child, machine, sp, ra, continuation):
+    values, memory = state
+    delta = values.get(sp)
+    aligned = delta is not None and delta[0] == 'sp' and delta[1] % 16 == 0
+    frame_safe = bool(delta is not None and delta[0] == 'sp'
+                      and -MAX_FRAME_SPAN <= delta[1] <= (-8 if machine == 62 else 0))
+    saved_return = memory.get((delta[1], 8)) if aligned and machine == 62 else values.get(ra)
+    continuation_ok = saved_return == ('constant', continuation, 8)
+    valid = bool(child and child.get('bindingChecked') and aligned and frame_safe and continuation_ok
+                 and (child['summary']['normalFrameTransferVerified'] or child['summary']['noNormalReturnVerified']))
+    return {'normalFrameTransferVerified': valid,
+            'noNormalReturnVerified': bool(valid and child['summary']['noNormalReturnVerified']),
+            'summaryIdentity': child['summary']['contractIdentity'] if child else None,
+            'preservedRegisters': child['summary']['preservedRegisters'] if valid else [],
+            'returnSpAdjustment': 8 if machine == 62 else 0,
+            'callEntryAlignmentVerified': aligned, 'callContinuationVerified': continuation_ok,
+            'callOwnedFrameBoundaryVerified': frame_safe,
+            'bindingChecked': bool(child and child.get('bindingChecked')),
+            'scope': 'normal-GPR-frame-transfer-not-full-call-effects-or-ABI'}
+
+
+def _step(op, state, machine, sp, call=None):
+    values, memory = dict(state[0]), dict(state[1])
+    code = op['opcode']; args = op.get('inputs', []); out = op.get('output'); key = _key(out)
+    if code in ('CALL', 'CALLIND', 'CALLOTHER'):
+        if not call or not call['normalFrameTransferVerified']:
+            return {}, {}
+        keep = {_key(v) for v in call['preservedRegisters']}
+        delta = values.get(sp)
+        values = {k: v for k, v in values.items() if k in keep}
+        if delta is not None and delta[0] == 'sp':
+            values[sp] = ('sp', delta[1] + call['returnSpAdjustment'], 8)
+            memory = {k: v for k, v in memory.items() if k[0] >= delta[1] + call['returnSpAdjustment']}
+        else:
+            memory = {}
+        return values, memory
+    vals = [_value(v, state[0]) for v in args]
+    result = None
+    if code == 'STORE':
+        address = vals[1] if len(vals) == 3 else None
+        size = args[2].get('size') if len(args) == 3 else None
+        if (address is None or address[0] != 'sp' or not isinstance(size, int)
+                or args[0].get('addressSpace') != 'ram'):
+            memory = {}
+        else:
+            offset = address[1]
+            for old in list(memory):
+                if old[0] < offset + size and offset < old[0] + old[1]:
+                    del memory[old]
+            if vals[2] is not None:
+                memory[offset, size] = vals[2]
+    elif code == 'LOAD' and len(args) == 2 and out is not None:
+        address = vals[1]
+        if address is not None and address[0] == 'sp' and args[0].get('addressSpace') == 'ram':
+            result = memory.get((address[1], out['size']))
+    elif code == 'COPY' and len(vals) == 1 and vals[0] is not None and vals[0][2] == out['size']:
+        result = vals[0]
+    elif code in ('INT_ADD', 'INT_SUB') and len(vals) == 2 and all(v is not None for v in vals):
+        a, b = vals; sign = 1 if code == 'INT_ADD' else -1
+        if a[0] == 'sp' and b[0] == 'constant' and a[2] == b[2] == 8:
+            result = ('sp', _signed(a[1] + sign * b[1], 64), 8)
+        elif code == 'INT_ADD' and a[0] == 'constant' and b[0] == 'sp' and a[2] == b[2] == 8:
+            result = ('sp', _signed(a[1] + b[1], 64), 8)
+        elif a[0] == b[0] == 'constant' and a[2] == b[2]:
+            result = ('constant', (a[1] + sign * b[1]) & ((1 << (a[2] * 8)) - 1), a[2])
+    elif code in ('INT_ZEXT', 'INT_SEXT', 'INT_NEGATE') and len(vals) == 1 and vals[0] is not None and vals[0][0] == 'constant':
+        n = vals[0][1]
+        if code == 'INT_SEXT': n = _signed(n, vals[0][2] * 8)
+        if code == 'INT_NEGATE': n = ~n
+        result = ('constant', n & ((1 << (out['size'] * 8)) - 1), out['size'])
+    elif code == 'INT_AND' and len(vals) == 2 and all(v is not None for v in vals):
+        a, b = vals
+        if a[0] == b[0] == 'constant': result = ('constant', a[1] & b[1], out['size'])
+        elif machine == 243 and a[0] == 'return' and b == ('constant', (1 << 64) - 2, 8):
+            result = a  # ABI entry continuation has instruction alignment.
+    if out is not None:
+        _put(values, key, result)
+    return values, memory
+
+
+def _lemma(facts, children):
+    cfg = facts['machineControlPrerequisites']; model = facts.get('machineRegisterModel')
+    machine = facts['machine']; entry = tuple(cfg['entry']) if cfg['entry'] else None
+    reasons = set(); calls = {}; tails = {}; exits = {}
+    if facts['relocations']:
+        reasons.add('MACHINE_FRAME_CODE_RELOCATION_EFFECT_REQUIRED')
+        return _summary(facts, reasons, [], False, False), DerivedContracts({}, {}, {}, token=_TOKEN)
+    if model is None or entry is None:
+        reasons.add('MACHINE_FRAME_REGISTER_MODEL_REQUIRED')
+        return _summary(facts, reasons, [], False, False), DerivedContracts({}, {}, {}, token=_TOKEN)
+    registers = model['registers']; by_name = {r['registerName']: _key(r) for r in registers}
+    sp = by_name[model['stackName']]; ra = by_name[model['returnName']]
+    initial = {_key(r): ('entry', _key(r), r['size']) for r in registers}
+    initial[sp] = ('sp', 0, 8)
+    initial_memory = {(0, 8): ('return', 0, 8)} if machine == 62 else {}
+    if machine == 243: initial[ra] = ('return', 0, 8)
+    nodes = {}; continuations = {}
+    for row in facts['instructions']:
+        ops = row['structuredPcode'] or [{'opcode': 'NOP', 'inputs': [], 'output': None}]
+        for i, op in enumerate(ops): nodes[row['address'], i] = op
+        continuations[row['address']] = row['address'] + row['size']
+    base_edges = {n: [] for n in nodes}
+    for edge in cfg['edges']: base_edges[tuple(edge['source'])].append(tuple(edge['target']))
+    blocked = set(); used_steps = 0; incoming = {}
+    # Removing only independently proved nonreturn continuations is monotone.
+    for _ in range(len(nodes) + 1):
+        incoming = {entry: (initial, initial_memory)}; queue = deque([entry]); queued = {entry}
+        while queue and used_steps < MAX_STEPS:
+            node = queue.popleft(); queued.remove(node); used_steps += 1
+            op = nodes[node]
+            call = _call_info(incoming[node], children.get(node), machine, sp, ra, continuations[node[0]]) if op['opcode'] in ('CALL', 'CALLIND') else None
+            state = _step(op, incoming[node], machine, sp, call)
+            for target in (() if node in blocked else base_edges[node]):
+                values = {k: v for k, v in state[0].items() if target[0] == node[0] or k[0] != 'unique'}
+                memory = state[1]
+                if target in incoming:
+                    old = incoming[target]
+                    values = {k: v for k, v in values.items() if old[0].get(k) == v}
+                    memory = {k: v for k, v in memory.items() if old[1].get(k) == v}
+                    if (values, memory) == old: continue
+                incoming[target] = (values, memory)
+                if target not in queued: queue.append(target); queued.add(target)
+        if queue:
+            reasons.add('MACHINE_FRAME_DATAFLOW_BUDGET_EXCEEDED'); break
+        new = {n for n in incoming if nodes[n]['opcode'] in ('CALL', 'CALLIND')
+               and _call_info(incoming[n], children.get(n), machine, sp, ra, continuations[n[0]])['noNormalReturnVerified']}
+        if new <= blocked: break
+        blocked.update(new)
+    if not facts['linearByteDecodeComplete'] or facts['gaps']:
+        reasons.add('MACHINE_FRAME_REGION_UNPROVEN')
+    preserved_at_exits = []; normal_count = 0
+    for node, state in incoming.items():
+        op = nodes[node]; code = op['opcode']; values, memory = state
+        delta = values.get(sp); args = op.get('inputs', [])
+        if delta is not None and delta[0] == 'sp' and abs(delta[1]) > MAX_FRAME_SPAN:
+            reasons.add('MACHINE_FRAME_RANGE_BUDGET_EXCEEDED')
+        child = children.get(node)
+        if code in ('CALL', 'CALLIND'):
+            calls[node] = _call_info(state, child, machine, sp, ra, continuations[node[0]])
+        is_tail = child is not None and code == 'BRANCH'
+        if is_tail:
+            summary = child['summary']; before_return = memory.get((0, 8)) if machine == 62 else values.get(ra)
+            good_saved = all(values.get(_key(r)) == initial[_key(r)] for r in registers if r['calleeSaved'])
+            good = (child['bindingChecked'] and summary['normalFrameTransferVerified']
+                    and delta == ('sp', 0, 8) and before_return == ('return', 0, 8) and good_saved)
+            no_return = (child['bindingChecked'] and summary['noNormalReturnVerified']
+                         and delta is not None and delta[0] == 'sp' and delta[1] % 16 == 0)
+            tails[node] = {'normalTailExitVerified': bool(good or no_return),
+                           'noNormalReturnVerified': bool(no_return), 'summaryIdentity': summary['contractIdentity'],
+                           'returnAddressIdentityVerified': bool(good),
+                           'entrySpOffset': delta[1] if delta is not None and delta[0] == 'sp' else None}
+            if good:
+                normal_count += 1
+                preserved_at_exits.append({_key(r) for r in summary['preservedRegisters']
+                                           if values.get(_key(r)) == initial.get(_key(r))})
+        if code == 'RETURN':
+            normal_count += 1
+            actual_return = _value(args[0], values) if len(args) == 1 else None
+            saved = {_key(r) for r in registers if values.get(_key(r)) == initial[_key(r)]}
+            good_saved = all(_key(r) in saved for r in registers if r['calleeSaved'])
+            good = delta == ('sp', 8 if machine == 62 else 0, 8) and actual_return == ('return', 0, 8) and good_saved
+            exits[node] = {'returnAddressIdentityVerified': actual_return == ('return', 0, 8),
+                           'postInstructionSpOffset': delta[1] if delta is not None and delta[0] == 'sp' else None,
+                           'normalFrameExitVerified': good}
+            if not good: reasons.add('MACHINE_FRAME_RETURN_OR_SAVED_STATE_UNPROVEN')
+            preserved_at_exits.append(saved)
+        if code == 'STORE':
+            address = _value(args[1], values) if len(args) == 3 else None
+            size = args[2].get('size', 0) if len(args) == 3 else 0
+            if (address is None or address[0] != 'sp' or delta is None or delta[0] != 'sp'
+                    or not delta[1] <= address[1] or address[1] + size > 0
+                    or not 0 < size <= 16 or args[0].get('addressSpace') != 'ram'):
+                reasons.add('MACHINE_FRAME_NONLOCAL_WRITE_SEPARATION_REQUIRED')
+        if op.get('output') and op['output'].get('space') == 'ram':
+            reasons.add('MACHINE_FRAME_NONLOCAL_WRITE_SEPARATION_REQUIRED')
+    for row in cfg['nodes']:
+        node = tuple(row['node'])
+        if node not in incoming: continue
+        for reason in row['reasonCodes']:
+            if reason == 'MACHINE_CFG_CALL_EFFECT_CONTRACT_REQUIRED' and calls.get(node, {}).get('normalFrameTransferVerified'): continue
+            if reason == 'MACHINE_CFG_TERMINAL_CALL_RETURN_CONTRACT_REQUIRED' and calls.get(node, {}).get('noNormalReturnVerified'): continue
+            if reason == 'MACHINE_CFG_EXTERNAL_TRANSFER_CONTRACT_REQUIRED' and tails.get(node, {}).get('normalTailExitVerified'): continue
+            reasons.add(reason)
+    for node, child in children.items():
+        if node not in incoming: continue
+        if not child['bindingChecked']: reasons.add('MACHINE_CALL_DYNAMIC_BINDING_REQUIRED')
+        if not (child['summary']['normalFrameTransferVerified'] or child['summary']['noNormalReturnVerified']):
+            reasons.add('MACHINE_CALLEE_FRAME_LEMMA_REQUIRED')
+    if not incoming: reasons.add('MACHINE_FRAME_ENTRY_REQUIRED')
+    preserved = set.intersection(*preserved_at_exits) if preserved_at_exits else set()
+    summary = _summary(facts, reasons, [r for r in registers if _key(r) in preserved and _key(r) != sp],
+                       bool(normal_count and not reasons), bool(not normal_count and incoming and not reasons))
+    return summary, DerivedContracts(calls, tails, exits, token=_TOKEN, reached=incoming)
+
+
+def _summary(facts, reasons, preserved, frame, no_return):
+    body = {'schemaVersion': 'riscv2x86.derived-normal-machine-frame-contract.v1',
+            'functionSymbol': facts['functionSymbol'], 'entryAddress': facts['virtualAddress'],
+            'codeDigest': facts['codeDigest'], 'normalFrameTransferVerified': frame,
+            'noNormalReturnVerified': no_return, 'preservedRegisters': preserved,
+            'reasonCodes': sorted(reasons),
+            'entryAssumptions': ['ABI-entry-stack-alignment', 'valid-instruction-aligned-return-continuation',
+                                 'entry-return-storage-valid', 'unaltered-code-and-normal-machine-execution'],
+            'scope': 'normal-integer-register-frame-not-memory-legality-exceptions-termination-or-full-ABI',
+            'completeMachineAbiVerified': False, 'semanticApproval': False}
+    return dict(body, contractIdentity=identity(body))
+
+
+def derive(raw, root, derive_region):
+    """Bounded dependency traversal. Candidate and bound contracts stay distinct."""
+    digest = 'sha256:' + hashlib.sha256(raw).hexdigest()
+    summaries = {}; active = set(); records = []; contexts = {}; total_bytes = 0
+    regions = {root['virtualAddress']: root}
+
+    def visit(facts, depth):
+        nonlocal total_bytes
+        address = facts['virtualAddress']
+        if address in summaries: return summaries[address]
+        if address in active or depth > MAX_DEPTH or len(active) + len(summaries) >= MAX_FUNCTIONS or total_bytes + facts['byteSize'] > MAX_TOTAL_BYTES:
+            return _summary(facts, {'MACHINE_CALL_RECURSION_OR_BUDGET_CONTRACT_REQUIRED'}, [], False, False)
+        total_bytes += facts['byteSize']; active.add(address)
+        targets = {x['entryAddress']: x for x in facts['externalTransferIdentities']}
+        children = {}; links = []
+        initially_reachable = {tuple(n['node']) for n in facts['machineControlPrerequisites']['nodes'] if n['reachable']}
+        for op in facts['controlOperations']:
+            if (op['instructionAddress'], op['pcodeIndex']) not in initially_reachable:
+                continue
+            if op['opcode'] in ('CALLIND', 'BRANCHIND'):
+                links.append({'node': [op['instructionAddress'], op['pcodeIndex']],
+                              'reasonCode': 'MACHINE_CALL_INDIRECT_TARGET_REQUIRED'})
+            if op['opcode'] not in ('CALL', 'BRANCH') or not op['inputs']: continue
+            operand = op['inputs'][0]
+            target = targets.get(operand.get('offset')) if operand.get('space') == 'ram' else None
+            if (target is None and op['opcode'] == 'CALL' and operand.get('space') == 'ram'
+                    and operand.get('offset') == address):
+                target = {'entryAddress': address, 'disposition': 'defined-function-entry',
+                          'symbols': [{'name': facts['functionSymbol'], 'defined': True, 'type': 2,
+                                       'size': facts['byteSize'], 'value': address, 'binding': 0}]}
+            if target is None:
+                if op['opcode'] == 'CALL':
+                    links.append({'node': [op['instructionAddress'], op['pcodeIndex']],
+                                  'targetAddress': operand.get('offset'),
+                                  'reasonCode': 'MACHINE_CALL_INTERNAL_TARGET_CONTRACT_REQUIRED'})
+                continue
+            candidates = target.get('symbols', []) if target['disposition'] == 'defined-function-entry' else [target.get('symbol', {})]
+            candidates = [s for s in candidates if s.get('defined') and s.get('type') == 2 and s.get('size', 0) > 0]
+            unique = {(s['value'], s['size']) for s in candidates}
+            if len(unique) != 1:
+                links.append({'node': [op['instructionAddress'], op['pcodeIndex']],
+                              'targetAddress': target['entryAddress'],
+                              'candidateFunctionSymbol': target.get('symbol', {}).get('name'),
+                              'reasonCode': 'MACHINE_CALLEE_UNIQUE_SIZED_DEFINITION_REQUIRED'})
+                continue
+            selected = sorted(candidates, key=lambda s: (s['binding'], s['name']))[0]
+            bound = target['disposition'] == 'defined-function-entry'
+            # A slot is deliberately not bound by a declaration, name, or a
+            # same-image candidate definition, including protected spellings.
+            try:
+                if selected['value'] not in regions:
+                    if (depth + 1 > MAX_DEPTH or len(active) + len(summaries) >= MAX_FUNCTIONS
+                            or total_bytes + selected['size'] > MAX_TOTAL_BYTES):
+                        links.append({'node': [op['instructionAddress'], op['pcodeIndex']],
+                                      'targetAddress': target['entryAddress'],
+                                      'reasonCode': 'MACHINE_CALL_RECURSION_OR_BUDGET_CONTRACT_REQUIRED'})
+                        continue
+                    regions[selected['value']] = derive_region(raw, selected['name'])
+                child_facts = regions[selected['value']]
+                if child_facts['virtualAddress'] != selected['value']: raise ValueError('MACHINE_CALLEE_ENTRY_JOIN_MISMATCH')
+                child_summary = visit(child_facts, depth + 1)
+            except ValueError as exc:
+                links.append({'node': [op['instructionAddress'], op['pcodeIndex']],
+                              'targetAddress': target['entryAddress'], 'reasonCode': str(exc)})
+                continue
+            node = (op['instructionAddress'], op['pcodeIndex'])
+            children[node] = {'summary': child_summary, 'bindingChecked': bound}
+            links.append({'node': list(node), 'targetAddress': target['entryAddress'],
+                          'candidateEntryAddress': selected['value'], 'candidateFunctionSymbol': selected['name'],
+                          'bindingChecked': bound, 'bindingScope': 'encoded-direct-image-address' if bound else 'dynamic-slot-selection-unproved',
+                          'candidateNormalFrameTransferVerified': child_summary['normalFrameTransferVerified'],
+                          'candidateNoNormalReturnVerified': child_summary['noNormalReturnVerified'],
+                          'candidateReasonCodes': child_summary['reasonCodes'],
+                          'contractIdentity': child_summary['contractIdentity']})
+        summary, context = _lemma(facts, children)
+        for link in links:
+            link['reachableUnderDerivedNormalFlow'] = tuple(link['node']) in context.reached
+        summary = dict(summary, imageDigest=digest)
+        # Seal the full subject, including the exact image, into the identity.
+        summary['contractIdentity'] = identity({k: v for k, v in summary.items() if k != 'contractIdentity'})
+        summaries[address] = summary; contexts[address] = context
+        records.append({'entryAddress': address, 'functionSymbol': facts['functionSymbol'],
+                        'byteSize': facts['byteSize'], 'contract': summary, 'dependencies': links})
+        active.remove(address)
+        return summary
+
+    summary = visit(root, 0)
+    return {'schemaVersion': 'riscv2x86.derived-machine-call-contract-graph.v1', 'imageDigest': digest,
+            'rootContract': summary, 'functions': sorted(records, key=lambda r: r['entryAddress']),
+            'analyzedFunctionCount': len(records), 'analyzedCodeBytes': total_bytes,
+            'limits': {'functions': MAX_FUNCTIONS, 'depth': MAX_DEPTH, 'codeBytes': MAX_TOTAL_BYTES,
+                       'frameSpanBytes': MAX_FRAME_SPAN, 'dataflowStepsPerFunction': MAX_STEPS},
+            'semanticApproval': False, 'completeMachineAbiVerified': False,
+            'scope': 'rederived-normal-frame-lemmas-and-explicit-binding-obligations'}, contexts.get(
+                root['virtualAddress'], DerivedContracts({}, {}, {}, token=_TOKEN))

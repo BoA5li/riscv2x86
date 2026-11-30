@@ -64,6 +64,9 @@ def inspect_details(project_identity, references):
                 'callSiteCount': len(control['callSites']), 'returnSiteCount': len(control['returnSites']),
                 'tailTransferCandidateCount': len(control['tailTransferCandidates']),
                 'terminalCallSiteCount': len(control['terminalCallSites']),
+                'normalFrameContract': facts['derivedCallContracts']['rootContract'],
+                'analyzedCalleeFunctionCount': facts['derivedCallContracts']['analyzedFunctionCount'],
+                'consumedNormalFrameCallCount': sum(c['calleeNormalFrameTransferVerified'] for c in control['callSites']),
                 'externalTransferIdentities': [
                     {k: target[k] for k in ('entryAddress', 'disposition', 'staticTargetIdentityChecked',
                                             'runtimeBindingVerified', 'calleeEffectsVerified')}
