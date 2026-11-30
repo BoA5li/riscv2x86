@@ -7,6 +7,7 @@ from collections import deque
 from itertools import product
 
 from .program_machine_cfg import _key, _signed
+from .verification_session import measured
 
 MAX_VALUES = 64
 MAX_STEPS = 200000
@@ -19,6 +20,87 @@ def _value(var, state):
     return state.get(_key(var))
 
 
+def _calculate(code, args, vals, width):
+    """Exact finite operations; any exceptional tuple makes the whole result top."""
+    mask = (1 << (width * 8)) - 1
+    unary = {'INT_ZEXT', 'INT_SEXT', 'INT_NEGATE', 'INT_2COMP', 'BOOL_NEGATE', 'POPCOUNT'}
+    binary = {'INT_ADD', 'INT_SUB', 'INT_MULT', 'INT_AND', 'INT_OR', 'INT_XOR',
+              'INT_LEFT', 'INT_RIGHT', 'INT_SRIGHT', 'INT_DIV', 'INT_SDIV',
+              'INT_REM', 'INT_SREM', 'INT_EQUAL', 'INT_NOTEQUAL', 'INT_LESS',
+              'INT_LESSEQUAL', 'INT_SLESS', 'INT_SLESSEQUAL', 'PIECE', 'SUBPIECE',
+              'BOOL_AND', 'BOOL_OR', 'BOOL_XOR'}
+    if code == 'COPY' and len(vals) == 1 and args[0].get('size') == width:
+        return vals[0]
+    if code in unary and len(vals) == 1 and vals[0] is not None:
+        def run(n):
+            if code == 'INT_SEXT': return _signed(n, args[0]['size'] * 8)
+            if code == 'INT_NEGATE': return ~n
+            if code == 'INT_2COMP': return -n
+            if code == 'BOOL_NEGATE': return int(not n)
+            if code == 'POPCOUNT': return bin(n).count('1')
+            return n
+        return frozenset(run(n) & mask for n in vals[0])
+    if code not in binary or len(vals) != 2:
+        return None
+    if all(v is not None for v in vals) and len(vals[0]) * len(vals[1]) <= MAX_VALUES * MAX_VALUES:
+        bits = args[0]['size'] * 8
+        def run(a, b):
+            if code == 'INT_ADD': return a + b
+            if code == 'INT_SUB': return a - b
+            if code == 'INT_MULT': return a * b
+            if code == 'INT_AND': return a & b
+            if code == 'INT_OR': return a | b
+            if code == 'INT_XOR': return a ^ b
+            if code == 'INT_LEFT': return a << b if b < bits else 0
+            if code == 'INT_RIGHT': return a >> b if b < bits else 0
+            if code == 'INT_SRIGHT': return _signed(a, bits) >> min(b, bits)
+            if code == 'INT_DIV': return a // b if b else None
+            if code == 'INT_REM': return a % b if b else None
+            if code in ('INT_SDIV', 'INT_SREM'):
+                x, y = _signed(a, bits), _signed(b, args[1]['size'] * 8)
+                if not y or x == -(1 << (bits - 1)) and y == -1: return None
+                quotient = (abs(x) // abs(y)) * (-1 if (x < 0) != (y < 0) else 1)
+                return quotient if code == 'INT_SDIV' else x - quotient * y
+            if code == 'INT_EQUAL': return int(a == b)
+            if code == 'INT_NOTEQUAL': return int(a != b)
+            if code == 'INT_LESS': return int(a < b)
+            if code == 'INT_LESSEQUAL': return int(a <= b)
+            if code == 'INT_SLESS': return int(_signed(a, bits) < _signed(b, args[1]['size'] * 8))
+            if code == 'INT_SLESSEQUAL': return int(_signed(a, bits) <= _signed(b, args[1]['size'] * 8))
+            if code == 'PIECE':
+                return ((a << (args[1]['size'] * 8)) | b) if args[0]['size'] + args[1]['size'] == width else None
+            if code == 'SUBPIECE':
+                return a >> (8 * b) if b + width <= args[0]['size'] else None
+            if code == 'BOOL_AND': return int(bool(a) and bool(b))
+            if code == 'BOOL_OR': return int(bool(a) or bool(b))
+            if code == 'BOOL_XOR': return int(bool(a) != bool(b))
+            return None
+        result = set()
+        for a, b in product(*vals):
+            value = run(a, b)
+            if value is None: return None
+            result.add(value & mask)
+            if len(result) > MAX_VALUES: return None
+        return frozenset(result)
+    if code == 'INT_AND':
+        known = next((v for v in vals if v is not None and len(v) == 1), None)
+        if known is not None:
+            n = next(iter(known)) & mask
+            bits = [1 << i for i in range(width * 8) if n & (1 << i)]
+            if len(bits) <= 6:
+                numbers = {0}
+                for bit in bits: numbers |= {v | bit for v in numbers}
+                return frozenset(numbers) if len(numbers) <= MAX_VALUES else None
+    # For unsigned x % d, every normal result lies in [0,d). Zero, negative
+    # signed remainders and unbounded divisors must not acquire this fact.
+    if code == 'INT_REM' and vals[0] is None and vals[1] is not None:
+        divisors = vals[1]
+        if divisors and all(0 < n <= MAX_VALUES for n in divisors):
+            numbers = frozenset(range(max(divisors)))
+            return numbers if len(numbers) <= MAX_VALUES else None
+    return None
+
+
 def _step(op, state):
     if op['opcode'] in ('CALL', 'CALLIND', 'CALLOTHER'):
         return {}
@@ -29,46 +111,55 @@ def _step(op, state):
         if old[0] == key[0] and old[1] < key[1] + key[2] and key[1] < old[1] + old[2]:
             del result[old]
     args = op.get('inputs', []); vals = [_value(v, state) for v in args]
-    width = key[2]; mask = (1 << (width * 8)) - 1; code = op['opcode']; value = None
+    width = key[2]
     if width > 8:
         return result
-    if code == 'COPY' and len(vals) == 1 and args[0].get('size') == width:
-        value = vals[0]
-    elif code in ('INT_ZEXT', 'INT_SEXT', 'INT_NEGATE', 'INT_2COMP') and len(vals) == 1 and vals[0] is not None:
-        def unary(n):
-            if code == 'INT_SEXT': return _signed(n, args[0]['size'] * 8)
-            if code == 'INT_NEGATE': return ~n
-            if code == 'INT_2COMP': return -n
-            return n
-        value = frozenset(unary(n) & mask for n in vals[0])
-    elif code in ('INT_ADD', 'INT_SUB', 'INT_MULT', 'INT_AND', 'INT_OR', 'INT_XOR', 'INT_LEFT', 'INT_RIGHT') and len(vals) == 2:
-        if all(v is not None for v in vals) and len(vals[0]) * len(vals[1]) <= MAX_VALUES * MAX_VALUES:
-            def evaluate(a, b):
-                if code == 'INT_ADD': return a + b
-                if code == 'INT_SUB': return a - b
-                if code == 'INT_MULT': return a * b
-                if code == 'INT_AND': return a & b
-                if code == 'INT_OR': return a | b
-                if code == 'INT_XOR': return a ^ b
-                if b >= args[0]['size'] * 8: return 0
-                return a << b if code == 'INT_LEFT' else a >> b
-            value = frozenset(evaluate(a, b) & mask for a, b in product(*vals))
-        elif code == 'INT_AND':
-            # Unknown & constant ranges over every submask; never choose just
-            # a few observed indices or infer a source-level array bound.
-            known = next((v for v in vals if v is not None and len(v) == 1), None)
-            if known is not None:
-                n = next(iter(known)) & mask
-                bits = [1 << i for i in range(width * 8) if n & (1 << i)]
-                if len(bits) <= 6:
-                    numbers = {0}
-                    for bit in bits: numbers |= {v | bit for v in numbers}
-                    value = frozenset(numbers)
+    value = _calculate(op['opcode'], args, vals, width)
     if value is not None and len(value) <= MAX_VALUES:
         result[key] = value
     return result
 
 
+def _dependencies(nodes, edges, node, operand, limit=128):
+    """Bounded backward reaching definitions; diagnostic, never target authority."""
+    reverse = {n: [] for n in nodes}
+    for source, rows in edges.items():
+        for target, _ in rows: reverse[target].append(source)
+    initial = _key(operand)
+    if initial is None:
+        return {'definitions': [], 'entryInputs': [], 'complete': False}
+    pending = [(p, initial) for p in reverse[node]]
+    entry = set()
+    if not pending: entry.add(initial)
+    seen = set(); definitions = {}; exhausted = False
+    while pending:
+        current, needed = pending.pop()
+        if (current, needed) in seen: continue
+        if len(seen) >= limit: exhausted = True; break
+        seen.add((current, needed)); op = nodes[current]; out = _key(op.get('output'))
+        predecessors = reverse[current]
+        clobber = op['opcode'] in ('CALL', 'CALLIND', 'CALLOTHER')
+        overlaps = out is not None and out[0] == needed[0] and out[1] < needed[1] + needed[2] and needed[1] < out[1] + out[2]
+        if clobber or overlaps:
+            reason = 'call-or-user-operation-clobber' if clobber else 'partial-overlapping-write' if out != needed else 'reaching-definition'
+            definitions[current] = {'node': list(current), 'operation': op, 'disposition': reason}
+            if clobber or out != needed: continue
+            for var in op.get('inputs', []):
+                key = _key(var) if isinstance(var, dict) else None
+                if key is None: continue
+                if predecessors: pending.extend((p, key) for p in predecessors)
+                else: entry.add(key)
+        elif predecessors:
+            pending.extend((p, needed) for p in predecessors)
+        else:
+            entry.add(needed)
+    return {'definitions': [definitions[n] for n in sorted(definitions)],
+            'entryInputs': [{'space': k[0], 'offset': k[1], 'size': k[2]} for k in sorted(entry)],
+            'complete': not exhausted, 'visitedPairs': len(seen), 'pairBudget': limit,
+            'scope': 'backward-dependency-diagnostic-not-a-value-or-memory-proof'}
+
+
+@measured('program_machine_indirect.resolve')
 def resolve(nodes, starts, edges, entry):
     """Add monotone overapproximating edges, then check the final target sets.
 
@@ -110,6 +201,7 @@ def resolve(nodes, starts, edges, entry):
         good = bool(converged and values and all(v in starts for v in values))
         rows.append({'node': list(node), 'reachableInValueAnalysis': node in incoming,
                      'targetAddresses': sorted(values) if values is not None else None,
+                     'valueDependencies': _dependencies(nodes, edges, node, args[0]) if not good and args else None,
                      'allTargetsInternalInstructionBoundaries': good,
                      'reasonCode': '' if good else 'MACHINE_INDIRECT_VALUE_OR_INTERNAL_BOUNDARY_UNPROVEN'
                          if converged else 'MACHINE_INDIRECT_DATAFLOW_BUDGET_EXCEEDED',
