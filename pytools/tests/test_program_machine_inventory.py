@@ -173,23 +173,38 @@ def test_l1_automatically_collects_real_machine_facts_without_promotion(machine_
     assert d.read(root / 'l1/phase-timings.json')['machineInventorySeconds'] >= 0
 
 
-def test_original_checker_requires_machine_receipt_bound_to_actual_programs(machine_project):
+def test_original_checker_requires_machine_receipt_bound_to_actual_programs(machine_project, monkeypatch):
+    from dataclasses import asdict
     from types import SimpleNamespace
+    from riscv2x86_py.translation_validation import ProgramArtifact, ValidationLevel
+    from riscv2x86_py import native_experiment_driver as driver
     from riscv2x86_py.native_original_evaluation import check_project_machine_inventory
     root, specfile, _, _, builds = machine_project
-    work = root / 'retained'; work.mkdir()
-    file = work / 'machine-inventory.json'; m.acquire(specfile, builds, file)
+    work = root / 'retained'
+    monkeypatch.setattr(app, 'check', lambda path: {'project': d.snapshot(specfile), 'facts': {'fixture': True}})
+    original_command = driver.command
+    monkeypatch.setattr(driver, 'command', lambda argv, *args:
+        original_command(argv[3:] if argv[:2] == ['/usr/bin/env', '-L'] else argv, *args))
+    programs = {s: ProgramArtifact(s, r['program']['path'], 'executable', r['program']['digest'])
+                for s, r in builds.items()}
+    config = {'specPath': str(specfile), 'applicabilityPath': 'fixture',
+              'level': 'L1', 'workDirectory': str(work)}
+    layer = p.factory(config)(level=ValidationLevel.L1,
+        source_program_artifact=programs['source'], target_program_artifact=programs['target'])
     request = SimpleNamespace(runtime_registry_template={'validators': {'L1': {
-        'type': 'original-captured-project', 'config': {'specPath': str(specfile), 'applicabilityPath': 'fixture'}}}})
-    result = {'attempts': [{'validation': {'layers': [{'level': 'L1', 'detail': json.dumps({'machineInventory': d.snapshot(file)})}]}}],
-              **{s + 'ProgramArtifact': {'artifact_path': r['program']['path'], 'artifact_digest': r['program']['digest']}
-                 for s, r in builds.items()}}
+        'type': 'original-captured-project', 'config': config}}})
+    result = {'attempts': [{'attemptArtifactId': 'subject', 'validation': {'layers': [{
+        'level': 'L1', 'status': layer.status.value, 'evidenceIdentity': layer.evidence_identity,
+        'detail': layer.detail}]}}], **{s + 'ProgramArtifact': asdict(v) for s, v in programs.items()}}
     check_project_machine_inventory(result, request, work)
     wrong = deepcopy(result); wrong['targetProgramArtifact']['artifact_digest'] = 'sha256:' + '0' * 64
     with pytest.raises(ValueError, match='PROGRAM_MISMATCH'): check_project_machine_inventory(wrong, request, work)
-    wrong = deepcopy(result); wrong['attempts'][0]['validation']['layers'][0]['detail'] = '{}'
+    wrong = deepcopy(result)
+    detail = json.loads(wrong['attempts'][0]['validation']['layers'][0]['detail'])
+    detail['machineInventory'] = None
+    wrong['attempts'][0]['validation']['layers'][0]['detail'] = json.dumps(detail)
     with pytest.raises(ValueError, match='INVENTORY_REQUIRED'): check_project_machine_inventory(wrong, request, work)
-    with pytest.raises(ValueError, match='PATH_INVALID'): check_project_machine_inventory(result, request, work / 'other')
+    with pytest.raises(ValueError, match='DIRECTORY_INVALID'): check_project_machine_inventory(result, request, work / 'other')
 
 
 def test_decoder_windows_are_bounded_without_losing_function_bytes(binary, monkeypatch):

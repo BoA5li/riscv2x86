@@ -37,9 +37,12 @@ def consume(project_identity, facts, *, project_evidence=None):
                 'status': 'verified-within-diagnostic-scope'}
         claims.append(dict(body, claimIdentity=identity(body)))
     evidence_kinds = set()
+    machine_prerequisites = []
     if project_evidence is not None:
-        from .program_checked_evidence import inspect
-        evidence_kinds.update(inspect(project_identity, project_evidence))
+        from .program_checked_evidence import inspect_details
+        checked = inspect_details(project_identity, project_evidence)
+        evidence_kinds.update(checked['checkedKinds'])
+        machine_prerequisites = checked['machinePrerequisites']
     # Legacy callers own the original checked diagnostic ingress. New formal
     # callers supply receipts, never invented scheduler-stage strings.
     completed = set(facts.get('completedStages', [])) if project_evidence is None else set()
@@ -74,4 +77,5 @@ def consume(project_identity, facts, *, project_evidence=None):
             'productionAcceptanceComplete': False}
     if project_evidence is not None:
         result['evidenceReferences'] = project_evidence
+        result['machinePrerequisites'] = machine_prerequisites
     return result

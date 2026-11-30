@@ -117,12 +117,18 @@ def derive(raw, symbol):
                              'disposition': kind})
         transfers.append({'instructionAddress': op['instructionAddress'], 'targetAddress': dest,
                           'disposition': kind})
+    from .program_machine_cfg import analyze
+    stack_var = getattr(ctx, 'registers', {}).get('RSP' if elf['machine'] == 62 else 'sp')
+    control_facts = analyze(rows, address, address + len(code), elf['machine'],
+                      decode_complete=cursor == len(code), other_entries=other_entries,
+                      stack_register=var(stack_var) if stack_var is not None else None)
     return {'functionSymbol': symbol, 'machine': elf['machine'], 'language': LANGUAGES[elf['machine']],
             'virtualAddress': address, 'byteSize': len(code), 'codeDigest': d.identity(code.hex()),
             'decodedByteCount': cursor, 'linearByteDecodeComplete': cursor == len(code),
             'instructions': rows, 'opcodeCounts': dict(sorted(counts.items())),
             'memoryOperations': memory, 'controlOperations': control,
             'directBranchBoundaryObservations': transfers,
+            'machineControlPrerequisites': control_facts,
             'declaredFunctionBoundaryContradicted': any(g['reasonCode'] == 'MACHINE_FUNCTION_BOUNDARY_CONTRADICTED' for g in gaps),
             'functionExtentVerified': False,
             'relocations': [r for r in elf['relocations'] if address <= r['offset'] < address + len(code)],

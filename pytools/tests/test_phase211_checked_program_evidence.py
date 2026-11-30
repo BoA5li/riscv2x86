@@ -81,6 +81,11 @@ def test_real_bounded_inventory_is_consumed_without_becoming_abi_proof(inventory
     abi = next(r for r in result['obligations'] if r['reasonCode'] == 'ACTUAL_MACHINE_ABI_REQUIRED')
     assert abi['missingProofFacts'] == ['complete-machine-call-and-exit-contract']
     assert not abi['fullObligationDischarged'] and not result['semanticApproval']
+    assert len(result['machinePrerequisites']) == 2
+    assert all(r['normalControlFlowClosed'] and r['stackPointerRelationChecked']
+               for r in result['machinePrerequisites'])
+    assert all(not r['machineAbiClosureVerified'] and not r['canonicalInstructionCoverageVerified']
+               for r in result['machinePrerequisites'])
     with session(0): uncached = evidence.inspect(spec['projectEvaluationIdentity'], refs)
     with session(): cached = evidence.inspect(spec['projectEvaluationIdentity'], refs)
     assert cached == uncached
