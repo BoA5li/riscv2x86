@@ -58,6 +58,8 @@ def main():
             summary['functions'].append({
                 'side': row['side'], 'functionSymbol': facts['functionSymbol'],
                 'functionSubject': facts['functionSubject'],
+                'machineRegionAttempt': facts.get('machineRegionAttempt'),
+                'analysisCodeDigest': facts.get('analysisCodeDigest', facts['codeDigest']),
                 'declaredFunctionBoundaryContradicted': facts['declaredFunctionBoundaryContradicted'],
                 'reasonCodes': cfg['reasonCodes'], 'stackReasonCodes': cfg['stackReasonCodes'],
                 'callSiteCount': len(cfg['callSites']), 'returnSiteCount': len(cfg['returnSites']),

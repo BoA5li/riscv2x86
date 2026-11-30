@@ -290,11 +290,14 @@ def _summary(facts, reasons, preserved, frame, no_return):
     body = {'schemaVersion': 'riscv2x86.derived-normal-machine-frame-contract.v1',
             'functionSubject': facts['functionSubject'],
             'functionSymbol': facts['functionSymbol'], 'entryAddress': facts['virtualAddress'],
-            'codeDigest': facts['codeDigest'], 'normalFrameTransferVerified': frame,
+            'codeDigest': facts['codeDigest'],
+            'machineRegionIdentity': (facts.get('machineRegionEvidence') or {}).get('regionIdentity'),
+            'normalFrameTransferVerified': frame,
             'noNormalReturnVerified': no_return, 'preservedRegisters': preserved,
             'reasonCodes': sorted(reasons),
             'entryAssumptions': ['ABI-entry-stack-alignment', 'valid-instruction-aligned-return-continuation',
-                                 'entry-return-storage-valid', 'unaltered-code-and-normal-machine-execution'],
+                                 'entry-return-storage-valid', 'unaltered-code-and-normal-machine-execution',
+                                 'recorded-readonly-mappings-and-bytes-unchanged'],
             'scope': 'normal-integer-register-frame-not-memory-legality-exceptions-termination-or-full-ABI',
             'completeMachineAbiVerified': False, 'semanticApproval': False}
     return dict(body, contractIdentity=identity(body))
@@ -304,12 +307,13 @@ def derive(raw, root, derive_region):
     """Bounded dependency traversal. Candidate and bound contracts stay distinct."""
     digest = 'sha256:' + hashlib.sha256(raw).hexdigest()
     summaries = {}; active = set(); records = []; contexts = {}; total_bytes = 0
-    from .program_machine_inventory import symbol_subject
+    from .program_machine_inventory import symbol_subject, effective_region
     root_key = identity(root['functionSubject'])
     regions = {root_key: root}
 
     def visit(facts, depth):
         nonlocal total_bytes
+        facts = effective_region(facts)
         address = facts['virtualAddress']
         key = identity(facts['functionSubject'])
         region = (address, facts['byteSize'], facts['functionSubject']['symbol']['sectionIndex'])
@@ -423,6 +427,9 @@ def region_diagnostics(facts):
             'linearByteDecodeComplete': facts['linearByteDecodeComplete'],
             'declaredFunctionBoundaryContradicted': facts['declaredFunctionBoundaryContradicted'],
             'gaps': facts['gaps'], 'failureByteWindows': facts['failureByteWindows'],
+            'machineRegionEvidence': facts.get('machineRegionEvidence'),
+            'declaredRegionGaps': facts.get('declaredRegionGaps', []),
+            'declaredExtentEvidence': facts.get('declaredExtentEvidence'),
             'extentEvidence': facts['extentEvidence'],
             'indirectControlTargets': control['indirectControlTargets'],
             'failedControlNodes': failed,

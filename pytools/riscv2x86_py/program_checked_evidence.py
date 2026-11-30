@@ -57,7 +57,10 @@ def inspect_details(project_identity, references):
             prerequisites.append({
                 'side': row['side'], 'functionAstPath': row['functionAstPath'],
                 'instanceBindingIdentities': row['instanceBindingIdentities'],
-                'functionSymbol': facts['functionSymbol'], 'codeDigest': facts['codeDigest'],
+                'functionSymbol': facts['functionSymbol'],
+                'codeDigest': facts.get('analysisCodeDigest', facts['codeDigest']),
+                'declaredCodeDigest': facts['codeDigest'],
+                'machineRegionEvidence': (facts.get('machineRegionAnalysis') or {}).get('machineRegionEvidence'),
                 'normalControlFlowClosed': control['normalControlFlowClosed'],
                 'stackPointerRelationChecked': control['stackPointerRelationChecked'],
                 'reasonCodes': control['reasonCodes'], 'stackReasonCodes': control['stackReasonCodes'],

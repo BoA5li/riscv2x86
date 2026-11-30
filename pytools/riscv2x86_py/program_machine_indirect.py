@@ -1,7 +1,8 @@
 """Bounded finite-value control targets over the ORIGINAL structured P-code.
 
-Unknown is top. All conditional paths remain possible. No memory values,
-function-name hints, or external targets are admitted as executable edges.
+Unknown is top. All conditional paths remain possible. Only byte-bound,
+nonwritable mapped-image loads may contribute values. Names, mutable memory,
+unapplied relocations and external targets grant no executable edges.
 """
 from collections import deque
 from itertools import product
@@ -12,6 +13,7 @@ from .verification_session import measured
 MAX_VALUES = 64
 MAX_STEPS = 200000
 MAX_ROUNDS = 16
+_IMAGE_AVAILABLE = ('image-memory', 0, 0)
 
 
 def _value(var, state):
@@ -101,7 +103,7 @@ def _calculate(code, args, vals, width):
     return None
 
 
-def _step(op, state):
+def _step(op, state, image=None):
     if op['opcode'] in ('CALL', 'CALLIND', 'CALLOTHER'):
         return {}
     result = dict(state); out = op.get('output'); key = _key(out)
@@ -114,7 +116,17 @@ def _step(op, state):
     width = key[2]
     if width > 8:
         return result
-    value = _calculate(op['opcode'], args, vals, width)
+    value = None
+    if (op['opcode'] == 'LOAD' and image is not None and _IMAGE_AVAILABLE in state
+            and len(args) == 2 and args[0].get('addressSpace') == 'ram' and vals[1] is not None):
+        from .program_machine_image import MappedImage
+        if not isinstance(image, MappedImage):
+            raise ValueError('MACHINE_MAPPED_IMAGE_PRODUCER_REQUIRED')
+        values = [image.read(address, width) for address in sorted(vals[1])]
+        if values and all(n is not None for n in values):
+            value = frozenset(values)
+    else:
+        value = _calculate(op['opcode'], args, vals, width)
     if value is not None and len(value) <= MAX_VALUES:
         result[key] = value
     return result
@@ -160,7 +172,7 @@ def _dependencies(nodes, edges, node, operand, limit=128):
 
 
 @measured('program_machine_indirect.resolve')
-def resolve(nodes, starts, edges, entry):
+def resolve(nodes, starts, edges, entry, image_bytes=None):
     """Add monotone overapproximating edges, then check the final target sets.
 
     A newly discovered path may destroy a constant. Such a site remains
@@ -169,12 +181,19 @@ def resolve(nodes, starts, edges, entry):
     indirect = [n for n, op in nodes.items() if op['opcode'] == 'BRANCHIND']
     if not indirect or entry is None:
         return []
+    image = None
+    if image_bytes is not None:
+        if type(image_bytes) is not bytes:
+            raise ValueError('MACHINE_IMAGE_BYTES_REQUIRED')
+        from .program_machine_image import produce
+        image = produce(image_bytes)
     steps = 0; converged = False; incoming = {}
     for _ in range(MAX_ROUNDS):
-        incoming = {entry: {}}; queue = deque([entry]); queued = {entry}
+        incoming = {entry: {_IMAGE_AVAILABLE: frozenset([1])} if image is not None else {}}
+        queue = deque([entry]); queued = {entry}
         while queue and steps < MAX_STEPS:
             node = queue.popleft(); queued.remove(node); steps += 1
-            state = _step(nodes[node], incoming[node])
+            state = _step(nodes[node], incoming[node], image)
             for target, _ in edges[node]:
                 new = {k: v for k, v in state.items() if target[0] == node[0] or k[0] != 'unique'}
                 if target in incoming:
@@ -201,6 +220,10 @@ def resolve(nodes, starts, edges, entry):
         good = bool(converged and values and all(v in starts for v in values))
         rows.append({'node': list(node), 'reachableInValueAnalysis': node in incoming,
                      'targetAddresses': sorted(values) if values is not None else None,
+                     'imageReadEvidence': [image.reads[k] for k in sorted(image.reads)] if image is not None else [],
+                     'imageMemoryReason': image.memory_reason if image is not None else '',
+                     'imageReadRejections': [image.denied[k] for k in sorted(image.denied)] if image is not None else [],
+                     'recordedReadonlyImageAssumptionRequired': bool(image and image.reads),
                      'valueDependencies': _dependencies(nodes, edges, node, args[0]) if not good and args else None,
                      'allTargetsInternalInstructionBoundaries': good,
                      'reasonCode': '' if good else 'MACHINE_INDIRECT_VALUE_OR_INTERNAL_BOUNDARY_UNPROVEN'
