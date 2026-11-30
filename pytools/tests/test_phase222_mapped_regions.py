@@ -204,3 +204,22 @@ def test_overlapping_or_writable_file_alias_mappings_reject_table_reads(tmp_path
     struct.pack_into('<HH', raw, 54, 56, count + 1)
     image = mapped.produce(bytes(raw))
     assert image.read(evidence['address'], 4) is None
+
+
+@pytest.mark.parametrize('size', [1, 5, 7, 11])
+def test_region_growth_uses_isa_alignment_not_the_bad_symbol_size_parity(size):
+    raw = resized(loaded_rv(bytes.fromhex('13051500e31e05fe7e858280')), 'rv', size)
+    f = m.derive(raw, 'rv')
+    assert f['byteSize'] == size
+    assert f['machineRegionAnalysis']['byteSize'] == 12
+    assert f['derivedCallContracts']['rootContract']['normalFrameTransferVerified']
+    assert not f['functionExtentVerified']
+
+
+def test_unaligned_rv_entry_cannot_produce_a_machine_region():
+    raw = bytearray(resized(loaded_rv(bytes.fromhex('13051500e31e05fe7e858280')), 'rv', 6))
+    shoff = struct.unpack_from('<Q', raw, 40)[0]
+    symoff = struct.unpack_from('<Q', raw, shoff + 2 * 64 + 24)[0]
+    struct.pack_into('<Q', raw, symoff + 24 + 8, 4097)
+    with pytest.raises(ValueError, match='INSTRUCTION_ALIGNMENT_REQUIRED'):
+        m.derive(bytes(raw), 'rv')

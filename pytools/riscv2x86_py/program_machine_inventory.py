@@ -110,6 +110,8 @@ def _derive_declared_region(raw, symbol=None, *, subject=None, _code_end=None):
     import pypcode
     elf, address, code = function_region(raw, symbol, subject=subject)
     selected = _select_symbol(raw, elf, symbol, subject)
+    if elf['machine'] == 243 and address % 2:
+        raise ValueError('MACHINE_INVENTORY_INSTRUCTION_ALIGNMENT_REQUIRED')
     declared_code = code
     if _code_end is not None:
         from .program_machine_image import produce
@@ -294,7 +296,8 @@ def _derive_region(raw, symbol=None, *, subject=None):
     ceiling = min([ceiling, begin + MAX_BYTES, declared_end + MAX_REGION_EXTRA_BYTES, *others])
     stride = 2 if facts['machine'] == 243 else 1
     tried = []
-    for end in range(declared_end + stride, ceiling + 1, stride):
+    first_end = declared_end + stride - declared_end % stride
+    for end in range(first_end, ceiling + 1, stride):
         if len(tried) >= MAX_REGION_ATTEMPTS:
             break
         tried.append(end)
