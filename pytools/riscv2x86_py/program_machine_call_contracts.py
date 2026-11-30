@@ -21,11 +21,12 @@ _TOKEN = object()
 
 class DerivedContracts:
     """Internal capability: public JSON inputs cannot grant machine effects."""
-    def __init__(self, calls, tails, exits, *, token=None, reached=()):
+    def __init__(self, calls, tails, exits, *, token=None, reached=(), memory_requirements=()):
         if token is not _TOKEN:
             raise ValueError('MACHINE_DERIVED_CONTRACT_PRODUCER_REQUIRED')
         self.calls, self.tails, self.exits = calls, tails, exits
         self.reached = frozenset(reached)
+        self.memory_requirements = list(memory_requirements)
 
 
 def register_model(ctx, machine):
@@ -194,13 +195,36 @@ def _lemma(facts, children):
         blocked.update(new)
     if not facts['linearByteDecodeComplete'] or facts['gaps']:
         reasons.add('MACHINE_FRAME_REGION_UNPROVEN')
-    preserved_at_exits = []; normal_count = 0
+    preserved_at_exits = []; normal_count = 0; memory_requirements = []
     for node, state in incoming.items():
         op = nodes[node]; code = op['opcode']; values, memory = state
         delta = values.get(sp); args = op.get('inputs', [])
         if delta is not None and delta[0] == 'sp' and abs(delta[1]) > MAX_FRAME_SPAN:
             reasons.add('MACHINE_FRAME_RANGE_BUDGET_EXCEEDED')
         child = children.get(node)
+        if code in ('LOAD', 'STORE'):
+            address = _value(args[1], values) if len(args) >= 2 else None
+            width = args[2].get('size') if code == 'STORE' and len(args) == 3 else op.get('output', {}).get('size')
+            expression = {'kind': 'unknown'}
+            if address is not None and address[0] == 'sp':
+                expression = {'kind': 'entry-SP-relative', 'offsetBytes': address[1]}
+            elif address is not None and address[0] == 'entry':
+                expression = {'kind': 'entry-register-value', 'register': {
+                    'space': address[1][0], 'offset': address[1][1], 'size': address[1][2]},
+                    'pointerRoleVerified': False}
+            elif address is not None and address[0] == 'constant':
+                expression = {'kind': 'constant-in-recorded-coordinates', 'value': address[1],
+                              'loadBiasRelationVerified': False}
+            within = bool(address is not None and address[0] == 'sp' and delta is not None
+                          and delta[0] == 'sp' and isinstance(width, int)
+                          and delta[1] <= address[1] and address[1] + width <= 0)
+            memory_requirements.append({'node': list(node), 'access': 'write' if code == 'STORE' else 'read',
+                'widthBytes': width, 'addressVarnode': args[1] if len(args) >= 2 else None,
+                'addressExpression': expression, 'withinCurrentAllocatedFrame': within,
+                'objectAccessProofProduced': False,
+                'requiredFacts': ['code-bound-object-lifetime-bounds-and-permission'] +
+                    (['write-region-disjoint-from-live-control-storage'] if code == 'STORE' and not within else []),
+                'scope': 'machine-access-obligation-not-object-permission-or-no-alias-proof'})
         if code in ('CALL', 'CALLIND'):
             calls[node] = _call_info(state, child, machine, sp, ra, continuations[node[0]])
         is_tail = child is not None and code == 'BRANCH'
@@ -256,11 +280,13 @@ def _lemma(facts, children):
     preserved = set.intersection(*preserved_at_exits) if preserved_at_exits else set()
     summary = _summary(facts, reasons, [r for r in registers if _key(r) in preserved and _key(r) != sp],
                        bool(normal_count and not reasons), bool(not normal_count and incoming and not reasons))
-    return summary, DerivedContracts(calls, tails, exits, token=_TOKEN, reached=incoming)
+    return summary, DerivedContracts(calls, tails, exits, token=_TOKEN, reached=incoming,
+                                     memory_requirements=memory_requirements)
 
 
 def _summary(facts, reasons, preserved, frame, no_return):
     body = {'schemaVersion': 'riscv2x86.derived-normal-machine-frame-contract.v1',
+            'functionSubject': facts['functionSubject'],
             'functionSymbol': facts['functionSymbol'], 'entryAddress': facts['virtualAddress'],
             'codeDigest': facts['codeDigest'], 'normalFrameTransferVerified': frame,
             'noNormalReturnVerified': no_return, 'preservedRegisters': preserved,
@@ -276,22 +302,29 @@ def derive(raw, root, derive_region):
     """Bounded dependency traversal. Candidate and bound contracts stay distinct."""
     digest = 'sha256:' + hashlib.sha256(raw).hexdigest()
     summaries = {}; active = set(); records = []; contexts = {}; total_bytes = 0
-    regions = {root['virtualAddress']: root}
+    from .program_machine_inventory import symbol_subject
+    root_key = identity(root['functionSubject'])
+    regions = {root_key: root}
 
     def visit(facts, depth):
         nonlocal total_bytes
         address = facts['virtualAddress']
-        if address in summaries: return summaries[address]
-        if address in active or depth > MAX_DEPTH or len(active) + len(summaries) >= MAX_FUNCTIONS or total_bytes + facts['byteSize'] > MAX_TOTAL_BYTES:
+        key = identity(facts['functionSubject'])
+        region = (address, facts['byteSize'], facts['functionSubject']['symbol']['sectionIndex'])
+        if key in summaries: return summaries[key]
+        if region in active or depth > MAX_DEPTH or len(active) + len(summaries) >= MAX_FUNCTIONS or total_bytes + facts['byteSize'] > MAX_TOTAL_BYTES:
             return _summary(facts, {'MACHINE_CALL_RECURSION_OR_BUDGET_CONTRACT_REQUIRED'}, [], False, False)
-        total_bytes += facts['byteSize']; active.add(address)
+        total_bytes += facts['byteSize']; active.add(region)
         targets = {x['entryAddress']: x for x in facts['externalTransferIdentities']}
         children = {}; links = []
         initially_reachable = {tuple(n['node']) for n in facts['machineControlPrerequisites']['nodes'] if n['reachable']}
         for op in facts['controlOperations']:
             if (op['instructionAddress'], op['pcodeIndex']) not in initially_reachable:
                 continue
-            if op['opcode'] in ('CALLIND', 'BRANCHIND'):
+            if op['opcode'] in ('CALLIND', 'BRANCHIND') and not any(
+                    r['node'] == [op['instructionAddress'], op['pcodeIndex']] and
+                    r['allTargetsInternalInstructionBoundaries'] for r in
+                    facts['machineControlPrerequisites']['indirectControlTargets']):
                 links.append({'node': [op['instructionAddress'], op['pcodeIndex']],
                               'reasonCode': 'MACHINE_CALL_INDIRECT_TARGET_REQUIRED'})
             if op['opcode'] not in ('CALL', 'BRANCH') or not op['inputs']: continue
@@ -300,8 +333,7 @@ def derive(raw, root, derive_region):
             if (target is None and op['opcode'] == 'CALL' and operand.get('space') == 'ram'
                     and operand.get('offset') == address):
                 target = {'entryAddress': address, 'disposition': 'defined-function-entry',
-                          'symbols': [{'name': facts['functionSymbol'], 'defined': True, 'type': 2,
-                                       'size': facts['byteSize'], 'value': address, 'binding': 0}]}
+                          'symbols': [facts['functionSubject']['symbol']]}
             if target is None:
                 if op['opcode'] == 'CALL':
                     links.append({'node': [op['instructionAddress'], op['pcodeIndex']],
@@ -310,37 +342,43 @@ def derive(raw, root, derive_region):
                 continue
             candidates = target.get('symbols', []) if target['disposition'] == 'defined-function-entry' else [target.get('symbol', {})]
             candidates = [s for s in candidates if s.get('defined') and s.get('type') == 2 and s.get('size', 0) > 0]
-            unique = {(s['value'], s['size']) for s in candidates}
+            unique = {(s['value'], s['size'], s['sectionIndex']) for s in candidates}
             if len(unique) != 1:
                 links.append({'node': [op['instructionAddress'], op['pcodeIndex']],
                               'targetAddress': target['entryAddress'],
                               'candidateFunctionSymbol': target.get('symbol', {}).get('name'),
+                              'candidateSubjects': [symbol_subject(digest, s) for s in candidates],
                               'reasonCode': 'MACHINE_CALLEE_UNIQUE_SIZED_DEFINITION_REQUIRED'})
                 continue
-            selected = sorted(candidates, key=lambda s: (s['binding'], s['name']))[0]
+            selected = min(candidates, key=lambda s: (s['tableIndex'], s['entryIndex']))
+            child_subject = symbol_subject(digest, selected)
+            child_key = identity(child_subject)
             bound = target['disposition'] == 'defined-function-entry'
             # A slot is deliberately not bound by a declaration, name, or a
             # same-image candidate definition, including protected spellings.
             try:
-                if selected['value'] not in regions:
+                if child_key not in regions:
                     if (depth + 1 > MAX_DEPTH or len(active) + len(summaries) >= MAX_FUNCTIONS
                             or total_bytes + selected['size'] > MAX_TOTAL_BYTES):
                         links.append({'node': [op['instructionAddress'], op['pcodeIndex']],
                                       'targetAddress': target['entryAddress'],
+                                      'candidateFunctionSymbol': selected['name'], 'candidateSubject': child_subject,
                                       'reasonCode': 'MACHINE_CALL_RECURSION_OR_BUDGET_CONTRACT_REQUIRED'})
                         continue
-                    regions[selected['value']] = derive_region(raw, selected['name'])
-                child_facts = regions[selected['value']]
-                if child_facts['virtualAddress'] != selected['value']: raise ValueError('MACHINE_CALLEE_ENTRY_JOIN_MISMATCH')
+                    regions[child_key] = derive_region(raw, subject=child_subject)
+                child_facts = regions[child_key]
+                if child_facts['functionSubject'] != child_subject: raise ValueError('MACHINE_CALLEE_ENTRY_JOIN_MISMATCH')
                 child_summary = visit(child_facts, depth + 1)
             except ValueError as exc:
                 links.append({'node': [op['instructionAddress'], op['pcodeIndex']],
-                              'targetAddress': target['entryAddress'], 'reasonCode': str(exc)})
+                              'targetAddress': target['entryAddress'], 'reasonCode': str(exc),
+                              'candidateFunctionSymbol': selected['name'], 'candidateSubject': child_subject})
                 continue
             node = (op['instructionAddress'], op['pcodeIndex'])
             children[node] = {'summary': child_summary, 'bindingChecked': bound}
             links.append({'node': list(node), 'targetAddress': target['entryAddress'],
                           'candidateEntryAddress': selected['value'], 'candidateFunctionSymbol': selected['name'],
+                          'candidateSubject': child_subject,
                           'bindingChecked': bound, 'bindingScope': 'encoded-direct-image-address' if bound else 'dynamic-slot-selection-unproved',
                           'candidateNormalFrameTransferVerified': child_summary['normalFrameTransferVerified'],
                           'candidateNoNormalReturnVerified': child_summary['noNormalReturnVerified'],
@@ -349,21 +387,43 @@ def derive(raw, root, derive_region):
         summary, context = _lemma(facts, children)
         for link in links:
             link['reachableUnderDerivedNormalFlow'] = tuple(link['node']) in context.reached
-        summary = dict(summary, imageDigest=digest)
+        summary = dict(summary, imageDigest=digest, functionSubject=facts['functionSubject'])
         # Seal the full subject, including the exact image, into the identity.
         summary['contractIdentity'] = identity({k: v for k, v in summary.items() if k != 'contractIdentity'})
-        summaries[address] = summary; contexts[address] = context
+        summaries[key] = summary; contexts[key] = context
         records.append({'entryAddress': address, 'functionSymbol': facts['functionSymbol'],
-                        'byteSize': facts['byteSize'], 'contract': summary, 'dependencies': links})
-        active.remove(address)
+                        'functionSubject': facts['functionSubject'],
+                        'byteSize': facts['byteSize'], 'contract': summary, 'dependencies': links,
+                        'regionDiagnostics': region_diagnostics(facts),
+                        'memoryAccessRequirements': context.memory_requirements})
+        active.remove(region)
         return summary
 
     summary = visit(root, 0)
     return {'schemaVersion': 'riscv2x86.derived-machine-call-contract-graph.v1', 'imageDigest': digest,
-            'rootContract': summary, 'functions': sorted(records, key=lambda r: r['entryAddress']),
+            'rootContract': summary, 'functions': sorted(records, key=lambda r: (r['entryAddress'], identity(r['functionSubject']))),
             'analyzedFunctionCount': len(records), 'analyzedCodeBytes': total_bytes,
             'limits': {'functions': MAX_FUNCTIONS, 'depth': MAX_DEPTH, 'codeBytes': MAX_TOTAL_BYTES,
                        'frameSpanBytes': MAX_FRAME_SPAN, 'dataflowStepsPerFunction': MAX_STEPS},
             'semanticApproval': False, 'completeMachineAbiVerified': False,
             'scope': 'rederived-normal-frame-lemmas-and-explicit-binding-obligations'}, contexts.get(
-                root['virtualAddress'], DerivedContracts({}, {}, {}, token=_TOKEN))
+                root_key, DerivedContracts({}, {}, {}, token=_TOKEN))
+
+
+def region_diagnostics(facts):
+    """Retain exact failure sites without copying every child instruction."""
+    control = facts['machineControlPrerequisites']
+    failed = [n for n in control['nodes'] if n['reachable'] and n['reasonCodes']]
+    addresses = {n['node'][0] for n in failed}
+    return {'functionSubject': facts['functionSubject'], 'codeDigest': facts['codeDigest'],
+            'analysisStage': 'before-derived-call-contract-consumption',
+            'decodedByteCount': facts['decodedByteCount'], 'byteSize': facts['byteSize'],
+            'linearByteDecodeComplete': facts['linearByteDecodeComplete'],
+            'declaredFunctionBoundaryContradicted': facts['declaredFunctionBoundaryContradicted'],
+            'gaps': facts['gaps'], 'failureByteWindows': facts['failureByteWindows'],
+            'indirectControlTargets': control['indirectControlTargets'],
+            'failedControlNodes': failed,
+            'controlInstructionEvidence': [r for r in facts['instructions'] if r['address'] in addresses],
+            'terminalDecodedInstructions': facts['instructions'][-3:],
+            'directBranchBoundaryObservations': facts['directBranchBoundaryObservations'],
+            'scope': 'exact-child-region-failure-evidence-not-range-repair-or-approval'}

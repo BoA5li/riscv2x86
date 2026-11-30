@@ -57,6 +57,7 @@ def main():
             graph = facts['derivedCallContracts']
             summary['functions'].append({
                 'side': row['side'], 'functionSymbol': facts['functionSymbol'],
+                'functionSubject': facts['functionSubject'],
                 'declaredFunctionBoundaryContradicted': facts['declaredFunctionBoundaryContradicted'],
                 'reasonCodes': cfg['reasonCodes'], 'stackReasonCodes': cfg['stackReasonCodes'],
                 'callSiteCount': len(cfg['callSites']), 'returnSiteCount': len(cfg['returnSites']),
@@ -67,7 +68,20 @@ def main():
                 'normalFrameContract': graph['rootContract'],
                 'analyzedFunctionCount': graph['analyzedFunctionCount'],
                 'analyzedCodeBytes': graph['analyzedCodeBytes'],
-                'unclosedDependencies': [dict(dep, callerFunctionSymbol=function['functionSymbol'])
+                'unclosedFunctionRegions': [
+                    {'functionRecordIndex': index, 'functionSymbol': function['functionSymbol'],
+                     'functionSubject': function['functionSubject'],
+                     'reasonCodes': function['contract']['reasonCodes'],
+                     'regionDiagnostics': function['regionDiagnostics'],
+                     'memoryAccessRequirementCount': len(function['memoryAccessRequirements']),
+                     'nonFrameWriteRequirementCount': sum(
+                         access['access'] == 'write' and not access['withinCurrentAllocatedFrame']
+                         for access in function['memoryAccessRequirements'])}
+                    for index, function in enumerate(graph['functions'])
+                    if not (function['contract']['normalFrameTransferVerified'] or
+                            function['contract']['noNormalReturnVerified'])],
+                'unclosedDependencies': [dict(dep, callerFunctionSymbol=function['functionSymbol'],
+                                              callerSubject=function['functionSubject'])
                     for function in graph['functions'] for dep in function['dependencies']
                     if dep['reachableUnderDerivedNormalFlow'] and (dep.get('reasonCode') or not dep.get('bindingChecked')
                     or not (dep.get('candidateNormalFrameTransferVerified') or dep.get('candidateNoNormalReturnVerified')))],

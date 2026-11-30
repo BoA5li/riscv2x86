@@ -192,7 +192,13 @@ def analyze(instructions, address, end, machine, *, decode_complete, other_entri
         if node[0] in other_entries and node[0] != address:
             issues[node].append('MACHINE_CFG_OVERLAPPING_FUNCTION_ENTRY')
 
-    entry = starts.get(address); reached = set(); pending = [entry] if entry else []
+    entry = starts.get(address)
+    from .program_machine_indirect import resolve
+    indirect = resolve(nodes, starts, edges, entry)
+    for target_fact in indirect:
+        if target_fact['allTargetsInternalInstructionBoundaries']:
+            issues[tuple(target_fact['node'])].remove('MACHINE_CFG_UNRESOLVED_CONTROL_EFFECT')
+    reached = set(); pending = [entry] if entry else []
     while pending:
         node = pending.pop()
         if node in reached:
@@ -284,6 +290,7 @@ def analyze(instructions, address, end, machine, *, decode_complete, other_entri
             'unreachableDecodedInstructionAddresses': sorted(set(starts) - {n[0] for n in reached}),
             'callSites': call_sites, 'returnSites': exits, 'branchEscapes': escapes,
             'tailTransferCandidates': tail_sites, 'terminalCallSites': terminal_sites,
+            'indirectControlTargets': indirect,
             'exitSites': [dict(row, kind='direct-return') for row in exits] + tail_sites + terminal_sites,
             'normalControlFlowClosed': not reasons, 'reasonCodes': sorted(reasons),
             'stackPointerRelationChecked': not stack_reasons,

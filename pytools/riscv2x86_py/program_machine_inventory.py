@@ -7,6 +7,7 @@ they do not establish a complete CFG, input locations, legal accesses or calls.
 from collections import Counter
 from pathlib import Path
 import struct
+import hashlib
 
 from .verification_session import measured
 from . import native_captured_deployment as d
@@ -27,14 +28,40 @@ def decoder(machine):
             'sleigh': d.snapshot(language.slafile_path), 'processorSpec': d.snapshot(language.pspec_path)}
 
 
-def function_region(raw, symbol):
+def symbol_subject(image_digest, record):
+    return {'imageDigest': image_digest, 'symbol': dict(record)}
+
+
+def _select_symbol(raw, elf, symbol, subject):
+    entries = elf['staticSymbols'] + elf['dynamicSymbols']
+    if subject is not None:
+        if symbol is not None or not isinstance(subject, dict) or set(subject) != {'imageDigest', 'symbol'}:
+            raise ValueError('MACHINE_FUNCTION_SUBJECT_INVALID')
+        if subject['imageDigest'] != 'sha256:' + hashlib.sha256(raw).hexdigest():
+            raise ValueError('MACHINE_FUNCTION_SUBJECT_IMAGE_MISMATCH')
+        ref = subject['symbol']
+        if not isinstance(ref, dict) or any(type(ref.get(k)) is not int for k in ('tableIndex', 'entryIndex')):
+            raise ValueError('MACHINE_FUNCTION_SUBJECT_SYMBOL_INVALID')
+        rows = [s for s in entries if s['tableIndex'] == ref['tableIndex'] and s['entryIndex'] == ref['entryIndex']]
+        if len(rows) != 1 or d.identity(rows[0]) != d.identity(ref):
+            raise ValueError('MACHINE_FUNCTION_SUBJECT_SYMBOL_MISMATCH')
+        selected = rows[0]
+        if not selected['defined'] or selected['type'] != 2 or selected['size'] <= 0:
+            raise ValueError('MACHINE_FUNCTION_SUBJECT_SIZED_DEFINITION_REQUIRED')
+        return selected
+    rows = [s for s in entries if s['name'] == symbol and s['defined'] and s['type'] == 2 and s['size'] > 0]
+    matches = {(s['value'], s['size'], s['sectionIndex']) for s in rows}
+    if len(matches) != 1:
+        raise ValueError('MACHINE_INVENTORY_UNIQUE_SIZED_SYMBOL_REQUIRED')
+    return min(rows, key=lambda s: (s['tableIndex'], s['entryIndex']))
+
+
+def function_region(raw, symbol=None, *, subject=None):
     elf = d.parse(raw, readonly=True)
     if elf['machine'] not in LANGUAGES or elf['elfType'] not in (2, 3):
         raise ValueError('MACHINE_INVENTORY_LINKED_RV64_OR_AMD64_REQUIRED')
-    matches = {(s['value'], s['size'], s['sectionIndex']) for s in elf['staticSymbols'] + elf['dynamicSymbols']
-               if s['name'] == symbol and s['defined'] and s['type'] == 2 and s['size'] > 0}
-    if len(matches) != 1: raise ValueError('MACHINE_INVENTORY_UNIQUE_SIZED_SYMBOL_REQUIRED')
-    address, size, section = next(iter(matches))
+    selected = _select_symbol(raw, elf, symbol, subject)
+    address, size, section = (selected[k] for k in ('value', 'size', 'sectionIndex'))
     if size > MAX_BYTES: raise ValueError('MACHINE_INVENTORY_FUNCTION_BUDGET_EXCEEDED')
     shoff = struct.unpack_from('<Q', raw, 40)[0]; stride, count = struct.unpack_from('<HH', raw, 58)
     if stride != 64 or not 0 < section < count: raise ValueError('MACHINE_INVENTORY_SECTION_REQUIRED')
@@ -47,9 +74,10 @@ def function_region(raw, symbol):
 
 
 @measured('program_machine_inventory.derive')
-def _derive_region(raw, symbol):
+def _derive_region(raw, symbol=None, *, subject=None):
     import pypcode
-    elf, address, code = function_region(raw, symbol)
+    elf, address, code = function_region(raw, symbol, subject=subject)
+    selected = _select_symbol(raw, elf, symbol, subject)
     ctx = pypcode.Context(LANGUAGES[elf['machine']])
     def var(v):
         return {'space': v.space.name, 'offset': v.offset, 'size': v.size,
@@ -131,7 +159,9 @@ def _derive_region(raw, symbol):
                       stack_register=var(stack_var) if stack_var is not None else None,
                       external_transfers=external_by_address)
     from .program_machine_call_contracts import register_model
-    return {'functionSymbol': symbol, 'machine': elf['machine'], 'language': LANGUAGES[elf['machine']],
+    return {'functionSymbol': selected['name'],
+            'functionSubject': symbol_subject('sha256:' + hashlib.sha256(raw).hexdigest(), selected),
+            'machine': elf['machine'], 'language': LANGUAGES[elf['machine']],
             'machineRegisterModel': register_model(ctx, elf['machine']),
             'virtualAddress': address, 'byteSize': len(code), 'codeDigest': d.identity(code.hex()),
             'decodedByteCount': cursor, 'linearByteDecodeComplete': cursor == len(code),
@@ -144,6 +174,10 @@ def _derive_region(raw, symbol):
             'declaredFunctionBoundaryContradicted': any(g['reasonCode'] == 'MACHINE_FUNCTION_BOUNDARY_CONTRADICTED' for g in gaps),
             'functionExtentVerified': False,
             'relocations': [r for r in elf['relocations'] if address <= r['offset'] < address + len(code)],
+            'failureByteWindows': [
+                {'address': location, 'bytes': code[location-address:location-address+16].hex()}
+                for gap in gaps for location in [gap.get('address', gap.get('instructionAddress'))]
+                if type(location) is int and address <= location < address + len(code)],
             'gaps': gaps, 'controlFlowGraphVerified': False, 'machineAbiClosureVerified': False,
             'legalObjectDomainVerified': False, 'candidateInstructionExecutionCoverageVerified': False,
             'scope': 'linear-sized-function-bytes-and-decoder-pcode-not-reachability-or-program-proof'}
