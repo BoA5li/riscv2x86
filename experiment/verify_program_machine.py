@@ -12,6 +12,42 @@ import subprocess
 import sys
 
 
+def diagnostics(analysis):
+    """Small uploadable view of rederived facts, never a proof consumer."""
+    output = {'schemaVersion': 'riscv2x86.machine-obligation-diagnostics.v1',
+              'analysisIdentity': analysis['analysisIdentity'], 'functions': [],
+              'programProofProduced': False, 'semanticApproval': False,
+              'scope': 'rederived-local-proof-and-missing-premise-summary-not-program-acceptance'}
+    for row in analysis['functions']:
+        facts = row['facts']; graph = facts['derivedCallContracts']
+        records = graph['functions']; dependencies = [d for f in records for d in f['dependencies']
+                                                    if d['reachableUnderDerivedNormalFlow']]
+        side = {'side': row['side'], 'functionSymbol': facts['functionSymbol'],
+                'analyzedFunctionCount': graph['analyzedFunctionCount'],
+                'analyzedCodeBytes': graph['analyzedCodeBytes'],
+                'ordinaryNormalFrameFunctionCount': sum(f['contract']['normalFrameTransferVerified'] for f in records),
+                'conditionalNormalFrameFunctionCount': sum(bool((f.get('conditionalFrameContract') or {}).get(
+                    'normalFrameTransferUnderSeparationVerified')) for f in records),
+                'rootNormalFrameTransferVerified': graph['rootContract']['normalFrameTransferVerified'],
+                'unboundDynamicCallCount': sum(d.get('bindingScope') == 'dynamic-slot-selection-unproved'
+                                               for d in dependencies),
+                'functionsWithOpenObligations': []}
+        for f in records:
+            contract = f['contract']; conditional = f.get('conditionalFrameContract')
+            if contract['normalFrameTransferVerified'] or contract['noNormalReturnVerified']:
+                continue
+            cfg = f['regionDiagnostics']
+            item = {'functionSymbol': f['functionSymbol'], 'functionSubject': f['functionSubject'],
+                    'reasonCodes': contract['reasonCodes'], 'conditionalFrameContract': conditional,
+                    'nonFrameWrites': [access for access in f['memoryAccessRequirements']
+                                       if access['access'] == 'write' and not access['withinCurrentAllocatedFrame']],
+                    'indirectTargets': [{k: v for k, v in target.items() if k != 'valueDependencies'}
+                                        for target in cfg['indirectControlTargets']]}
+            side['functionsWithOpenObligations'].append(item)
+        output['functions'].append(side)
+    return output
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--manifest', required=True)
@@ -97,6 +133,7 @@ def main():
                                      'runtimeBindingVerified': target['runtimeBindingVerified']}
                                     for target in facts['externalTransferIdentities']]})
         (output / 'summary.json').write_text(json.dumps(summary, indent=2, ensure_ascii=False) + '\n')
+        (output / 'diagnostics.json').write_text(json.dumps(diagnostics(analysis), indent=2, ensure_ascii=False) + '\n')
         print(json.dumps(summary, ensure_ascii=False))
         return 0
     except (OSError, ValueError, KeyError, TypeError) as exc:
