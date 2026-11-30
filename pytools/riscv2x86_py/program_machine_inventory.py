@@ -116,7 +116,7 @@ def _derive_declared_region(raw, symbol=None, *, subject=None, _code_end=None):
         image = produce(raw)
         mapping = image.mapping(address, _code_end - address, execute=True)
         barriers = [r['value'] for r in elf['staticSymbols'] + elf['dynamicSymbols']
-                    if r['defined'] and r['type'] == 2 and r['value'] > address]
+                    if r['defined'] and r['type'] in (2, 10) and r['value'] > address]
         if (mapping is None or _code_end <= address + len(code) or _code_end - address > MAX_BYTES
                 or any(value < _code_end for value in barriers)):
             raise ValueError('MACHINE_REGION_MAPPED_PREFIX_REQUIRED')
@@ -290,7 +290,7 @@ def _derive_region(raw, symbol=None, *, subject=None):
         facts['machineRegionAttempt'] = {'status': 'mapped-executable-region-unavailable'}
         return facts
     others = [r['value'] for r in image.elf['staticSymbols'] + image.elf['dynamicSymbols']
-              if r['defined'] and r['type'] == 2 and r['value'] > begin]
+              if r['defined'] and r['type'] in (2, 10) and r['value'] > begin]
     ceiling = min([ceiling, begin + MAX_BYTES, declared_end + MAX_REGION_EXTRA_BYTES, *others])
     stride = 2 if facts['machine'] == 243 else 1
     tried = []

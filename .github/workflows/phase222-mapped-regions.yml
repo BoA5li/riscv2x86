@@ -35,7 +35,7 @@ jobs:
           PYTHONPATH: pytools
           PYTHONDONTWRITEBYTECODE: "1"
         run: >-
-          python -m pytest -q -rs --junitxml=phase222-tests.xml
+          python -m pytest -x -q -rs --junitxml=phase222-tests.xml
           pytools/tests/test_phase222_mapped_regions.py
           pytools/tests/test_phase221_value_and_range.py
           pytools/tests/test_phase220_function_subjects.py

@@ -25,6 +25,11 @@ class MappedImage:
         self.loads = [(i, struct.unpack_from('<IIQQQQQQ', self.raw, phoff + phstride * i))
                       for i in range(phcount)]
         self.loads = [(i, s) for i, s in self.loads if s[0] == 1]
+        for _, segment in self.loads:
+            _, _, offset, address, _, filesz, memsz, align = segment
+            if (address + memsz > 1 << 64 or align not in (0, 1) and
+                    (align & (align - 1) or address % align != offset % align)):
+                raise ValueError('MACHINE_LOAD_MAPPING_ALIGNMENT_OR_RANGE_INVALID')
         self.reads = {}
         self.denied = {}
         self.read_bytes = 0

@@ -171,3 +171,36 @@ def test_next_function_entry_is_a_guard_not_a_function_extent_proof(tmp_path):
     f = m.derive(raw, 'subject')
     assert not f['derivedCallContracts']['rootContract']['normalFrameTransferVerified']
     assert not f['functionExtentVerified']
+
+
+def test_malformed_load_alignment_cannot_authorize_a_memory_mapping(tmp_path):
+    raw = bytearray(table_image(tmp_path))
+    phoff = struct.unpack_from('<Q', raw, 32)[0]
+    phstride, count = struct.unpack_from('<HH', raw, 54)
+    for n in range(count):
+        if struct.unpack_from('<I', raw, phoff + n * phstride)[0] == 1:
+            struct.pack_into('<Q', raw, phoff + n * phstride + 48, 3)
+            break
+    with pytest.raises(ValueError, match='ALIGNMENT_OR_RANGE'):
+        mapped.produce(bytes(raw))
+
+
+@pytest.mark.parametrize('same_virtual', [False, True])
+def test_overlapping_or_writable_file_alias_mappings_reject_table_reads(tmp_path, same_virtual):
+    original = table_image(tmp_path)
+    f = m.derive(original, 'subject')
+    evidence = f['machineControlPrerequisites']['indirectControlTargets'][0]['imageReadEvidence'][0]
+    raw = bytearray(original)
+    phoff = struct.unpack_from('<Q', raw, 32)[0]
+    stride, count = struct.unpack_from('<HH', raw, 54)
+    headers = raw[phoff:phoff + stride * count]
+    offset = (len(raw) + 7) & ~7
+    raw.extend(bytes(offset - len(raw)))
+    raw.extend(headers)
+    address = evidence['address'] if same_virtual else evidence['address'] + 0x100000
+    raw.extend(struct.pack('<IIQQQQQQ', 1, 4 if same_virtual else 6,
+        evidence['mapping']['fileOffset'], address, address, 4, 4, 1))
+    struct.pack_into('<Q', raw, 32, offset)
+    struct.pack_into('<HH', raw, 54, 56, count + 1)
+    image = mapped.produce(bytes(raw))
+    assert image.read(evidence['address'], 4) is None
