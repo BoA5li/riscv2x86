@@ -9,6 +9,7 @@ from collections import deque
 import hashlib
 
 from .project_build_records import identity
+from .verification_session import measured
 from .program_machine_cfg import _key, _signed
 
 MAX_FUNCTIONS = 64
@@ -145,6 +146,7 @@ def _step(op, state, machine, sp, call=None):
     return values, memory
 
 
+@measured('program_machine_call_contracts.frame-dataflow')
 def _lemma(facts, children):
     cfg = facts['machineControlPrerequisites']; model = facts.get('machineRegisterModel')
     machine = facts['machine']; entry = tuple(cfg['entry']) if cfg['entry'] else None
@@ -421,6 +423,7 @@ def region_diagnostics(facts):
             'linearByteDecodeComplete': facts['linearByteDecodeComplete'],
             'declaredFunctionBoundaryContradicted': facts['declaredFunctionBoundaryContradicted'],
             'gaps': facts['gaps'], 'failureByteWindows': facts['failureByteWindows'],
+            'extentEvidence': facts['extentEvidence'],
             'indirectControlTargets': control['indirectControlTargets'],
             'failedControlNodes': failed,
             'controlInstructionEvidence': [r for r in facts['instructions'] if r['address'] in addresses],

@@ -9,7 +9,7 @@ from pathlib import Path
 import struct
 import hashlib
 
-from .verification_session import measured
+from .verification_session import measured, span
 from . import native_captured_deployment as d
 
 LANGUAGES = {62: 'x86:LE:64:default', 243: 'RISCV:LE:64:RV64GC'}
@@ -73,6 +73,38 @@ def function_region(raw, symbol=None, *, subject=None):
     return elf, address, raw[start:start + size]
 
 
+
+def _rv_instruction_bytes(prefix):
+    """RV64GC parcel width, not a second decoder or instruction semantics."""
+    if len(prefix) < 2:
+        return 2
+    half = int.from_bytes(prefix[:2], 'little')
+    if half & 3 != 3:
+        return 2
+    return 4 if half & 31 != 31 else None  # long encodings outside RV64GC
+
+
+def _extent_evidence(raw, elf, selected, address, code):
+    """Explain contradictory st_size using image bytes, without widening code."""
+    index = selected['sectionIndex']
+    shoff = struct.unpack_from('<Q', raw, 40)[0]
+    _, _, _, base, offset, extent, *_ = struct.unpack_from('<IIQQQQIIQQ', raw, shoff + 64 * index)
+    end = address + len(code)
+    candidates = sorted({s['value'] for s in elf['staticSymbols'] + elf['dynamicSymbols']
+                         if s['defined'] and s['type'] == 2 and s['sectionIndex'] == index
+                         and address < s['value'] < base + extent})
+    following = candidates[0] if candidates else None
+    tail = offset + end - base
+    return {'declaredRange': [address, end], 'sectionIndex': index,
+            'fileBackedExecutableSectionRange': [base, base + extent],
+            'nextDeclaredFunctionEntry': following,
+            'bytesAfterDeclaredEnd': raw[tail:min(tail + 16, offset + extent)].hex(),
+            'declaredEndIsNextFunctionEntry': end == following,
+            'codeRegionExtended': False, 'functionExtentVerified': False,
+            'scope': 'bounded-image-range-witness-not-authority-to-extend-or-truncate-a-function'}
+
+
+
 @measured('program_machine_inventory.derive')
 def _derive_region(raw, symbol=None, *, subject=None):
     import pypcode
@@ -88,9 +120,17 @@ def _derive_region(raw, symbol=None, *, subject=None):
         # most 15 bytes and RV64GC instructions at most 4. A bounded window
         # avoids copying the entire remaining function for every instruction.
         window = code[cursor:cursor + 16]
+        if elf['machine'] == 243:
+            needed = _rv_instruction_bytes(window)
+            if needed is not None and len(window) < needed:
+                gaps.append({'reasonCode': 'MACHINE_DECLARED_RANGE_TRUNCATES_INSTRUCTION',
+                             'address': address + cursor, 'requiredBytes': needed,
+                             'availableBytes': len(window)})
+                break
         try:
-            translated = ctx.translate(window, base_address=address + cursor,
-                                       max_bytes=len(window), max_instructions=1)
+            with span('program_machine_inventory.sleigh-translate'):
+                translated = ctx.translate(window, base_address=address + cursor,
+                                           max_bytes=len(window), max_instructions=1)
         except (pypcode.BadDataError, pypcode.UnimplError, pypcode.LowlevelError):
             gaps.append({'reasonCode': 'MACHINE_INSTRUCTION_DECODE_UNAVAILABLE', 'address': address + cursor})
             break
@@ -173,6 +213,7 @@ def _derive_region(raw, symbol=None, *, subject=None):
             'machineControlPrerequisites': control_facts,
             'declaredFunctionBoundaryContradicted': any(g['reasonCode'] == 'MACHINE_FUNCTION_BOUNDARY_CONTRADICTED' for g in gaps),
             'functionExtentVerified': False,
+            'extentEvidence': _extent_evidence(raw, elf, selected, address, code),
             'relocations': [r for r in elf['relocations'] if address <= r['offset'] < address + len(code)],
             'failureByteWindows': [
                 {'address': location, 'bytes': code[location-address:location-address+16].hex()}

@@ -6,6 +6,7 @@ remain local; no mnemonic matching, invented tail calls, call contracts, or
 exception/return-address guarantees are used. All conditional edges are kept.
 """
 from collections import deque
+from .verification_session import measured
 
 MAX_STEPS = 1000000
 MASK = (1 << 64) - 1
@@ -77,6 +78,7 @@ def _transfer(op, state, contract=None, stack_register=None):
     return result
 
 
+@measured('program_machine_cfg.analyze')
 def analyze(instructions, address, end, machine, *, decode_complete, other_entries=(), stack_register=None,
             external_transfers=None, _contracts=None):
     """Conservative normal-flow prerequisites, never a complete ABI certificate."""
