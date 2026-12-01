@@ -94,4 +94,20 @@ def consume(project_identity, facts, *, project_evidence=None):
         # Function-scoped all-input theorems cannot discharge a wider program
         # ABI, external effect, input-domain or natural-run identity obligation.
         result['functionRefinement'] = function_refinement
+        scoped = []
+        for row in function_refinement['functions']:
+            theorem = row.get('proof') or {}
+            if row['status'] != 'verified' or theorem.get('status') != 'verified': continue
+            body = {'kind': 'compiler-bound-function-relation',
+                    'functionBindingIdentity': row['functionBindingIdentity'],
+                    'instanceBindingIdentities': row['instanceBindingIdentities'],
+                    'machineSubjects': row['machineSubjects'],
+                    'relationIdentity': theorem['relationIdentity'],
+                    'entryContract': theorem['entryContract'],
+                    'claimScope': theorem['scope'],
+                    'status': 'verified-under-declared-entry-contract',
+                    'callerEntryPreconditionsDischarged': False,
+                    'globalObligationsDischarged': []}
+            scoped.append(dict(body, claimIdentity=identity(body)))
+        result['scopedFunctionClaims'] = scoped
     return result

@@ -1,13 +1,11 @@
-"""All-input integer-function relations over original SLEIGH machine semantics.
+"""Contract-scoped function relations over original SLEIGH machine semantics.
 
-This is a verifier, not a translator. It uses the original machine inventory's
-byte selection and instruction decoder. The admitted domain is the fixed C
-64-bit integer register ABI, finite acyclic paths, no public memory accesses,
-calls, unmodelled state or faulting arithmetic. Bounded affine private stack
-accesses and the valid AMD64 return slot use byte-precise memory. Unsupported
-semantics and solver unknown never prove a fact.
+Fixed LP64 integer/pointer arguments, integer/void return, checked private and
+explicit public byte memory, and complete finite feasible paths are supported.
+General loops need invariants; calls, unmodelled state and unsupported arithmetic
+remain inconclusive. No new translation path or whole-program claim is created.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import time
 
 import z3
@@ -20,6 +18,7 @@ MAX_STEPS = 8192
 SOLVER_MS = 2000
 PROOF_SECONDS = 10
 MAX_STACK_BYTES = 4096
+MAX_LOOP_VISITS = 16
 
 
 class Unsupported(ValueError):
@@ -112,9 +111,10 @@ class State:
     allowed: set
     stack: dict
     whole: dict
+    public: dict = field(default_factory=dict)
 
     def fork(self):
-        return State(self.prefix, dict(self.values), self.initial, self.allowed, dict(self.stack), dict(self.whole))
+        return State(self.prefix, dict(self.values), self.initial, self.allowed, dict(self.stack), dict(self.whole), dict(self.public))
 
     def read(self, var):
         space, offset, size = var['space'], var['offset'], var['size']
@@ -149,16 +149,26 @@ class State:
         for i in range(size): self.values[(space, offset + i)] = z3.Extract(i * 8 + 7, i * 8, value)
 
 
-def interface_supported(interface):
+def interface_supported(interface, object_contract=None):
     if (not isinstance(interface, dict) or interface.get('profile') != 'fixed-default-C-scalar-pointer-LP64.v1'
-            or len(interface.get('parameters', [])) > 6
-            or any(p.get('kind') != 'integer' or p.get('bits') != 64 for p in interface.get('parameters', []))
-            or interface.get('return', {}).get('kind') != 'integer'
-            or interface['return'].get('bits') != 64):
+            or len(interface.get('parameters', [])) > 32
+            or any(not (p.get('kind') == 'integer' and p.get('bits') == 64
+                           or p.get('kind') == 'pointer' and p.get('bits') in (8, 16, 32, 64))
+                   for p in interface.get('parameters', []))
+            or not (interface.get('return', {}).get('kind') == 'void'
+                    or interface.get('return', {}).get('kind') == 'integer'
+                    and interface['return'].get('bits') == 64)):
         raise Unsupported('L1_REGISTER_INTEGER64_FUNCTION_DOMAIN_REQUIRED')
+    if any(p['kind'] == 'pointer' for p in interface['parameters']):
+        if object_contract is None:
+            raise Unsupported('L1_TYPED_OBJECT_ENTRY_CONTRACT_REQUIRED')
+        from .l1_object_memory import validate
+        validate(object_contract, interface)
+    elif object_contract is not None:
+        raise Unsupported('L1_OBJECT_CONTRACT_WITHOUT_POINTER_PARAMETERS')
 
 
-def execute(facts, arguments, continuation, side, *, deadline=None):
+def execute(facts, arguments, continuation, side, *, deadline=None, interface=None, object_contract=None):
     import pypcode
     def feasible(condition): return query(condition, deadline=deadline)
     machine = facts['machine']
@@ -179,19 +189,44 @@ def execute(facts, arguments, continuation, side, *, deadline=None):
     saved = {r['registerName']: state.read(r) for r in model['registers'] if r['calleeSaved']}
     stack_name = model['stackName']; entry_sp = z3.BitVec(side + ':entry-sp', 64)
     state.write(reg(stack_name), entry_sp)
-    arg_names = ['RDI', 'RSI', 'RDX', 'RCX', 'R8', 'R9'] if machine == 62 else ['a' + str(i) for i in range(6)]
-    for name, value in zip(arg_names, arguments): state.write(reg(name), value)
+    arg_names = ['RDI', 'RSI', 'RDX', 'RCX', 'R8', 'R9'] if machine == 62 else ['a' + str(i) for i in range(8)]
+    caller_start = 8 if machine == 62 else 0
+    caller_end = caller_start + max(0, len(arguments) - len(arg_names)) * 8
+    memory = None
+    if object_contract is not None:
+        from .l1_object_memory import Memory
+        memory = Memory(object_contract, interface, side, entry_sp, caller_end)
+        state.public = dict(memory.initial)
+        arguments = [memory.argument(i) if p['kind'] == 'pointer' else arguments[i]
+                     for i, p in enumerate(interface['parameters'])]
+    caller_bytes = {}
+    for index, value in enumerate(arguments):
+        if index < len(arg_names):
+            state.write(reg(arg_names[index]), value)
+        else:
+            offset = caller_start + (index - len(arg_names)) * 8
+            for i in range(8): caller_bytes[offset+i] = z3.Extract(i*8+7, i*8, value)
     if machine == 243:
         state.write(reg('ra'), continuation)
     else:
         state.write(reg('DF'), z3.BitVecVal(0, 8))
     assumptions = z3.And((entry_sp & 15) == (8 if machine == 62 else 0),
                          (continuation & 1) == 0 if machine == 243 else z3.BoolVal(True))
+    if memory is not None: assumptions = z3.And(assumptions, memory.assumptions)
+    if not feasible(assumptions): raise Unsupported('L1_ENTRY_CONTRACT_UNSATISFIABLE')
+    def reserved_load_check(output, state, path):
+        if machine != 243 or output['space'] != 'register': return
+        for name in ('gp', 'tp'):
+            reserved = reg(name)
+            if (output['offset'] < reserved['offset'] + reserved['size']
+                    and reserved['offset'] < output['offset'] + output['size']
+                    and feasible(z3.And(assumptions, path, state.read(reserved) != saved[name]))):
+                raise Unsupported('L1_RESERVED_REGISTER_PUBLIC_LOAD_CLOBBER')
     instructions = facts['instructions']
     positions = {r['address']: i for i, r in enumerate(instructions)}
     if not instructions: raise Unsupported('L1_EMPTY_MACHINE_REGION')
-    pending = [(0, 0, state, z3.BoolVal(True), frozenset())]
-    returns = []; steps = 0
+    pending = [(0, 0, state, z3.BoolVal(True), {})]
+    returns = []; effects = []; steps = 0
     private_bytes = 0
     while pending:
         ins_index, op_index, state, path, visited = pending.pop()
@@ -200,8 +235,8 @@ def execute(facts, arguments, continuation, side, *, deadline=None):
             raise Unsupported('L1_RELATION_PATH_BUDGET_EXCEEDED')
         if not feasible(z3.And(assumptions, path)): continue
         node = (ins_index, op_index)
-        if node in visited: raise Unsupported('L1_LOOP_INVARIANT_REQUIRED')
-        visited = visited | {node}
+        if visited.get(node, 0) >= MAX_LOOP_VISITS: raise Unsupported('L1_LOOP_INVARIANT_REQUIRED')
+        visited = dict(visited); visited[node] = visited.get(node, 0) + 1
         if ins_index >= len(instructions): raise Unsupported('L1_FUNCTION_FALLTHROUGH')
         operations = instructions[ins_index]['structuredPcode']
         if op_index == len(operations):
@@ -240,16 +275,37 @@ def execute(facts, arguments, continuation, side, *, deadline=None):
             if machine == 62: postconditions.append(state.read(reg('DF')) == 0)
             if feasible(z3.And(assumptions, path, z3.Not(z3.And(*postconditions)))):
                 return {'abiFailure': True, 'returns': [], 'assumptions': assumptions}
-            returns.append((path, state.read(reg('RAX' if machine == 62 else 'a0'))))
+            returns.append((path, z3.BitVecVal(0, 64) if interface and interface['return']['kind'] == 'void'
+                            else state.read(reg('RAX' if machine == 62 else 'a0'))))
+            effects.append((path, dict(state.public)))
             continue
         if code in ('LOAD', 'STORE'):
             address = state.read(inputs[1])
             width = op['output']['size'] if code == 'LOAD' else inputs[2]['size']
             offset = z3.simplify(address - entry_sp)
             current = z3.simplify(state.read(reg(stack_name)) - entry_sp)
-            if inputs[0] != {'addressSpace': 'ram'} or not z3.is_bv_value(offset):
+            if inputs[0] != {'addressSpace': 'ram'}:
                 raise Unsupported('L1_PUBLIC_MEMORY_OBJECT_CONTRACT_REQUIRED')
+            if not z3.is_bv_value(offset):
+                if memory is None: raise Unsupported('L1_PUBLIC_MEMORY_OBJECT_CONTRACT_REQUIRED')
+                name, index = memory.access(address, width, z3.And(assumptions, path), feasible, write=code == 'STORE')
+                if code == 'STORE':
+                    value = state.read(inputs[2]); array = state.public[name]
+                    for i in range(width): array = z3.Store(array, index+i, z3.Extract(i*8+7, i*8, value))
+                    state.public[name] = array
+                else:
+                    parts = [z3.Select(state.public[name], index+i) for i in range(width)]
+                    state.write(op['output'], z3.Concat(*reversed(parts)) if width > 1 else parts[0])
+                if code == 'LOAD': reserved_load_check(op['output'], state, path)
+                pending.append((ins_index, op_index + 1, state, path, visited)); continue
             offset = offset.as_signed_long()
+            if code == 'LOAD' and width in (1, 2, 4, 8) and all(offset+i in caller_bytes for i in range(width)):
+                if feasible(z3.And(assumptions, path, (address & (width - 1)) != 0)):
+                    raise Unsupported('L1_CALLER_ARGUMENT_ALIGNMENT_UNPROVED')
+                parts = [caller_bytes[offset+i] for i in range(width)]
+                state.write(op['output'], z3.Concat(*reversed(parts)) if width > 1 else parts[0])
+                reserved_load_check(op['output'], state, path)
+                pending.append((ins_index, op_index + 1, state, path, visited)); continue
             if machine == 62 and code == 'LOAD' and offset == 0 and width == 8:
                 state.write(op['output'], continuation)
             else:
@@ -293,13 +349,13 @@ def execute(facts, arguments, continuation, side, *, deadline=None):
     if not returns or feasible(z3.And(assumptions, z3.Not(z3.Or(*(p for p, _ in returns))))):
         raise Unsupported('L1_TOTAL_RETURN_COVERAGE_UNPROVED')
     return {'abiFailure': False, 'returns': returns, 'assumptions': assumptions,
-            'requiredPrivateStackBytes': private_bytes}
+            'requiredPrivateStackBytes': private_bytes, 'effects': effects}
 
 
-def prove(source_facts, target_facts, interface):
+def prove(source_facts, target_facts, interface, *, object_contract=None):
     """A checked function theorem, never a whole-project or runtime assertion."""
-    result = {'schemaVersion': 'riscv2x86.integer-function-relation.v1',
-        'scope': 'all-integer64-register-inputs-under-valid-fixed-C-ABI-private-stack-and-SLEIGH-semantics',
+    result = {'schemaVersion': 'riscv2x86.integer-function-relation.v2',
+        'scope': 'all-declared-inputs-under-explicit-fixed-C-ABI-object-private-stack-and-SLEIGH-contract',
         'status': 'inconclusive', 'reasonCodes': [],
         'functionRelationVerified': False, 'entryExitAndPreservationVerified': False,
         'publicMemoryEffectsAbsent': False, 'allInputBitPatternsChecked': False,
@@ -307,6 +363,12 @@ def prove(source_facts, target_facts, interface):
         'canonicalInstructionExecutionVerified': False, 'semanticApproval': False}
     result['entryContract'] = {
         'argumentBits': 64, 'stackAlignmentBytes': 16,
+        'objectContract': object_contract,
+        'requiresDeclaredCallerStackArgumentsValidAndReadOnly': True,
+        'requiresPublicObjectsLiveInitializedAndDisjointFromPrivateStackAndCode': object_contract is not None,
+        'loopPolicy': 'complete-feasible-path-exhaustion-or-inconclusive-never-bounded-no-counterexample',
+        'loopVisitBudget': MAX_LOOP_VISITS,
+        'publicMemoryRelation': 'final-byte-state-only-not-volatile-atomic-or-concurrent-traces',
         'sourceEntrySpResidue': 8 if source_facts['machine'] == 62 else 0,
         'targetEntrySpResidue': 8 if target_facts['machine'] == 62 else 0,
         'continuationsRelatedByControlRoleNotEqualAddresses': True,
@@ -315,14 +377,14 @@ def prove(source_facts, target_facts, interface):
         'asynchronousAndMicroarchitecturalEffectsClaimed': False}
     try:
         deadline = time.monotonic() + PROOF_SECONDS
-        interface_supported(interface)
+        interface_supported(interface, object_contract)
         args = [z3.BitVec('argument:' + str(i), 64) for i in range(len(interface['parameters']))]
         pairs = []
         for side, facts in (('source', source_facts), ('target', target_facts)):
             # Return addresses are related as continuations, not equal bytes
             # across ISAs. Independent symbols prevent accepting address leaks.
             continuation = z3.BitVec(side + ':valid-return-continuation', 64)
-            outcome = execute(facts, args, continuation, side, deadline=deadline)
+            outcome = execute(facts, args, continuation, side, deadline=deadline, interface=interface, object_contract=object_contract)
             if outcome['abiFailure']:
                 result.update(status='failed', reasonCodes=['L1_FUNCTION_ABI_COUNTEREXAMPLE:' + side])
                 result['relationIdentity'] = identity(result)
@@ -331,12 +393,16 @@ def prove(source_facts, target_facts, interface):
         a, b = pairs
         mismatch = z3.Or(*(z3.And(pa, pb, va != vb)
                           for pa, va in a['returns'] for pb, vb in b['returns']))
+        if object_contract is not None:
+            mismatch = z3.Or(mismatch, *(z3.And(pa, pb, ma[name] != mb[name])
+                for pa, ma in a['effects'] for pb, mb in b['effects'] for name in ma))
         if query(z3.And(a['assumptions'], b['assumptions'], mismatch), deadline=deadline):
             result.update(status='failed', reasonCodes=['L1_FUNCTION_VALUE_COUNTEREXAMPLE'])
         else:
             result.update(status='verified', functionRelationVerified=True,
                           entryExitAndPreservationVerified=True,
-                          publicMemoryEffectsAbsent=True, allInputBitPatternsChecked=True)
+                          publicMemoryEffectsAbsent=object_contract is None, allInputBitPatternsChecked=object_contract is None,
+                          declaredInputDomainChecked=True, publicObjectFinalBytesVerified=object_contract is not None)
         result['returnPathCounts'] = [len(a['returns']), len(b['returns'])]
         result['requiredPrivateStackBytes'] = [a['requiredPrivateStackBytes'], b['requiredPrivateStackBytes']]
     except Unsupported as exc:

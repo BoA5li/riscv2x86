@@ -14,6 +14,7 @@ from .native_external_providers import checked
 from .native_verifier_manifest import current, compare
 
 SCHEMA = 'riscv2x86.original-L1-function-proofs.v1'
+CONTRACT_SCHEMA = 'riscv2x86.original-L1-function-entry-contracts.v1'
 
 
 def _backend_identity():
@@ -113,10 +114,28 @@ def _witness(spec, builds, selected, root, *, run):
     return valid, refs
 
 
-def derive(spec_path, inventory_ref, directory, *, run=False):
+def _entry_contracts(reference, project_identity, selections):
+    if reference is None: return {}
+    d.verify_snapshot(reference)
+    value = d.read(reference['path'])
+    if (set(value) != {'schemaVersion', 'projectEvaluationIdentity', 'functions'}
+            or value['schemaVersion'] != CONTRACT_SCHEMA
+            or value['projectEvaluationIdentity'] != project_identity
+            or not isinstance(value['functions'], list)):
+        raise ValueError('L1_FUNCTION_ENTRY_CONTRACTS_PROJECT_OR_SCHEMA_MISMATCH')
+    result = {}
+    for row in value['functions']:
+        if (not isinstance(row, dict) or set(row) != {'functionBindingIdentity', 'objectContract'}
+                or row['functionBindingIdentity'] not in selections or row['functionBindingIdentity'] in result):
+            raise ValueError('L1_FUNCTION_ENTRY_CONTRACT_BINDING_INVALID')
+        result[row['functionBindingIdentity']] = row['objectContract']
+    return result
+
+
+def derive(spec_path, inventory_ref, directory, *, run=False, entry_contracts=None, _inventory=None):
     from . import program_machine_inventory as machines
     d.verify_snapshot(inventory_ref)
-    inventory = machines.check(inventory_ref['path'])
+    inventory = machines.check(inventory_ref['path']) if _inventory is None else _inventory
     if inventory['project'] != d.snapshot(spec_path):
         raise ValueError('L1_FUNCTION_INVENTORY_PROJECT_MISMATCH')
     spec = d.read(inventory['project']['path'])
@@ -127,6 +146,9 @@ def derive(spec_path, inventory_ref, directory, *, run=False):
     source_rows = {tuple(r['functionAstPath']): r for r in inventory['facts']['functions'] if r['side'] == 'source'}
     paths = sorted(source_rows)
     if len(paths) > 128: raise ValueError('L1_FUNCTION_PROOF_BUDGET_EXCEEDED')
+    selections = {r['functionSelection']['functionBindingIdentity'] for r in source_rows.values()
+                  if r['functionSelection'] is not None}
+    contracts = _entry_contracts(entry_contracts, spec['projectEvaluationIdentity'], selections)
     rows = []; witnesses = []
     capability = backend()
     if capability['available']:
@@ -144,7 +166,8 @@ def derive(spec_path, inventory_ref, directory, *, run=False):
         try:
             row['functionBindingIdentity'] = selected['functionBindingIdentity']
             row['interface'] = selected['interface']
-            relation.interface_supported(selected['interface'])
+            object_contract = contracts.get(selected['functionBindingIdentity'])
+            relation.interface_supported(selected['interface'], object_contract)
             pair = {}
             origins = {}
             for side in ('source', 'target'):
@@ -162,7 +185,7 @@ def derive(spec_path, inventory_ref, directory, *, run=False):
             valid, refs = _witness(spec, builds, selected, Path(directory) / ('function-%06d' % index), run=run)
             witnesses.extend(refs)
             if not valid: raise relation.Unsupported('L1_COMPILER_INTERFACE_WITNESS_UNAVAILABLE')
-            proof = relation.prove(pair['source'], pair['target'], selected['interface'])
+            proof = relation.prove(pair['source'], pair['target'], selected['interface'], object_contract=object_contract)
             row.update(proof=proof, status=proof['status'], reasonCodes=proof['reasonCodes'],
                        machineSubjects={side: pair[side]['functionSubject'] for side in pair})
         except relation.Unsupported as exc:
@@ -177,22 +200,30 @@ def derive(spec_path, inventory_ref, directory, *, run=False):
             'allEditedFunctionOwnersAccounted': len(rows) == len(paths),
             'allEditedFunctionsProved': bool(rows) and all(r['status'] == 'verified' for r in rows),
             'scope': 'compiler-bound-integer-function-theorems-not-whole-program-or-runtime-coverage',
+            **({'entryContracts': entry_contracts} if entry_contracts is not None else {}),
             'programEquivalenceProved': False, 'semanticApproval': False}
 
 
-def acquire(spec_path, inventory_ref, output):
+def acquire(spec_path, inventory_ref, output, *, entry_contracts=None):
     from .native_project_evaluation import write
     path = Path(output).resolve()
     if path.exists() or path.is_symlink(): raise FileExistsError(str(path))
     directory = path.parent / 'l1-function-witnesses'
     value = d.seal({'schemaVersion': SCHEMA, 'verifier': current(), 'backend': backend(),
-                    **derive(spec_path, inventory_ref, directory, run=True)}, 'functionProofsIdentity')
+                    **derive(spec_path, inventory_ref, directory, run=True, entry_contracts=entry_contracts)}, 'functionProofsIdentity')
     write(path, value)
     check(path)
     return d.snapshot(path)
 
 
 def check(path):
+    # Each public check owns a fresh dependency traversal.
+    return _check(path)
+
+
+def _check(path, *, _inventory=None):
+    # Private handoff from inspect_details after its inventory checker ran in
+    # this same call. No validator result persists in a cache/session.
     value = d.read(path); checked(value, 'functionProofsIdentity')
     compare(value['verifier'], current())
     if value['schemaVersion'] != SCHEMA or value['backend'] != backend():
@@ -201,7 +232,8 @@ def check(path):
         raise ValueError('L1_FUNCTION_PROOF_DIRECTORY_MISMATCH')
     for ref in value['compilerWitnessArtifacts']: d.verify_snapshot(ref)
     expected = d.seal({'schemaVersion': SCHEMA, 'verifier': current(), 'backend': backend(),
-        **derive(value['project']['path'], value['machineInventory'], value['directory'])},
+        **derive(value['project']['path'], value['machineInventory'], value['directory'],
+                 entry_contracts=value.get('entryContracts'), _inventory=_inventory)},
         'functionProofsIdentity')
     if value != expected: raise ValueError('L1_FUNCTION_PROOF_REDERIVATION_MISMATCH')
     return value

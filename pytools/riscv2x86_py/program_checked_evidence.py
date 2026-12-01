@@ -101,9 +101,9 @@ def inspect_details(project_identity, references):
                       finiteL1=execution['finiteComparison'])
         refs.append(ref)
     if 'l1FunctionProofs' in references:
-        from .native_l1_function_proofs import check as check_functions
+        from .native_l1_function_proofs import _check as check_functions
         ref = references['l1FunctionProofs']; d.verify_snapshot(ref)
-        functions = check_functions(ref['path'])
+        functions = check_functions(ref['path'], _inventory=inventory if references['machineInventory'] is not None else None)
         if (functions['project'] != references['project']
                 or functions['builds'] != references['builds']
                 or functions['machineInventory'] != references['machineInventory']):

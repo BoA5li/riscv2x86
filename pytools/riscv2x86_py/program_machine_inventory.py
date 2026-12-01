@@ -9,7 +9,7 @@ from pathlib import Path
 import struct
 import hashlib
 
-from .verification_session import measured, span
+from .verification_session import measured, span, pure, ContentBytes
 from . import native_captured_deployment as d
 
 LANGUAGES = {62: 'x86:LE:64:default', 243: 'RISCV:LE:64:RV64GC'}
@@ -323,8 +323,7 @@ def _derive_region(raw, symbol=None, *, subject=None):
     return facts
 
 
-@measured('program_machine_inventory.interprocedural')
-def derive(raw, symbol):
+def _derive_interprocedural(raw, symbol):
     """Recompute bounded child frame lemmas, then consume them in the SAME CFG."""
     if not isinstance(raw, (bytes, bytearray, memoryview)):
         raise ValueError('MACHINE_IMAGE_BYTES_REQUIRED')
@@ -345,6 +344,36 @@ def derive(raw, symbol):
         external_transfers={t['entryAddress']: t for t in analyzed['externalTransferIdentities']},
         _contracts=context, _image=raw)
     return facts
+
+
+@measured('program_machine_inventory.interprocedural')
+def derive(raw, symbol):
+    """Reuse only a pure byte/decoder derivation, never a receipt check.
+
+    Readback still validates live project/build artifacts. The decoder files
+    are freshly hashed on every invocation and checked again after derivation.
+    Mutable result ownership is isolated by verification_session.pure().
+    """
+    if not isinstance(raw, (bytes, bytearray, memoryview)):
+        raise ValueError('MACHINE_IMAGE_BYTES_REQUIRED')
+    content = ContentBytes(bytes(raw))
+    machine = d.parse(content, readonly=True)['machine']
+    backend = decoder(machine)
+    from . import program_machine_call_contracts, program_machine_cfg, program_machine_indirect
+    from . import program_machine_image, program_machine_transfers
+    modules = (program_machine_call_contracts, program_machine_cfg, program_machine_indirect,
+               program_machine_image, program_machine_transfers)
+    policy = {name: globals()[name] for name in
+              ('MAX_BYTES', 'MAX_OPS', 'MAX_REGION_ATTEMPTS', 'MAX_REGION_EXTRA_BYTES')}
+    policy['languages'] = LANGUAGES
+    policy['dependencies'] = {module.__name__: {name: value for name, value in vars(module).items()
+        if name.startswith('MAX_') and type(value) is int} for module in modules}
+    result = pure('original-machine-interprocedural-facts.v1',
+                  (content, d.identity(backend), d.identity(policy), symbol),
+                  lambda: _derive_interprocedural(content.raw, symbol))
+    if decoder(machine) != backend:
+        raise ValueError('MACHINE_DECODER_CHANGED_DURING_DERIVATION')
+    return result
 
 
 @measured('program_machine_inventory.project_facts')
