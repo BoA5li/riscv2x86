@@ -142,9 +142,18 @@ def project_assessment(spec, observation=None, applicability=None, *, project_ev
             observable = 'observed-mismatch'
         else:
             observable = 'observed-match'
+    finite_l1 = consumption.get('finiteL1')
+    if finite_l1 is not None:
+        # A valid counterexample in one case survives an unrelated case's
+        # timeout. Truncated/failed runs cannot themselves become counterexamples.
+        observable = ('observed-mismatch' if finite_l1['status'] == 'failed' else
+                      'observed-match' if finite_l1['status'] == 'verified' else
+                      'execution-unavailable')
     l1_pending = [r['reasonCode'] for r in rows if r['phase'] in ('before-L1', 'after-L1')
                   and r['status'] != 'verified']
-    if observable == 'observed-mismatch':
+    if finite_l1 is not None:
+        l1_pending.extend(reason for reason in finite_l1['reasonCodes'] if reason not in l1_pending)
+    if observable == 'observed-mismatch' and 'L1_PROCESS_OBSERVATION_MISMATCH' not in l1_pending:
         l1_pending.append('L1_PROCESS_OBSERVATION_MISMATCH')
     from .validation_status import ValidationStatus
     # Real checked producers must discharge these before bounded observation

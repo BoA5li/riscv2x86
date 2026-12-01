@@ -245,6 +245,9 @@ def execute(args):
         if args.operation == 'check':
             from riscv2x86_py import native_project_l2 as typed_l2
             schema = project.d.read(args.input).get('schemaVersion')
+            from riscv2x86_py import program_l1_execution
+            if schema == program_l1_execution.SCHEMA:
+                print(json.dumps(program_l1_execution.check(args.input))); return 0
             from riscv2x86_py import native_inventory_tasks
             if schema == project_corpus.PROGRESS:
                 print(json.dumps(project_corpus.check(args.input))); return 0
