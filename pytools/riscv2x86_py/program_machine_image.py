@@ -153,7 +153,7 @@ class MappedImage:
             if offset != segment[2] + address - segment[3]:
                 reasons.add('MACHINE_TABLE_FILE_OFFSET_CONGRUENCE_REQUIRED')
             if offset < 0 or offset + size > len(self.raw): reasons.add('MACHINE_TABLE_FILE_BYTES_REQUIRED')
-            aliases = [i for i, s in self.loads if s[1] & 2 and
+            aliases = [i for i, s in self.loads if i != valid_loads[0][0] and s[1] & 2 and
                        max(offset, s[2]) < min(offset + size, s[2] + s[5])]
             if aliases: reasons.add('MACHINE_TABLE_WRITABLE_FILE_ALIAS')
             body['writableFileAliasLoadIndices'] = aliases

@@ -29,6 +29,13 @@ def diagnostics(analysis):
                 'conditionalNormalFrameFunctionCount': sum(bool((f.get('conditionalFrameContract') or {}).get(
                     'normalFrameTransferUnderSeparationVerified')) for f in records),
                 'rootNormalFrameTransferVerified': graph['rootContract']['normalFrameTransferVerified'],
+                'rootFrameMemoryEffects': graph['rootContract'].get('frameMemoryEffects'),
+                'normalFrameMemoryEffects': [
+                    {'functionSymbol': f['functionSymbol'],
+                     'functionSubject': f['functionSubject'],
+                     'frameContractIdentity': f['contract']['contractIdentity'],
+                     'frameMemoryEffects': f['contract'].get('frameMemoryEffects')}
+                    for f in records if f['contract']['normalFrameTransferVerified']],
                 'unboundDynamicCallCount': sum(d.get('bindingScope') == 'dynamic-slot-selection-unproved'
                                                for d in dependencies),
                 'functionsWithOpenObligations': []}
