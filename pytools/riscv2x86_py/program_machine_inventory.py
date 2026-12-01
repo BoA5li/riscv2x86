@@ -10,7 +10,7 @@ import struct
 import hashlib
 import json
 
-from .verification_session import measured, span, pure, ContentBytes
+from .verification_session import measured, span, pure, ContentBytes, pure_reuse_enabled
 from . import native_captured_deployment as d
 
 LANGUAGES = {62: 'x86:LE:64:default', 243: 'RISCV:LE:64:RV64GC'}
@@ -357,6 +357,13 @@ def derive(raw, symbol):
     """
     if not isinstance(raw, (bytes, bytearray, memoryview)):
         raise ValueError('MACHINE_IMAGE_BYTES_REQUIRED')
+    # Without a cache there is no reuse boundary to key. Preserve the original
+    # direct derivation, including callers using a callable decoder adapter.
+    # An adapter without the ordinary Context class cannot supply our pinned
+    # decoder descriptor, so it also takes the original uncached route.
+    import pypcode
+    if not pure_reuse_enabled() or not isinstance(pypcode.Context, type):
+        return _derive_interprocedural(bytes(raw), symbol)
     content = ContentBytes(bytes(raw))
     machine = d.parse(content, readonly=True)['machine']
     backend = decoder(machine)

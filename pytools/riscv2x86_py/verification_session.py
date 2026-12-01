@@ -211,6 +211,12 @@ def measured(name):
     return decorate
 
 
+def pure_reuse_enabled():
+    """Budget/capability query only; never an artifact-validity decision."""
+    current = _ACTIVE.get()
+    return current is not None and current.max_cache_bytes > 0
+
+
 def pure(namespace, inputs, produce, *, readonly=False):
     """Memoize only an explicit, side-effect-free derivation of bytes/strings.
 

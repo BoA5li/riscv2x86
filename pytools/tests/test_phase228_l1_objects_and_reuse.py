@@ -106,7 +106,7 @@ def test_machine_pure_cache_is_content_keyed_isolated_and_budget_sensitive(tmp_p
     with session(0) as profile:
         assert inventory.derive(raw, symbol) == expected
         assert inventory.derive(raw, symbol) == expected
-        assert profile.memo['original-machine-interprocedural-facts.v2']['hits'] == 0
+        assert profile.memo.get('original-machine-interprocedural-facts.v2', {}).get('hits', 0) == 0
 
 
 def test_decoder_and_policy_changes_are_not_hidden_by_pure_cache(tmp_path, monkeypatch):
