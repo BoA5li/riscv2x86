@@ -71,6 +71,19 @@ def test_unsupported_owner_does_not_stop_supported_owner(scalar_project):
     assert value['allEditedFunctionOwnersAccounted'] and not value['allEditedFunctionsProved']
 
 
+def test_internal_static_function_selection_is_separate_from_external_harness_admission(scalar_project):
+    from riscv2x86_py import native_original_api as api
+    from .test_native_integer_translation import MODEL
+    _, _, _, _, _, ast, records = scalar_project
+    ast['inner'][0]['storageClass'] = 'static'
+    with pytest.raises(ValueError, match='EXPORTED_DEFINITION_REQUIRED'):
+        api.selection(ast, records, b'fixture', MODEL, [0])
+    selected = api.selection(ast, records, b'fixture', MODEL, [0], allow_internal=True)
+    assert selected['interface']['return']['bits'] == 64
+    with pytest.raises(ValueError, match='SELECTION_MODE_INVALID'):
+        api.selection(ast, records, b'fixture', MODEL, [0], allow_internal='true')
+
+
 def test_compiler_witness_rejects_ast_signature_that_does_not_match_the_actual_input(scalar_project):
     root, specfile, _, builds, _, ast, _ = scalar_project
     ast['inner'][0]['type']['qualType'] = 'unsigned long (unsigned long)'
@@ -89,6 +102,33 @@ def test_resealed_forged_proof_is_not_authority(scalar_project):
     value = d.seal({k: v for k, v in value.items() if k != 'functionProofsIdentity'}, 'functionProofsIdentity')
     project.write(Path(ref['path']), value)
     with pytest.raises(ValueError, match='REDERIVATION_MISMATCH'): proofs.check(ref['path'])
+
+
+def test_same_named_linked_symbol_is_not_an_object_origin_proof(scalar_project):
+    import shutil
+    import subprocess
+    from riscv2x86_py.l1_machine_relation import Unsupported
+    root, _, _, builds, _, _, _ = scalar_project
+    source = root / 'other.c'; source.write_text('unsigned long value(void){return 1;}\n')
+    library = root / 'other.so'
+    subprocess.run([shutil.which('gcc'), '-O2', '-shared', '-fPIC', str(source), '-o', str(library)],
+                   check=True, capture_output=True)
+    facts = machines._derive_declared_region(library.read_bytes(), 'value')
+    with pytest.raises(Unsupported, match='CODE_CORRESPONDENCE_REQUIRED'):
+        proofs.object_origin(builds['source']['object'], facts)
+
+
+def test_missing_solver_is_accounted_without_stopping_execution_evidence(scalar_project, monkeypatch):
+    root, specfile, _, _, inventory_path, _, _ = scalar_project
+    def unavailable(): raise ImportError('solver intentionally unavailable at dependency boundary')
+    monkeypatch.setattr(proofs, '_backend_identity', unavailable)
+    ref = proofs.acquire(specfile, d.snapshot(inventory_path), root / 'unavailable.json')
+    value = proofs.check(ref['path'])
+    assert value['backend']['available'] is False
+    assert value['statusCounts'] == {'inconclusive': 1}
+    assert value['allEditedFunctionOwnersAccounted']
+    assert not value['allEditedFunctionsProved']
+    assert not value['compilerWitnessArtifacts']
 
 
 def test_cached_and_uncached_recheck_and_witness_mutation(scalar_project):

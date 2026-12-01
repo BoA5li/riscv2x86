@@ -79,6 +79,13 @@ def test_return_address_bytes_are_independent_across_isas(tmp_path):
     assert result['status'] == 'failed', result
 
 
+def test_reserved_rv_gp_cannot_be_temporarily_clobbered_then_restored(tmp_path):
+    # t0=gp; gp=1; gp=t0; return a0. Exit-only preservation would miss this.
+    result = relation.prove(rv('93820100930110009381020067800000'),
+        native(tmp_path, 'mov %rdi,%rax\nret'), interface())
+    assert result['status'] == 'failed' and result['reasonCodes'] == ['L1_FUNCTION_ABI_COUNTEREXAMPLE:source']
+
+
 def test_partial_register_write_does_not_erase_unknown_high_bytes(tmp_path):
     # RV64 slli/srli zero-extends the low 32 bits; an AX-only write cannot.
     result = relation.prove(rv('131505021355050267800000'),
@@ -109,6 +116,14 @@ def test_uninitialized_private_bytes_do_not_become_zero(tmp_path):
 def test_return_slot_overwrite_is_not_private_local_storage(tmp_path):
     result = relation.prove(rv('1305050067800000'), native(tmp_path, 'movq $0,(%rsp)\nmov %rdi,%rax\nret'), interface())
     assert result['status'] == 'inconclusive', result
+
+
+def test_unproved_private_alignment_and_vector_memory_are_not_silently_nonfaulting(tmp_path):
+    for name, body in [('unaligned', 'mov %rdi,-9(%rsp)\nmov %rdi,%rax\nret'),
+                       ('vector', 'movdqa %xmm0,-16(%rsp)\nmov %rdi,%rax\nret')]:
+        folder = tmp_path / name; folder.mkdir()
+        result = relation.prove(rv('1305050067800000'), native(folder, body), interface())
+        assert result['status'] == 'inconclusive', result
 
 
 def test_original_translation_candidate_cross_compiles_and_proves(tmp_path):

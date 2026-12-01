@@ -11,6 +11,9 @@ This change adds an actual proof backend, beyond process log comparisons:
 * Original compiler AST paths and edited-instance identities select owners.
   Original API signature resolution and declaration witnesses check the fixed
   C interface on both pinned compilers. Names alone do not grant a binding.
+  The compiled object's function bytes must match the linked region, with no
+  unresolved object relocations in that region. Link-time rewriting/relaxation
+  without this correspondence remains an explicit unsupported proof obligation.
 * Byte-precise register aliases, integer P-code, feasible acyclic branches and
   private stack bytes are symbolically interpreted. Z3 checks equality for all
   input bit patterns, every feasible return, stack/return discipline and saved
@@ -18,7 +21,7 @@ This change adds an actual proof backend, beyond process log comparisons:
   and unspecified initial state are independent between ISAs.
 * Private accesses must have constant offsets from entry SP, stay inside a
   bounded allocated frame (or the AMD64 red zone), avoid the caller return slot
-  for writes and satisfy RV access alignment. Partial writes and overlapping
+  for writes and have proved natural alignment for 1/2/4/8-byte accesses. Partial writes and overlapping
   saved slots retain their byte semantics. Untouched private bytes are unknown,
   never silently zero. Required private-stack bytes are reported per side.
 * The theorem assumes a valid ABI call, sufficient private stack storage and
@@ -31,10 +34,17 @@ a 64-bit integer result, default C RV64/AMD64 ABI. Signed/unsigned bit patterns
 are related as 64-bit machine inputs. Types are checked with original compiler
 declarations/witnesses; no project-name or source-text rule selects a proof.
 
+Internal C definitions may also be proved when the original inventory provides
+their unambiguous emitted machine region. They do not need to be callable by an
+external API harness. Original runtime API admission still rejects internal
+definitions; only the static proof's declaration selection allows them.
+
 Public memory/pointer contracts, calls, unresolved transfers, cycles requiring
 invariants, unsupported operations/state, resource limits or solver unknown
 remain inconclusive. Each owner is attempted independently; one unsupported
-owner does not prevent proofs for others. A counterexample is function-scoped
+owner does not prevent proofs for others. Missing solver/solver identity is
+an accounted unavailable proof capability, not an exception that stops the
+original L1 observer or other validation jobs. A counterexample is function-scoped
 and cannot automatically be promoted to a program-level counterexample under
 a different input domain.
 

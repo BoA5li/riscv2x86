@@ -186,8 +186,6 @@ def execute(facts, arguments, continuation, side, *, deadline=None):
     else:
         state.write(reg('DF'), z3.BitVecVal(0, 8))
     assumptions = z3.And((entry_sp & 15) == (8 if machine == 62 else 0),
-                         z3.UGE(entry_sp, MAX_STACK_BYTES),
-                         z3.ULE(entry_sp, z3.BitVecVal(2**64 - 17, 64)),
                          (continuation & 1) == 0 if machine == 243 else z3.BoolVal(True))
     instructions = facts['instructions']
     positions = {r['address']: i for i, r in enumerate(instructions)}
@@ -257,10 +255,10 @@ def execute(facts, arguments, continuation, side, *, deadline=None):
             else:
                 # The current allocated frame, plus AMD64's ABI red zone.
                 # Return slots/caller storage may never be overwritten.
-                if (not z3.is_bv_value(current) or not 0 < width <= 32
+                if (not z3.is_bv_value(current) or width not in (1, 2, 4, 8)
                         or not -MAX_STACK_BYTES <= offset < offset + width <= 0
                         or offset < current.as_signed_long() - (128 if machine == 62 else 0)
-                        or machine == 243 and offset % width):
+                        or feasible(z3.And(assumptions, path, (address & (width - 1)) != 0))):
                     raise Unsupported('L1_PRIVATE_STACK_BOUNDS_OR_ALIGNMENT_REQUIRED')
                 private_bytes = max(private_bytes, -offset)
                 if code == 'STORE':
@@ -281,6 +279,16 @@ def execute(facts, arguments, continuation, side, *, deadline=None):
                 raise Unsupported('L1_CALL_MEMORY_OR_ENVIRONMENT_CONTRACT_REQUIRED:' + code)
             if op['output'] is None: raise Unsupported('L1_PCODE_OUTPUT_REQUIRED:' + code)
             state.write(op['output'], integer_op(code, [state.read(v) for v in inputs], op['output']['size'] * 8))
+        if machine == 243 and op['output'] is not None and op['output']['space'] == 'register':
+            # gp/tp are unallocatable, including across intermediate states.
+            # Merely restoring them at return is insufficient for the ABI.
+            output = op['output']
+            for name in ('gp', 'tp'):
+                reserved = reg(name)
+                if (output['offset'] < reserved['offset'] + reserved['size']
+                        and reserved['offset'] < output['offset'] + output['size']
+                        and feasible(z3.And(assumptions, path, state.read(reserved) != saved[name]))):
+                    return {'abiFailure': True, 'returns': [], 'assumptions': assumptions}
         pending.append((ins_index, op_index + 1, state, path, visited))
     if not returns or feasible(z3.And(assumptions, z3.Not(z3.Or(*(p for p, _ in returns))))):
         raise Unsupported('L1_TOTAL_RETURN_COVERAGE_UNPROVED')
@@ -297,6 +305,14 @@ def prove(source_facts, target_facts, interface):
         'publicMemoryEffectsAbsent': False, 'allInputBitPatternsChecked': False,
         'naturalRunImageIdentityVerified': False, 'programEquivalenceProved': False,
         'canonicalInstructionExecutionVerified': False, 'semanticApproval': False}
+    result['entryContract'] = {
+        'argumentBits': 64, 'stackAlignmentBytes': 16,
+        'sourceEntrySpResidue': 8 if source_facts['machine'] == 62 else 0,
+        'targetEntrySpResidue': 8 if target_facts['machine'] == 62 else 0,
+        'continuationsRelatedByControlRoleNotEqualAddresses': True,
+        'requiresValidReturnContinuationAndAmd64ReturnSlot': True,
+        'requiresPrivateStackStorageValidAndDisjointFromCallerAndCode': True,
+        'asynchronousAndMicroarchitecturalEffectsClaimed': False}
     try:
         deadline = time.monotonic() + PROOF_SECONDS
         interface_supported(interface)

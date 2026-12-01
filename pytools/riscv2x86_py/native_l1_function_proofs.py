@@ -7,16 +7,16 @@ whole-program, runtime-coverage or input-object obligations of a wider scope.
 """
 from collections import Counter
 from pathlib import Path
+import struct
 
 from . import native_captured_deployment as d
 from .native_external_providers import checked
 from .native_verifier_manifest import current, compare
-from . import l1_machine_relation as relation
 
 SCHEMA = 'riscv2x86.original-L1-function-proofs.v1'
 
 
-def backend():
+def _backend_identity():
     import ctypes
     import z3
     from z3 import z3core
@@ -27,10 +27,58 @@ def backend():
         candidates = [v for v in objects.values() if isinstance(v, ctypes.CDLL)]
         if len(candidates) != 1: raise ValueError('L1_Z3_LOADED_LIBRARY_IDENTITY_REQUIRED')
         native = candidates[0]
+    if not Path(native._name).is_absolute():
+        raise ValueError('L1_Z3_LOADED_LIBRARY_IDENTITY_REQUIRED')
     root = Path(z3.__file__).resolve().parent
-    return {'version': z3.get_version_string(),
+    return {'available': True, 'version': z3.get_version_string(),
             'packageSources': {str(p.relative_to(root)): d.snapshot(p) for p in sorted(root.rglob('*.py'))},
             'nativeLibrary': d.snapshot(native._name)}
+
+
+def backend():
+    # Optional proof capability: a missing/broken solver must not prevent the
+    # original observer and other independent validation jobs from running.
+    try:
+        return _backend_identity()
+    except Exception as exc:
+        # Capability discovery only; exceptions from encoding/proving/checking
+        # below are not swallowed by this dependency boundary.
+        return {'available': False, 'reasonCode': 'L1_SMT_BACKEND_OR_IDENTITY_UNAVAILABLE',
+                'errorType': type(exc).__name__}
+
+
+def object_origin(reference, facts):
+    """A name join alone cannot attach a compiled declaration to linked bytes."""
+    from .l1_machine_relation import Unsupported
+    d.verify_snapshot(reference)
+    raw = Path(reference['path']).read_bytes(); elf = d.parse(raw)
+    candidates = [r for r in elf['staticSymbols'] if r['defined'] and r['type'] == 2
+                  and r['name'] == facts['functionSymbol']]
+    if elf['elfType'] != 1 or elf['machine'] != facts['machine'] or len(candidates) != 1:
+        raise Unsupported('L1_OBJECT_FUNCTION_ORIGIN_REQUIRED')
+    symbol = candidates[0]; index = symbol['sectionIndex']
+    shoff = struct.unpack_from('<Q', raw, 40)[0]
+    stride, count = struct.unpack_from('<HH', raw, 58)
+    if stride != 64 or not 0 < index < count:
+        raise Unsupported('L1_OBJECT_EXECUTABLE_REGION_REQUIRED')
+    section = struct.unpack_from('<IIQQQQIIQQ', raw, shoff + index * stride)
+    start = symbol['value']; size = symbol['size']
+    if (section[1] != 1 or not section[2] & 4 or size <= 0
+            or start + size > section[5] or section[4] + start + size > len(raw)):
+        raise Unsupported('L1_OBJECT_EXECUTABLE_REGION_REQUIRED')
+    for n in range(count):
+        rel = struct.unpack_from('<IIQQQQIIQQ', raw, shoff + n * stride)
+        if rel[1] not in (4, 9) or rel[7] != index: continue
+        for offset in range(rel[4], rel[4] + rel[5], rel[9]):
+            place = struct.unpack_from('<Q', raw, offset)[0]
+            if start <= place < start + size:
+                raise Unsupported('L1_OBJECT_TO_LINKED_RELOCATION_PROOF_REQUIRED')
+    digest = d.identity(raw[section[4] + start:section[4] + start + size].hex())
+    if size != facts['byteSize'] or digest != facts['codeDigest']:
+        raise Unsupported('L1_OBJECT_TO_LINKED_CODE_CORRESPONDENCE_REQUIRED')
+    return {'object': reference, 'symbol': symbol,
+            'linkedFunctionSubject': facts['functionSubject'], 'codeDigest': digest,
+            'scope': 'exact-unrelocated-object-to-linked-function-not-runtime-binding'}
 
 
 def _witness(spec, builds, selected, root, *, run):
@@ -80,6 +128,9 @@ def derive(spec_path, inventory_ref, directory, *, run=False):
     paths = sorted(source_rows)
     if len(paths) > 128: raise ValueError('L1_FUNCTION_PROOF_BUDGET_EXCEEDED')
     rows = []; witnesses = []
+    capability = backend()
+    if capability['available']:
+        from . import l1_machine_relation as relation
     for index, path in enumerate(paths):
         origin = source_rows[path]
         row = {'functionAstPath': list(path),
@@ -88,11 +139,14 @@ def derive(spec_path, inventory_ref, directory, *, run=False):
         selected = origin['functionSelection']
         if selected is None:
             row['reasonCodes'] = [origin['functionSelectionReason']]; rows.append(row); continue
+        if not capability['available']:
+            row['reasonCodes'] = [capability['reasonCode']]; rows.append(row); continue
         try:
             row['functionBindingIdentity'] = selected['functionBindingIdentity']
             row['interface'] = selected['interface']
             relation.interface_supported(selected['interface'])
             pair = {}
+            origins = {}
             for side in ('source', 'target'):
                 candidates = [r for r in inventory['facts']['functions']
                               if r['side'] == side and r['functionAstPath'] == list(path)]
@@ -103,6 +157,8 @@ def derive(spec_path, inventory_ref, directory, *, run=False):
                         or candidates[0]['compilerLinkerName'] != selected['name']):
                     raise relation.Unsupported('L1_FUNCTION_MACHINE_DECLARATION_JOIN_REQUIRED')
                 pair[side] = machines.effective_region(candidates[0]['facts'])
+                origins[side] = object_origin(candidates[0]['object'], pair[side])
+            row['objectOrigins'] = origins
             valid, refs = _witness(spec, builds, selected, Path(directory) / ('function-%06d' % index), run=run)
             witnesses.extend(refs)
             if not valid: raise relation.Unsupported('L1_COMPILER_INTERFACE_WITNESS_UNAVAILABLE')

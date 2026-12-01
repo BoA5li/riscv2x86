@@ -369,7 +369,7 @@ def project_facts(spec_path, builds):
         from .native_original_api import selection
         function_selection = None; selection_reason = None
         try:
-            function_selection = selection(ast, records, input_bytes, data_model, list(path))
+            function_selection = selection(ast, records, input_bytes, data_model, list(path), allow_internal=True)
         except ValueError as exc:
             selection_reason = str(exc)
         for side in ('source', 'target'):

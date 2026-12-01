@@ -52,8 +52,10 @@ def from_progress(path, *, with_applicability=False):
     return str(ctx.spec_path), builds
 
 
-def selection(ast, records, raw, model, function_path):
+def selection(ast, records, raw, model, function_path, *, allow_internal=False):
     """Join by compiler AST path and edited instances, never by function name."""
+    if type(allow_internal) is not bool:
+        raise ValueError('ORIGINAL_API_FUNCTION_SELECTION_MODE_INVALID')
     if (not isinstance(function_path, list) or not function_path
             or any(type(i) is not int or i < 0 for i in function_path)):
         raise ValueError('ORIGINAL_API_FUNCTION_PATH_INVALID')
@@ -61,7 +63,7 @@ def selection(ast, records, raw, model, function_path):
     fn = project.unique([n for n, p, _ in nodes if p == function_path],
                         'ORIGINAL_API_FUNCTION_NOT_UNIQUE')
     instances = [r for r in records if r['functionAstPath'] == function_path]
-    if (not instances or fn.get('kind') != 'FunctionDecl' or fn.get('storageClass') == 'static'
+    if (not instances or fn.get('kind') != 'FunctionDecl' or (fn.get('storageClass') == 'static' and not allow_internal)
             or not any(n.get('kind') == 'CompoundStmt' for n in fn.get('inner', []))
             or not api.IDENT.fullmatch(fn.get('name', ''))
             or fn.get('mangledName', fn['name']) != fn['name']):
