@@ -17,6 +17,7 @@ from riscv2x86_py import native_api_campaign as api_campaign
 from riscv2x86_py import native_api_corpus as api_corpus
 from riscv2x86_py import native_api_assessment as api_assessment
 from riscv2x86_py import native_project_inventory as instance_inventory
+from riscv2x86_py import native_project_corpus as project_corpus
 
 
 def main(argv=None):
@@ -93,6 +94,18 @@ def main(argv=None):
     api_tasks = sub.add_parser('api-tasks', help='build original executable corpus tasks from checked registered preflights')
     api_tasks.add_argument('--inventory', required=True)
     api_tasks.add_argument('--output', required=True)
+    project_manifest = sub.add_parser('project-corpus-manifest', help='register captured project configurations without requiring finite API contracts')
+    project_origin = project_manifest.add_mutually_exclusive_group(required=True)
+    project_origin.add_argument('--configuration', action='append')
+    project_origin.add_argument('--review-index', help='verified artifact index used only to discover captured configurations')
+    project_manifest.add_argument('--corpus-id', required=True)
+    project_manifest.add_argument('--api-manifest')
+    project_manifest.add_argument('--output', required=True)
+    project_batch = sub.add_parser('project-corpus', help='run original discovery, all declared project cases, formal evaluation and optional typed API tasks')
+    project_batch.add_argument('--manifest', required=True)
+    project_batch.add_argument('--output', required=True)
+    project_batch.add_argument('--max-contexts', type=int)
+    project_batch.add_argument('--resume', action='store_true')
     api_eval = sub.add_parser('api-evaluation-request', help='connect a checked typed entry to the original requirement-driven L2 registry')
     api_eval.add_argument('--l2-result', required=True)
     api_eval.add_argument('--output', required=True)
@@ -100,7 +113,7 @@ def main(argv=None):
         origin = command.add_mutually_exclusive_group(required=True)
         origin.add_argument('--spec', help='checked original-project-evaluation contract')
         origin.add_argument('--progress', help='checked diagnostic progress; discover project and reuse existing builds')
-    for command in (run, resume, formal, build, check, timings, evidence, replan, api_inspect, api_run, api_request, api_full, api_replay, api_eval, api_batch, api_assess, api_inventory, api_tasks):
+    for command in (run, resume, formal, build, check, timings, evidence, replan, api_inspect, api_run, api_request, api_full, api_replay, api_eval, api_batch, api_assess, api_inventory, api_tasks, project_manifest, project_batch):
         command.add_argument('--profile-output', help='new diagnostic JSON file outside the evidence output directory')
         command.add_argument('--verification-cache-mib', type=int, default=256,
                              help='operation-local pure-derivation budget; 0 disables reuse')
@@ -131,6 +144,19 @@ def main(argv=None):
 
 def execute(args):
     try:
+        if args.operation == 'project-corpus-manifest':
+            configurations = (project_corpus.configurations_from_index(args.review_index)
+                              if args.review_index else args.configuration)
+            value = project_corpus.create_manifest(configurations, args.output,
+                corpus_id=args.corpus_id, api_manifest=args.api_manifest,
+                review_index=args.review_index)
+            print(json.dumps(value)); return 0
+        if args.operation == 'project-corpus':
+            value = project_corpus.execute(args.manifest, args.output,
+                max_contexts=args.max_contexts, resume=args.resume)
+            print(json.dumps(value))
+            # Completion/accounting is not semantic acceptance.
+            return 1 if value['workflowAccounted'] else 3
         if args.operation == 'api-evaluation-request':
             from riscv2x86_py import native_project_l2 as typed_l2
             typed_l2.check(args.l2_result)
@@ -220,6 +246,10 @@ def execute(args):
             from riscv2x86_py import native_project_l2 as typed_l2
             schema = project.d.read(args.input).get('schemaVersion')
             from riscv2x86_py import native_inventory_tasks
+            if schema == project_corpus.PROGRESS:
+                print(json.dumps(project_corpus.check(args.input))); return 0
+            if schema == project_corpus.PLAN:
+                print(json.dumps(project_corpus.check_plan(args.input))); return 0
             if schema == native_inventory_tasks.SCHEMA:
                 print(json.dumps(native_inventory_tasks.check(args.input))); return 0
             if schema == instance_inventory.SCHEMA:
