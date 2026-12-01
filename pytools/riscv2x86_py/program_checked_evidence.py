@@ -31,7 +31,8 @@ def inspect_details(project_identity, references):
     from . import native_project_evaluation as project
     if not isinstance(references, dict) or set(references) not in (
             {'project', 'builds', 'machineInventory'},
-            {'project', 'builds', 'machineInventory', 'l1Execution'}):
+            {'project', 'builds', 'machineInventory', 'l1Execution'},
+            {'project', 'builds', 'machineInventory', 'l1Execution', 'l1FunctionProofs'}):
         raise ValueError('PROGRAM_EVIDENCE_REFERENCES_INVALID')
     if set(references['builds']) != {'source', 'target'}:
         raise ValueError('PROGRAM_EVIDENCE_BOTH_BUILDS_REQUIRED')
@@ -98,6 +99,16 @@ def inspect_details(project_identity, references):
             raise ValueError('PROGRAM_EVIDENCE_L1_EXECUTION_BINDING_MISMATCH')
         result.update(checkedObservation=execution['observation'],
                       finiteL1=execution['finiteComparison'])
+        refs.append(ref)
+    if 'l1FunctionProofs' in references:
+        from .native_l1_function_proofs import check as check_functions
+        ref = references['l1FunctionProofs']; d.verify_snapshot(ref)
+        functions = check_functions(ref['path'])
+        if (functions['project'] != references['project']
+                or functions['builds'] != references['builds']
+                or functions['machineInventory'] != references['machineInventory']):
+            raise ValueError('PROGRAM_EVIDENCE_L1_FUNCTION_BINDING_MISMATCH')
+        result['functionRefinement'] = functions
         refs.append(ref)
     for ref in refs: d.verify_snapshot(ref)
     return result

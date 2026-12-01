@@ -504,10 +504,18 @@ def factory(config):
         evidence_refs = references(config['specPath'], {'source': src, 'target': tgt}, machine_inventory)
         from .program_l1_execution import acquire as bind_l1_execution
         evidence_refs['l1Execution'] = bind_l1_execution(config['specPath'], evidence_refs['builds'], root)
+        function_proof_seconds = 0.0
+        if machine_inventory is not None:
+            from .native_l1_function_proofs import acquire as prove_functions
+            proof_started = time.monotonic()
+            evidence_refs['l1FunctionProofs'] = prove_functions(
+                config['specPath'], machine_inventory, root / 'l1-function-proofs.json')
+            function_proof_seconds = time.monotonic() - proof_started
         assessment = project_assessment(spec, value, applicability, project_evidence=evidence_refs)
         write(root / 'obligation-assessment.json', assessment)
         write(root / 'phase-timings.json', {'schemaVersion': 'riscv2x86.project-layer-timing.v1',
             'level': 'L1', 'observationSeconds': observation_seconds, 'machineInventorySeconds': machine_seconds,
+            'functionProofSeconds': function_proof_seconds,
             'layerElapsedSeconds': time.monotonic() - started})
         return ValidationLayerResult(level, ValidationStatus(assessment['l1Status']),
             d.digest(root / 'obligation-assessment.json'), json.dumps({'reasonCodes': assessment['l1ReasonCodes'],

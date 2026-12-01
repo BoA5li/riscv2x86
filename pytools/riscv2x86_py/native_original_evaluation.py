@@ -371,6 +371,11 @@ def check_project_machine_inventory(result, request, work):
             if machine is not None and (not Path(machine['path']).resolve().is_relative_to(directory)
                     or Path(machine['path']).name != 'machine-inventory.json'):
                 raise ValueError('ORIGINAL_MACHINE_INVENTORY_PATH_INVALID')
+            function_proofs = refs.get('l1FunctionProofs')
+            if bool(function_proofs) != bool(machine):
+                raise ValueError('ORIGINAL_L1_FUNCTION_PROOFS_REQUIRED')
+            if function_proofs is not None and function_proofs.get('path') != str(directory / 'l1-function-proofs.json'):
+                raise ValueError('ORIGINAL_L1_FUNCTION_PROOFS_PATH_INVALID')
             from .program_l1_execution import check as check_l1_execution
             execution_ref = refs.get('l1Execution')
             if (not isinstance(execution_ref, dict)

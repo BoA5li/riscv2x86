@@ -248,6 +248,9 @@ def execute(args):
             from riscv2x86_py import program_l1_execution
             if schema == program_l1_execution.SCHEMA:
                 print(json.dumps(program_l1_execution.check(args.input))); return 0
+            from riscv2x86_py import native_l1_function_proofs
+            if schema == native_l1_function_proofs.SCHEMA:
+                print(json.dumps(native_l1_function_proofs.check(args.input))); return 0
             from riscv2x86_py import native_inventory_tasks
             if schema == project_corpus.PROGRESS:
                 print(json.dumps(project_corpus.check(args.input))); return 0
