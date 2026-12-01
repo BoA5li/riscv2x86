@@ -17,6 +17,7 @@ MAX_DEPTH = 12
 MAX_TOTAL_BYTES = 262144
 MAX_STEPS = 200000
 MAX_FRAME_SPAN = 1048576
+MAX_WRITE_RANGES = 256
 _TOKEN = object()
 
 
@@ -66,6 +67,81 @@ def _put(values, key, value):
         values[key] = value
 
 
+
+def _control_memory(memory, saved):
+    """Only return/SP/restoration tokens are protected by a frame premise.
+
+    Ordinary constants and caller data are deliberately NOT preserved by an
+    assumed separation. Their values must be killed after an unknown write.
+    """
+    def control(value):
+        if value[0] in ('return', 'sp'):
+            return True
+        if value[0] == 'entry':
+            return value[1] in saved
+        if value[0] == 'entry-affine':
+            return value[1][0] in saved
+        return False
+    return {key: value for key, value in memory.items() if control(value)}
+
+
+def _effect_ranges(ranges, unknown=False):
+    """Sound bounded union in entry-SP coordinates; overflow becomes top."""
+    selected = []
+    for begin, end in ranges:
+        if (type(begin) is not int or type(end) is not int or
+                not -MAX_FRAME_SPAN <= begin < end <= MAX_FRAME_SPAN):
+            unknown = True
+            continue
+        selected.append((begin, end))
+    merged = []
+    for begin, end in sorted(selected):
+        if merged and begin <= merged[-1][1]:
+            merged[-1][1] = max(end, merged[-1][1])
+        else:
+            merged.append([begin, end])
+    if len(merged) > MAX_WRITE_RANGES:
+        return [], True
+    return merged, unknown
+
+
+def _effects(facts, ranges=(), unknown=True):
+    ranges, unknown = _effect_ranges(ranges, unknown)
+    body = {'schemaVersion': 'riscv2x86.machine-frame-write-effects.v1',
+            'functionSubject': facts['functionSubject'], 'codeDigest': facts['codeDigest'],
+            'machineRegionIdentity': (facts.get('machineRegionEvidence') or {}).get('regionIdentity'),
+            'entrySpWriteRanges': ranges, 'unknownWrite': bool(unknown),
+            'boundedWriteFootprintVerified': not unknown,
+            'callerNonnegativeEntrySpMemoryPreserved': not unknown and all(end <= 0 for _, end in ranges),
+            'objectPermissionsVerified': False, 'semanticApproval': False,
+            'scope': 'normal-execution-may-write-overapproximation-not-object-legality'}
+    return dict(body, effectIdentity=identity(body))
+
+
+def _call_memory(memory, delta, effects, adjustment):
+    """Apply child may-writes BEFORE retaining any caller memory facts.
+
+    Missing, unbounded or malformed effects invalidate all memory values.
+    A frame/register proof alone never implies preservation of caller data.
+    """
+    if (delta is None or delta[0] != 'sp' or not isinstance(effects, dict)
+            or effects.get('schemaVersion') != 'riscv2x86.machine-frame-write-effects.v1'
+            or effects.get('unknownWrite') is not False):
+        return {}
+    try:
+        ranges, unknown = _effect_ranges(effects['entrySpWriteRanges'])
+    except (KeyError, TypeError, ValueError):
+        return {}
+    if unknown:
+        return {}
+    translated, unknown = _effect_ranges([(delta[1] + a, delta[1] + b) for a, b in ranges])
+    if unknown:
+        return {}
+    return {key: value for key, value in memory.items()
+            if key[0] >= delta[1] + adjustment
+            and not any(max(key[0], a) < min(key[0] + key[1], b) for a, b in translated)}
+
+
 def _call_info(state, child, machine, sp, ra, continuation):
     values, memory = state
     delta = values.get(sp)
@@ -84,10 +160,11 @@ def _call_info(state, child, machine, sp, ra, continuation):
             'callEntryAlignmentVerified': aligned, 'callContinuationVerified': continuation_ok,
             'callOwnedFrameBoundaryVerified': frame_safe,
             'bindingChecked': bool(child and child.get('bindingChecked')),
+            'frameMemoryEffects': child['summary'].get('frameMemoryEffects') if child else None,
             'scope': 'normal-GPR-frame-transfer-not-full-call-effects-or-ABI'}
 
 
-def _step(op, state, machine, sp, call=None, *, _assume_write_separation=False):
+def _step(op, state, machine, sp, call=None, *, _assume_write_separation=False, _saved=frozenset()):
     values, memory = dict(state[0]), dict(state[1])
     code = op['opcode']; args = op.get('inputs', []); out = op.get('output'); key = _key(out)
     if code in ('CALL', 'CALLIND', 'CALLOTHER'):
@@ -98,7 +175,7 @@ def _step(op, state, machine, sp, call=None, *, _assume_write_separation=False):
         values = {k: v for k, v in values.items() if k in keep}
         if delta is not None and delta[0] == 'sp':
             values[sp] = ('sp', delta[1] + call['returnSpAdjustment'], 8)
-            memory = {k: v for k, v in memory.items() if k[0] >= delta[1] + call['returnSpAdjustment']}
+            memory = _call_memory(memory, delta, call.get('frameMemoryEffects'), call['returnSpAdjustment'])
         else:
             memory = {}
         return values, memory
@@ -109,11 +186,13 @@ def _step(op, state, machine, sp, call=None, *, _assume_write_separation=False):
         size = args[2].get('size') if len(args) == 3 else None
         if (address is None or address[0] != 'sp' or not isinstance(size, int)
                 or args[0].get('addressSpace') != 'ram'):
-            # Only an explicit conditional theorem may assume this write does
-            # not alias tracked frame bytes. The normal path always forgets.
+            # A conditional frame theorem may protect restoration storage,
+            # never arbitrary output/scratch data. The normal path forgets all.
             if not (_assume_write_separation and len(args) == 3 and
                     args[0].get('addressSpace') == 'ram' and type(size) is int and 0 < size <= 16):
                 memory = {}
+            else:
+                memory = _control_memory(memory, _saved)
         else:
             offset = address[1]
             for old in list(memory):
@@ -171,6 +250,7 @@ def _lemma(facts, children, *, _assume_write_separation=False):
         return _summary(facts, reasons, [], False, False), DerivedContracts({}, {}, {}, token=_TOKEN)
     registers = model['registers']; by_name = {r['registerName']: _key(r) for r in registers}
     sp = by_name[model['stackName']]; ra = by_name[model['returnName']]
+    saved_keys = frozenset(_key(r) for r in registers if r['calleeSaved'])
     initial = {_key(r): ('entry', _key(r), r['size']) for r in registers}
     initial[sp] = ('sp', 0, 8)
     initial_memory = {(0, 8): ('return', 0, 8)} if machine == 62 else {}
@@ -192,7 +272,7 @@ def _lemma(facts, children, *, _assume_write_separation=False):
             op = nodes[node]
             call = _call_info(incoming[node], children.get(node), machine, sp, ra, continuations[node[0]]) if op['opcode'] in ('CALL', 'CALLIND') else None
             state = _step(op, incoming[node], machine, sp, call,
-                          _assume_write_separation=_assume_write_separation)
+                          _assume_write_separation=_assume_write_separation, _saved=saved_keys)
             for target in (() if node in blocked else base_edges[node]):
                 values = {k: v for k, v in state[0].items() if target[0] == node[0] or k[0] != 'unique'}
                 memory = state[1]
@@ -212,6 +292,7 @@ def _lemma(facts, children, *, _assume_write_separation=False):
     if not facts['linearByteDecodeComplete'] or facts['gaps']:
         reasons.add('MACHINE_FRAME_REGION_UNPROVEN')
     preserved_at_exits = []; normal_count = 0; memory_requirements = []
+    write_ranges = []; unknown_write = False; nonframe_write = False
     for node, state in incoming.items():
         op = nodes[node]; code = op['opcode']; values, memory = state
         delta = values.get(sp); args = op.get('inputs', [])
@@ -248,13 +329,21 @@ def _lemma(facts, children, *, _assume_write_separation=False):
                     (['write-region-disjoint-from-live-control-storage'] if code == 'STORE' and not within else []),
                 'scope': 'machine-access-obligation-not-object-permission-or-no-alias-proof'})
             memory_requirements[-1]['protectedEntrySpRelativeRanges'] = [
-                [start, start + length] for start, length in sorted(memory)]
+                [start, start + length] for start, length in sorted(_control_memory(memory, saved_keys))]
             instruction = instruction_rows[node[0]]
             memory_requirements[-1]['instructionEvidence'] = {
                 'address': node[0], 'bytes': instruction['bytes'], 'size': instruction['size'],
                 'pcodeIndex': node[1], 'operation': op}
         if code in ('CALL', 'CALLIND'):
             calls[node] = _call_info(state, child, machine, sp, ra, continuations[node[0]])
+            effects = calls[node].get('frameMemoryEffects') or {}
+            if not calls[node]['normalFrameTransferVerified'] or effects.get('unknownWrite') is not False:
+                unknown_write = True
+            if delta is not None and delta[0] == 'sp':
+                write_ranges.extend((delta[1] + a, delta[1] + b)
+                                    for a, b in effects.get('entrySpWriteRanges', []))
+            else:
+                unknown_write = True
         is_tail = child is not None and code == 'BRANCH'
         if is_tail:
             summary = child['summary']; before_return = memory.get((0, 8)) if machine == 62 else values.get(ra)
@@ -267,6 +356,14 @@ def _lemma(facts, children, *, _assume_write_separation=False):
                            'noNormalReturnVerified': bool(no_return), 'summaryIdentity': summary['contractIdentity'],
                            'returnAddressIdentityVerified': bool(good),
                            'entrySpOffset': delta[1] if delta is not None and delta[0] == 'sp' else None}
+            effects = summary.get('frameMemoryEffects') or {}
+            if not child['bindingChecked'] or effects.get('unknownWrite') is not False:
+                unknown_write = True
+            if delta is not None and delta[0] == 'sp':
+                write_ranges.extend((delta[1] + a, delta[1] + b)
+                                    for a, b in effects.get('entrySpWriteRanges', []))
+            else:
+                unknown_write = True
             if good:
                 normal_count += 1
                 preserved_at_exits.append({_key(r) for r in summary['preservedRegisters']
@@ -285,13 +382,22 @@ def _lemma(facts, children, *, _assume_write_separation=False):
         if code == 'STORE':
             address = _value(args[1], values) if len(args) == 3 else None
             size = args[2].get('size', 0) if len(args) == 3 else 0
-            if (address is None or address[0] != 'sp' or delta is None or delta[0] != 'sp'
-                    or not delta[1] <= address[1] or address[1] + size > 0
-                    or not 0 < size <= 16 or args[0].get('addressSpace') != 'ram'):
-                if (not _assume_write_separation or len(args) != 3 or
-                        args[0].get('addressSpace') != 'ram' or type(size) is not int or not 0 < size <= 16):
-                    reasons.add('MACHINE_FRAME_NONLOCAL_WRITE_SEPARATION_REQUIRED')
+            supported = (len(args) == 3 and args[0].get('addressSpace') == 'ram'
+                         and type(size) is int and 0 < size <= 16)
+            within = bool(supported and address is not None and address[0] == 'sp'
+                          and delta is not None and delta[0] == 'sp'
+                          and delta[1] <= address[1] and address[1] + size <= 0)
+            nonframe_write |= not within
+            if supported and address is not None and address[0] == 'sp':
+                write_ranges.append((address[1], address[1] + size))
+            else:
+                unknown_write = True
+            if not supported:
+                reasons.add('MACHINE_FRAME_STORE_EFFECT_UNSUPPORTED')
+                reasons.add('MACHINE_FRAME_NONLOCAL_WRITE_SEPARATION_REQUIRED')
         if op.get('output') and op['output'].get('space') == 'ram':
+            unknown_write = True
+            reasons.add('MACHINE_FRAME_STORE_EFFECT_UNSUPPORTED')
             reasons.add('MACHINE_FRAME_NONLOCAL_WRITE_SEPARATION_REQUIRED')
     for row in cfg['nodes']:
         node = tuple(row['node'])
@@ -307,21 +413,33 @@ def _lemma(facts, children, *, _assume_write_separation=False):
         if not (child['summary']['normalFrameTransferVerified'] or child['summary']['noNormalReturnVerified']):
             reasons.add('MACHINE_CALLEE_FRAME_LEMMA_REQUIRED')
     if not incoming: reasons.add('MACHINE_FRAME_ENTRY_REQUIRED')
+    # A normal register/frame exit may coexist with caller-data writes. Only
+    # unresolved restoration/control makes separation a frame prerequisite.
+    # Object permissions and may-write effects stay explicit separate obligations.
+    if nonframe_write and reasons and not _assume_write_separation:
+        reasons.add('MACHINE_FRAME_NONLOCAL_WRITE_SEPARATION_REQUIRED')
+    if any(reason.startswith('MACHINE_CFG_') or reason in (
+            'MACHINE_FRAME_REGION_UNPROVEN', 'MACHINE_FRAME_DATAFLOW_BUDGET_EXCEEDED',
+            'MACHINE_FRAME_RANGE_BUDGET_EXCEEDED') for reason in reasons):
+        unknown_write = True
     preserved = set.intersection(*preserved_at_exits) if preserved_at_exits else set()
     summary = _summary(facts, reasons, [r for r in registers if _key(r) in preserved and _key(r) != sp],
-                       bool(normal_count and not reasons), bool(not normal_count and incoming and not reasons))
+                       bool(normal_count and not reasons), bool(not normal_count and incoming and not reasons),
+                       memory_effects=_effects(facts, write_ranges, unknown_write))
     return summary, DerivedContracts(calls, tails, exits, token=_TOKEN, reached=incoming,
                                      memory_requirements=memory_requirements)
 
 
-def _summary(facts, reasons, preserved, frame, no_return):
-    body = {'schemaVersion': 'riscv2x86.derived-normal-machine-frame-contract.v1',
+def _summary(facts, reasons, preserved, frame, no_return, *, memory_effects=None):
+    body = {'schemaVersion': 'riscv2x86.derived-normal-machine-frame-contract.v2',
             'functionSubject': facts['functionSubject'],
             'functionSymbol': facts['functionSymbol'], 'entryAddress': facts['virtualAddress'],
             'codeDigest': facts['codeDigest'],
             'machineRegionIdentity': (facts.get('machineRegionEvidence') or {}).get('regionIdentity'),
             'normalFrameTransferVerified': frame,
             'noNormalReturnVerified': no_return, 'preservedRegisters': preserved,
+            'frameMemoryEffects': memory_effects if memory_effects is not None else _effects(facts),
+            'callerDataPreservationImpliedByFrame': False,
             'reasonCodes': sorted(reasons),
             'entryAssumptions': ['ABI-entry-stack-alignment', 'valid-instruction-aligned-return-continuation',
                                  'entry-return-storage-valid', 'unaltered-code-and-normal-machine-execution',
@@ -334,8 +452,9 @@ def _summary(facts, reasons, preserved, frame, no_return):
 def _conditional_frame(facts, children, ordinary):
     """Derive P => frame over the SAME transfer engine; never derive P.
 
-    P requires each non-frame write to preserve tracked entry-SP storage and
-    the caller's live storage. It is code/instance bound and remains undischarged.
+    P protects only return and frame-restoration storage, not all caller data.
+    All other memory values are invalidated even under P. Object permissions
+    and effects remain separate obligations; this theorem is not call authority.
     The conditional context is intentionally discarded, so no public checker or
     call consumer can accidentally acquire its assumed memory effects.
     """
@@ -343,7 +462,8 @@ def _conditional_frame(facts, children, ordinary):
         return None
     summary, context = _lemma(facts, children, _assume_write_separation=True)
     writes = [r for r in context.memory_requirements
-              if r['access'] == 'write' and not r['withinCurrentAllocatedFrame']]
+              if r['access'] == 'write' and not r['withinCurrentAllocatedFrame']
+              and r['protectedEntrySpRelativeRanges']]
     # An explicit RAM output has no supported STORE address semantics. Its
     # ordinary reason remains in summary, so it cannot acquire this theorem.
     premises = []
@@ -352,7 +472,8 @@ def _conditional_frame(facts, children, ordinary):
             'node': access['node'], 'widthBytes': access['widthBytes'],
             'addressExpression': access['addressExpression'], 'addressVarnode': access['addressVarnode'],
             'protectedEntrySpRelativeRanges': access['protectedEntrySpRelativeRanges'],
-            'callerLiveStorageMustBePreserved': True,
+            'protectedStorageKind': 'return-and-frame-restoration-values',
+            'callerDataMayChange': True,
             'addressArithmetic': 'machine-64-bit-modular-byte-footprint',
             'instructionEvidence': access['instructionEvidence'],
             'quantification': 'every-normal-execution-reaching-this-operation',
@@ -361,7 +482,7 @@ def _conditional_frame(facts, children, ordinary):
             'subject': facts['functionSubject'], 'codeDigest': facts['codeDigest'],
             'machineRegionIdentity': (facts.get('machineRegionEvidence') or {}).get('regionIdentity'),
             'predicate': predicate})))
-    body = {'schemaVersion': 'riscv2x86.conditional-machine-frame-contract.v1',
+    body = {'schemaVersion': 'riscv2x86.conditional-machine-frame-contract.v2',
         'functionSubject': facts['functionSubject'], 'codeDigest': facts['codeDigest'],
         'machineRegionIdentity': (facts.get('machineRegionEvidence') or {}).get('regionIdentity'),
         'ordinaryContractIdentity': ordinary['contractIdentity'],
@@ -369,6 +490,7 @@ def _conditional_frame(facts, children, ordinary):
         'noNormalReturnUnderSeparationVerified': summary['noNormalReturnVerified'],
         'entryAssumptions': summary['entryAssumptions'],
         'preservedRegistersUnderSeparation': summary['preservedRegisters'],
+        'frameMemoryEffectsUnderSeparation': summary['frameMemoryEffects'],
         'premises': premises, 'premisesVerified': False,
         'remainingReasonCodes': summary['reasonCodes'],
         'ordinaryCallConsumptionGranted': False, 'objectAccessProofProduced': False,
@@ -485,7 +607,8 @@ def derive(raw, root, derive_region):
             'rootContract': summary, 'functions': sorted(records, key=lambda r: (r['entryAddress'], identity(r['functionSubject']))),
             'analyzedFunctionCount': len(records), 'analyzedCodeBytes': total_bytes,
             'limits': {'functions': MAX_FUNCTIONS, 'depth': MAX_DEPTH, 'codeBytes': MAX_TOTAL_BYTES,
-                       'frameSpanBytes': MAX_FRAME_SPAN, 'dataflowStepsPerFunction': MAX_STEPS},
+                       'frameSpanBytes': MAX_FRAME_SPAN, 'dataflowStepsPerFunction': MAX_STEPS,
+                       'conditionalDataflowStepsPerFunction': MAX_STEPS, 'writeRanges': MAX_WRITE_RANGES},
             'semanticApproval': False, 'completeMachineAbiVerified': False,
             'scope': 'rederived-normal-frame-lemmas-and-explicit-binding-obligations'}, contexts.get(
                 root_key, DerivedContracts({}, {}, {}, token=_TOKEN))

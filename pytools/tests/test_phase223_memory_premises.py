@@ -145,15 +145,17 @@ def test_compact_diagnostics_preserve_conditional_not_unconditional_authority(tm
     assert not item['conditionalFrameContract']['premisesVerified']
 
 
-def test_rv_register_return_still_requires_preservation_of_caller_storage():
-    # sd a1,0(a0); ret. The return address is in a register, but this says
-    # nothing about whether the write aliases a live slot in the caller.
+def test_rv_register_return_does_not_imply_caller_data_preservation():
+    # sd a1,0(a0); ret. Normal GPR return is proved, but unknown writes
+    # MUST invalidate caller memory when this summary is consumed.
     f = inventory.derive(rv_elf(bytes.fromhex('2330b50067800000')), 'rv')
-    record = root_record(f); conditional = record['conditionalFrameContract']
-    assert conditional['normalFrameTransferUnderSeparationVerified']
-    assert conditional['premises'][0]['protectedEntrySpRelativeRanges'] == []
-    assert conditional['premises'][0]['callerLiveStorageMustBePreserved']
-    assert not record['contract']['normalFrameTransferVerified']
+    record = root_record(f)
+    assert record['contract']['normalFrameTransferVerified']
+    effects = record['contract']['frameMemoryEffects']
+    assert effects['unknownWrite'] and not effects['boundedWriteFootprintVerified']
+    assert not record['contract']['callerDataPreservationImpliedByFrame']
+    assert record['conditionalFrameContract'] is None
+    assert not record['contract']['completeMachineAbiVerified']
 
 
 def test_non_ram_store_cannot_be_erased_by_conditional_separation(tmp_path):
