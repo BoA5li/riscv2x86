@@ -352,7 +352,7 @@ def project_facts(spec_path, builds):
     """Select symbols from compiler AST owners of exact ORIGINAL edits."""
     from . import native_original_applicability as applicability
     from .compiler_native_instance_binding import _nodes
-    spec, ast, records, _, _ = applicability.context(spec_path)
+    spec, ast, records, input_bytes, data_model = applicability.context(spec_path)
     nodes = {tuple(path): node for node, path, _ in _nodes(ast)}
     owners = {}
     for record in records:
@@ -363,12 +363,22 @@ def project_facts(spec_path, builds):
     for path, instances in sorted(owners.items()):
         node = nodes.get(path, {}); symbol = node.get('mangledName')
         call_declarations = observations(ast, path, spec['projectEvaluationIdentity'])
+        # Export the original compiler-owned interface while its checked AST
+        # is already present. Downstream proof consumers do not re-run an
+        # unrelated name/type join or recursively reacquire the same context.
+        from .native_original_api import selection
+        function_selection = None; selection_reason = None
+        try:
+            function_selection = selection(ast, records, input_bytes, data_model, list(path), allow_internal=True)
+        except ValueError as exc:
+            selection_reason = str(exc)
         for side in ('source', 'target'):
             build = builds[side]; library = build['library']; obj = build['object']
             for ref in (library, obj): d.verify_snapshot(ref)
             machine = spec['profiles'][side]['machine']
             row = {'side': side, 'functionAstPath': list(path), 'instanceBindingIdentities': instances,
                    'compilerDeclarationIdentity': node.get('id'), 'compilerLinkerName': symbol,
+                   'functionSelection': function_selection, 'functionSelectionReason': selection_reason,
                    'library': library, 'object': obj, 'facts': None, 'reasonCodes': []}
             if node.get('kind') != 'FunctionDecl' or not isinstance(symbol, str) or not symbol:
                 row['reasonCodes'].append('COMPILER_EXPLICIT_LINKER_NAME_REQUIRED')

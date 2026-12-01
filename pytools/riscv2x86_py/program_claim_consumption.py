@@ -40,6 +40,7 @@ def consume(project_identity, facts, *, project_evidence=None):
     machine_prerequisites = []
     checked_observation = None
     finite_l1 = None
+    function_refinement = None
     if project_evidence is not None:
         from .program_checked_evidence import inspect_details
         checked = inspect_details(project_identity, project_evidence)
@@ -47,6 +48,7 @@ def consume(project_identity, facts, *, project_evidence=None):
         machine_prerequisites = checked['machinePrerequisites']
         checked_observation = checked.get('checkedObservation')
         finite_l1 = checked.get('finiteL1')
+        function_refinement = checked.get('functionRefinement')
         if checked_observation is not None and (
                 facts.get('observations') != [checked_observation]
                 or facts.get('selectedCaseIndices') != checked_observation['caseIndices']):
@@ -88,4 +90,8 @@ def consume(project_identity, facts, *, project_evidence=None):
         result['machinePrerequisites'] = machine_prerequisites
     if finite_l1 is not None:
         result['finiteL1'] = finite_l1
+    if function_refinement is not None:
+        # Function-scoped all-input theorems cannot discharge a wider program
+        # ABI, external effect, input-domain or natural-run identity obligation.
+        result['functionRefinement'] = function_refinement
     return result

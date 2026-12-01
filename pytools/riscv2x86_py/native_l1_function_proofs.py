@@ -1,0 +1,207 @@
+"""Compiler/build-bound function proofs inside the ORIGINAL project L1 route.
+
+This producer executes only original compiler declaration witnesses. Machine
+bytes come from checked original builds/inventory, never a second translator.
+Each function is accounted independently. A function theorem cannot discharge
+whole-program, runtime-coverage or input-object obligations of a wider scope.
+"""
+from collections import Counter
+from pathlib import Path
+import struct
+
+from . import native_captured_deployment as d
+from .native_external_providers import checked
+from .native_verifier_manifest import current, compare
+
+SCHEMA = 'riscv2x86.original-L1-function-proofs.v1'
+
+
+def _backend_identity():
+    import ctypes
+    import z3
+    from z3 import z3core
+    # Pin the library actually loaded by the binding, not a guessed wheel path.
+    native = getattr(z3core, '_lib', None)
+    if native is None:
+        objects = getattr(z3core.Z3_get_version.__defaults__[0].f, '_objects', {})
+        candidates = [v for v in objects.values() if isinstance(v, ctypes.CDLL)]
+        if len(candidates) != 1: raise ValueError('L1_Z3_LOADED_LIBRARY_IDENTITY_REQUIRED')
+        native = candidates[0]
+    if not Path(native._name).is_absolute():
+        raise ValueError('L1_Z3_LOADED_LIBRARY_IDENTITY_REQUIRED')
+    root = Path(z3.__file__).resolve().parent
+    return {'available': True, 'version': z3.get_version_string(),
+            'packageSources': {str(p.relative_to(root)): d.snapshot(p) for p in sorted(root.rglob('*.py'))},
+            'nativeLibrary': d.snapshot(native._name)}
+
+
+def backend():
+    # Optional proof capability: a missing/broken solver must not prevent the
+    # original observer and other independent validation jobs from running.
+    try:
+        return _backend_identity()
+    except Exception as exc:
+        # Capability discovery only; exceptions from encoding/proving/checking
+        # below are not swallowed by this dependency boundary.
+        return {'available': False, 'reasonCode': 'L1_SMT_BACKEND_OR_IDENTITY_UNAVAILABLE',
+                'errorType': type(exc).__name__}
+
+
+def object_origin(reference, facts):
+    """A name join alone cannot attach a compiled declaration to linked bytes."""
+    from .l1_machine_relation import Unsupported
+    d.verify_snapshot(reference)
+    raw = Path(reference['path']).read_bytes(); elf = d.parse(raw)
+    candidates = [r for r in elf['staticSymbols'] if r['defined'] and r['type'] == 2
+                  and r['name'] == facts['functionSymbol']]
+    if elf['elfType'] != 1 or elf['machine'] != facts['machine'] or len(candidates) != 1:
+        raise Unsupported('L1_OBJECT_FUNCTION_ORIGIN_REQUIRED')
+    symbol = candidates[0]; index = symbol['sectionIndex']
+    shoff = struct.unpack_from('<Q', raw, 40)[0]
+    stride, count = struct.unpack_from('<HH', raw, 58)
+    if stride != 64 or not 0 < index < count:
+        raise Unsupported('L1_OBJECT_EXECUTABLE_REGION_REQUIRED')
+    section = struct.unpack_from('<IIQQQQIIQQ', raw, shoff + index * stride)
+    start = symbol['value']; size = symbol['size']
+    if (section[1] != 1 or not section[2] & 4 or size <= 0
+            or start + size > section[5] or section[4] + start + size > len(raw)):
+        raise Unsupported('L1_OBJECT_EXECUTABLE_REGION_REQUIRED')
+    for n in range(count):
+        rel = struct.unpack_from('<IIQQQQIIQQ', raw, shoff + n * stride)
+        if rel[1] not in (4, 9) or rel[7] != index: continue
+        for offset in range(rel[4], rel[4] + rel[5], rel[9]):
+            place = struct.unpack_from('<Q', raw, offset)[0]
+            if start <= place < start + size:
+                raise Unsupported('L1_OBJECT_TO_LINKED_RELOCATION_PROOF_REQUIRED')
+    digest = d.identity(raw[section[4] + start:section[4] + start + size].hex())
+    if size != facts['byteSize'] or digest != facts['codeDigest']:
+        raise Unsupported('L1_OBJECT_TO_LINKED_CODE_CORRESPONDENCE_REQUIRED')
+    return {'object': reference, 'symbol': symbol,
+            'linkedFunctionSubject': facts['functionSubject'], 'codeDigest': digest,
+            'scope': 'exact-unrelocated-object-to-linked-function-not-runtime-binding'}
+
+
+def _witness(spec, builds, selected, root, *, run):
+    from . import native_original_api as api
+    from . import native_project_evaluation as project
+    refs = []; valid = True
+    for side in ('source', 'target'):
+        folder = root / side
+        source = root / (side + '.i'); obj = root / (side + '.o')
+        expected = Path(builds[side]['input']['path']).read_bytes() + api.witness(selected)
+        if run:
+            root.mkdir(parents=True, exist_ok=True)
+            source.write_bytes(expected)
+        if source.read_bytes() != expected:
+            raise ValueError('L1_FUNCTION_WITNESS_SOURCE_CHANGED')
+        profile = spec['profiles'][side]['compile']
+        argv = [profile['compiler']['path'], *profile['flags'], '-c', str(source), '-o', str(obj)]
+        if run:
+            project.command(argv, profile['directory'], profile['environment'], folder, spec['timeoutSeconds'])
+        record = project.validate_execution_record(d.read(folder / 'execution.json'))
+        if any(record[k] != v for k, v in {'arguments': argv, 'directory': profile['directory'],
+                                           'environment': profile['environment']}.items()):
+            raise ValueError('L1_FUNCTION_WITNESS_COMMAND_CHANGED')
+        success = record['returnCode'] == 0 and record['failureReason'] is None
+        valid &= success
+        refs.extend(d.snapshot(p) for p in [source, folder / 'execution.json',
+                                          folder / 'stdout.log', folder / 'stderr.log'])
+        if success:
+            if d.parse(obj.read_bytes())['machine'] != spec['profiles'][side]['machine']:
+                raise ValueError('L1_FUNCTION_WITNESS_MACHINE_MISMATCH')
+            refs.append(d.snapshot(obj))
+    return valid, refs
+
+
+def derive(spec_path, inventory_ref, directory, *, run=False):
+    from . import program_machine_inventory as machines
+    d.verify_snapshot(inventory_ref)
+    inventory = machines.check(inventory_ref['path'])
+    if inventory['project'] != d.snapshot(spec_path):
+        raise ValueError('L1_FUNCTION_INVENTORY_PROJECT_MISMATCH')
+    spec = d.read(inventory['project']['path'])
+    if inventory['facts']['projectEvaluationIdentity'] != spec['projectEvaluationIdentity']:
+        raise ValueError('L1_FUNCTION_PROJECT_IDENTITY_MISMATCH')
+    # The inventory checker has revalidated both original canonical builds.
+    builds = {side: d.read(ref['path']) for side, ref in inventory['builds'].items()}
+    source_rows = {tuple(r['functionAstPath']): r for r in inventory['facts']['functions'] if r['side'] == 'source'}
+    paths = sorted(source_rows)
+    if len(paths) > 128: raise ValueError('L1_FUNCTION_PROOF_BUDGET_EXCEEDED')
+    rows = []; witnesses = []
+    capability = backend()
+    if capability['available']:
+        from . import l1_machine_relation as relation
+    for index, path in enumerate(paths):
+        origin = source_rows[path]
+        row = {'functionAstPath': list(path),
+               'instanceBindingIdentities': sorted(origin['instanceBindingIdentities']),
+               'status': 'inconclusive', 'reasonCodes': [], 'proof': None}
+        selected = origin['functionSelection']
+        if selected is None:
+            row['reasonCodes'] = [origin['functionSelectionReason']]; rows.append(row); continue
+        if not capability['available']:
+            row['reasonCodes'] = [capability['reasonCode']]; rows.append(row); continue
+        try:
+            row['functionBindingIdentity'] = selected['functionBindingIdentity']
+            row['interface'] = selected['interface']
+            relation.interface_supported(selected['interface'])
+            pair = {}
+            origins = {}
+            for side in ('source', 'target'):
+                candidates = [r for r in inventory['facts']['functions']
+                              if r['side'] == side and r['functionAstPath'] == list(path)]
+                if (len(candidates) != 1 or candidates[0]['facts'] is None
+                        or sorted(candidates[0]['instanceBindingIdentities']) != row['instanceBindingIdentities']
+                        or candidates[0]['functionSelection'] != selected
+                        or candidates[0]['compilerDeclarationIdentity'] != selected['compilerDeclarationIdentity']
+                        or candidates[0]['compilerLinkerName'] != selected['name']):
+                    raise relation.Unsupported('L1_FUNCTION_MACHINE_DECLARATION_JOIN_REQUIRED')
+                pair[side] = machines.effective_region(candidates[0]['facts'])
+                origins[side] = object_origin(candidates[0]['object'], pair[side])
+            row['objectOrigins'] = origins
+            valid, refs = _witness(spec, builds, selected, Path(directory) / ('function-%06d' % index), run=run)
+            witnesses.extend(refs)
+            if not valid: raise relation.Unsupported('L1_COMPILER_INTERFACE_WITNESS_UNAVAILABLE')
+            proof = relation.prove(pair['source'], pair['target'], selected['interface'])
+            row.update(proof=proof, status=proof['status'], reasonCodes=proof['reasonCodes'],
+                       machineSubjects={side: pair[side]['functionSubject'] for side in pair})
+        except relation.Unsupported as exc:
+            # Unsupported typed declarations are an accounted function, not
+            # permission to omit the function or stop independent proof jobs.
+            row['reasonCodes'] = [str(exc)]
+        rows.append(row)
+    return {'project': inventory['project'], 'machineInventory': inventory_ref,
+            'builds': inventory['builds'], 'directory': str(Path(directory).resolve()),
+            'functions': rows, 'statusCounts': dict(sorted(Counter(r['status'] for r in rows).items())),
+            'compilerWitnessArtifacts': witnesses,
+            'allEditedFunctionOwnersAccounted': len(rows) == len(paths),
+            'allEditedFunctionsProved': bool(rows) and all(r['status'] == 'verified' for r in rows),
+            'scope': 'compiler-bound-integer-function-theorems-not-whole-program-or-runtime-coverage',
+            'programEquivalenceProved': False, 'semanticApproval': False}
+
+
+def acquire(spec_path, inventory_ref, output):
+    from .native_project_evaluation import write
+    path = Path(output).resolve()
+    if path.exists() or path.is_symlink(): raise FileExistsError(str(path))
+    directory = path.parent / 'l1-function-witnesses'
+    value = d.seal({'schemaVersion': SCHEMA, 'verifier': current(), 'backend': backend(),
+                    **derive(spec_path, inventory_ref, directory, run=True)}, 'functionProofsIdentity')
+    write(path, value)
+    check(path)
+    return d.snapshot(path)
+
+
+def check(path):
+    value = d.read(path); checked(value, 'functionProofsIdentity')
+    compare(value['verifier'], current())
+    if value['schemaVersion'] != SCHEMA or value['backend'] != backend():
+        raise ValueError('L1_FUNCTION_PROOF_BACKEND_CHANGED')
+    if value['directory'] != str(Path(path).resolve().parent / 'l1-function-witnesses'):
+        raise ValueError('L1_FUNCTION_PROOF_DIRECTORY_MISMATCH')
+    for ref in value['compilerWitnessArtifacts']: d.verify_snapshot(ref)
+    expected = d.seal({'schemaVersion': SCHEMA, 'verifier': current(), 'backend': backend(),
+        **derive(value['project']['path'], value['machineInventory'], value['directory'])},
+        'functionProofsIdentity')
+    if value != expected: raise ValueError('L1_FUNCTION_PROOF_REDERIVATION_MISMATCH')
+    return value
