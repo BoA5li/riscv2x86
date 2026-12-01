@@ -7,7 +7,8 @@
 project-corpus 使用原 campaign、diagnostic、正式评估和可选 api-corpus --evaluate。
 不新增翻译器、验证器，不修改原L0-L3语义、不降低ABI/内存/实例/意图前提。
 原声明的全部工程case都会进入原诊断DAG；随后从同一checked preparation继续原正式评估，
-不重复翻译。机器清单失败不阻断原DAG内独立case；有checked preparation仍尝试正式评估。
+不重复翻译。不完整翻译的原始报告经原check_translation检查后仍进入分母，
+但不能据此授予独立审计或构建通过。机器清单失败不阻断原DAG内独立case；有checked preparation仍尝试正式评估。
 一个配置的失败不会停止其他配置。已完成的failed/inconclusive不自动重试到通过。
 
 没有API输入合同的配置也可翻译、构建、运行工程case、执行正式评估。

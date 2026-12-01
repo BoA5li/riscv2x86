@@ -301,3 +301,31 @@ def test_changed_indexed_bytes_are_rejected(roster):
     config.write_text('changed')
     with pytest.raises(ValueError):
         batch.configurations_from_index(index)
+
+
+def test_unsupported_translation_report_stays_in_denominator_without_audit(roster, monkeypatch):
+    root, _, manifest, calls, _, base = roster
+    producer = campaign_module.route.run
+    def unsupported(*args, **kwargs):
+        producer(*args, **kwargs)
+        folder = Path(args[1]); prepared = d.read(folder / 'input.json')
+        prepared['bundle'] = base['bundle']; project.write(folder / 'input.json', prepared)
+        translated = d.read(folder / 'translation.json')
+        translated.update(input=d.snapshot(folder / 'input.json'),
+                          command={'returnCode': 1}, attemptOutcomes=['emitted', 'unsupported'])
+        (folder / 'translation').mkdir()
+        project.write(folder / 'translation/result.json', translated)
+        raise RuntimeError('fixture original translation incomplete')
+    monkeypatch.setattr(campaign_module.route, 'run', unsupported)
+    # Ingress fixture only. Production uses check_translation/check_input.
+    monkeypatch.setattr(campaign_module.route, 'check_translation', d.read)
+    monkeypatch.setattr(campaign_module.route, 'check_input', d.read)
+    value = batch.execute(manifest, root / 'batch')
+    assert value['contextStatuses'] == ['translation-incomplete']
+    assert value['discoveredFindingCount'] == 2
+    assert value['translationOutcomeCounts'] == {'emitted': 1, 'unsupported': 1}
+    assert value['discoveryCompleteForRegisteredContexts']
+    assert value['contexts'][0]['formal'] is None
+    assert 'evaluation' not in calls
+    assert not value['allConfiguredStagesCompleted']
+    assert batch.check(root / 'batch/progress.json') == value

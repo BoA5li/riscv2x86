@@ -142,6 +142,39 @@ def _decode_detail(layer):
     return detail if isinstance(detail, dict) else {}
 
 
+def partial_translation(root, base):
+    """Retain a checked failed translation report without granting audit authority."""
+    path = root / 'diagnostic/preparation/progress.json'
+    if not path.is_file(): return None
+    prefix = campaign.check_progress(path)
+    if d.read(prefix['plan']['path']) != base:
+        raise ValueError('PROJECT_CORPUS_PARTIAL_PLAN_MISMATCH')
+    for attempt in reversed(prefix['attempts']):
+        if attempt['stage'] != 'original' or attempt['status'] != 'failed': continue
+        candidate = Path(attempt['directory']) / 'work/translation/result.json'
+        if not candidate.is_file(): continue
+        value = campaign.route.check_translation(candidate)
+        prepared = campaign.route.check_input(value['input']['path'])
+        if prepared['bundle'] != base['bundle']:
+            raise ValueError('PROJECT_CORPUS_PARTIAL_BUNDLE_MISMATCH')
+        return d.snapshot(candidate), value
+    return None
+
+
+def report_findings(reference):
+    d.verify_snapshot(reference); report = d.read(reference['path'])
+    if not isinstance(report.get('findings'), list):
+        raise ValueError('PROJECT_CORPUS_REPORT_FINDINGS_REQUIRED')
+    rows = []
+    for number, finding in enumerate(report['findings']):
+        binding = finding.get('physicalEditBinding') or {}
+        rows.append({'findingIndex': number, 'fragmentId': (finding.get('fragment') or {}).get('id'),
+            'instanceBindingIdentity': binding.get('instanceBindingIdentity'),
+            'translationOutcome': finding.get('translationOutcome'),
+            'canonicalInstructionCoverageVerified': False})
+    return rows
+
+
 def context_view(root, plan, index, diagnostic_ref, formal_ref):
     row = plan['contexts'][index]
     diag = _child(diagnostic_ref, root / 'diagnostic/progress.json', diagnostic.check_progress)
@@ -161,6 +194,14 @@ def context_view(root, plan, index, diagnostic_ref, formal_ref):
         'plannedCaseCount', 'selectedCaseIndices', 'observedCaseCount', 'observations')}
     if 'preparation' not in diag['checkpoints']:
         if formal is not None: raise ValueError('PROJECT_CORPUS_FORMAL_PREFIX_REQUIRED')
+        partial = partial_translation(root, row['campaignPlan'])
+        if partial is not None:
+            reference, translation = partial
+            view.update(discoveryStatus='checked-original-attempt-report',
+                partialTranslation=reference, report=translation['report'],
+                translationStatus=('candidate-audit-incomplete' if campaign.route.translation_complete(translation)
+                                   else 'incomplete'),
+                findings=report_findings(translation['report']))
         return view
     node = d.read(diag['checkpoints']['preparation']['path'])
     prefix = node['facts']['prefixCheckpoints']
@@ -168,18 +209,9 @@ def context_view(root, plan, index, diagnostic_ref, formal_ref):
     translation_ref = run['translation']; d.verify_snapshot(translation_ref)
     translation = d.read(translation_ref['path'])
     report_ref = translation['report']; d.verify_snapshot(report_ref)
-    report = d.read(report_ref['path'])
-    if not isinstance(report.get('findings'), list):
-        raise ValueError('PROJECT_CORPUS_REPORT_FINDINGS_REQUIRED')
     view['discoveryStatus'] = 'checked-original-report'
     view['report'] = report_ref
-    for number, finding in enumerate(report['findings']):
-        binding = finding.get('physicalEditBinding') or {}
-        view['findings'].append({
-            'findingIndex': number, 'fragmentId': (finding.get('fragment') or {}).get('id'),
-            'instanceBindingIdentity': binding.get('instanceBindingIdentity'),
-            'translationOutcome': finding.get('translationOutcome'),
-            'canonicalInstructionCoverageVerified': False})
+    view['findings'] = report_findings(report_ref)
     app = campaign.applicability.check(prefix['applicability']['path'])
     view['applicability'] = app['facts']
     if formal is not None:
@@ -254,6 +286,7 @@ def acquire_context(root, plan_path, plan, index):
 
 def _context_status(value):
     view = value['view']; formal = view['formal']
+    if view.get('translationStatus') == 'incomplete': return 'translation-incomplete'
     if value['failures'] or view['diagnostic'] is None or view['diagnostic']['status'] != 'complete':
         return 'blocked'
     if formal is None or formal['status'] != 'complete': return 'blocked'
@@ -311,8 +344,9 @@ def _shape(plan_ref, plan, records, statuses, views, api_ref, api):
                 all(s.startswith('evaluated-') for s in statuses) and (api is None or all(
                     s.startswith(('evaluated-', 'source-excluded-evaluated-')) for s in api['taskStatuses']))),
             'discoveredFindingCount': len(findings),
+            'findingCountUnit': 'report-findings-per-registered-configuration',
             'discoveryCompleteForRegisteredContexts': len(views) == len(records) and
-                all(v['discoveryStatus'] == 'checked-original-report' for v in views),
+                all(v['discoveryStatus'] in ('checked-original-report', 'checked-original-attempt-report') for v in views),
             'translationOutcomeCounts': dict(sorted(Counter(
                 r['translationOutcome'] or 'unclassified' for r in findings).items())),
             'contexts': views, 'api': api,
