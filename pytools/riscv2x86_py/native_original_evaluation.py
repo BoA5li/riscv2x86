@@ -81,6 +81,12 @@ def contracts(request_path):
                 project.check(path); checked_specs[path] = d.snapshot(path)
             d.verify_snapshot(checked_specs[path])
             refs['projectSpec:' + level] = checked_specs[path]
+            function_contract = descriptor['config'].get('l1FunctionContracts')
+            if function_contract is not None:
+                if level != 'L1' or not Path(function_contract['path']).is_absolute():
+                    raise ValueError('ORIGINAL_L1_FUNCTION_CONTRACT_ABSOLUTE_PATH_REQUIRED')
+                d.verify_snapshot(function_contract)
+                refs['l1FunctionContracts'] = function_contract
             app_path = descriptor['config'].get('applicabilityPath')
             if app_path is not None:
                 from .native_original_applicability import check as check_applicability

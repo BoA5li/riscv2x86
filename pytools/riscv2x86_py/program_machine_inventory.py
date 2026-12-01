@@ -8,6 +8,7 @@ from collections import Counter
 from pathlib import Path
 import struct
 import hashlib
+import json
 
 from .verification_session import measured, span, pure, ContentBytes
 from . import native_captured_deployment as d
@@ -368,9 +369,13 @@ def derive(raw, symbol):
     policy['languages'] = LANGUAGES
     policy['dependencies'] = {module.__name__: {name: value for name, value in vars(module).items()
         if name.startswith('MAX_') and type(value) is int} for module in modules}
-    result = pure('original-machine-interprocedural-facts.v1',
-                  (content, d.identity(backend), d.identity(policy), symbol),
-                  lambda: _derive_interprocedural(content.raw, symbol))
+    # Cache serialized pure facts. Generic deepcopy/recursive cache sizing of
+    # the large P-code/CFG graph can cost more than decoding it. JSON decoding
+    # is a bounded native operation and gives every caller an owned graph.
+    payload = pure('original-machine-interprocedural-facts.v2',
+                   (content, d.identity(backend), d.identity(policy), symbol),
+                   lambda: json.dumps(_derive_interprocedural(content.raw, symbol), separators=(',', ':')))
+    result = json.loads(payload)
     if decoder(machine) != backend:
         raise ValueError('MACHINE_DECODER_CHANGED_DURING_DERIVATION')
     return result

@@ -101,12 +101,12 @@ def test_machine_pure_cache_is_content_keyed_isolated_and_budget_sensitive(tmp_p
         expected = deepcopy(first)
         first['instructions'].clear()
         assert inventory.derive(raw, symbol) == expected
-        stats = profile.memo['original-machine-interprocedural-facts.v1']
+        stats = profile.memo['original-machine-interprocedural-facts.v2']
         assert stats['misses'] == 1 and stats['hits'] == 1
     with session(0) as profile:
         assert inventory.derive(raw, symbol) == expected
         assert inventory.derive(raw, symbol) == expected
-        assert profile.memo['original-machine-interprocedural-facts.v1']['hits'] == 0
+        assert profile.memo['original-machine-interprocedural-facts.v2']['hits'] == 0
 
 
 def test_decoder_and_policy_changes_are_not_hidden_by_pure_cache(tmp_path, monkeypatch):
@@ -120,7 +120,7 @@ def test_decoder_and_policy_changes_are_not_hidden_by_pure_cache(tmp_path, monke
         inventory.derive(raw, facts['functionSymbol'])
         monkeypatch.setattr(inventory, 'decoder', lambda machine: dict(original(machine), version='changed'))
         inventory.derive(raw, facts['functionSymbol'])
-        assert profile.memo['original-machine-interprocedural-facts.v1']['misses'] == 3
+        assert profile.memo['original-machine-interprocedural-facts.v2']['misses'] == 3
 
 
 def test_image_byte_changes_rederive_in_same_session(tmp_path):
@@ -132,7 +132,7 @@ def test_image_byte_changes_rederive_in_same_session(tmp_path):
         a = inventory.derive(original, facts['functionSymbol'])
         b = inventory.derive(raw, facts['functionSymbol'])
         assert a['codeDigest'] != b['codeDigest']
-        assert profile.memo['original-machine-interprocedural-facts.v1']['misses'] == 2
+        assert profile.memo['original-machine-interprocedural-facts.v2']['misses'] == 2
 
 
 def test_ninth_argument_is_on_both_stacks_with_different_return_slot_offsets(tmp_path):

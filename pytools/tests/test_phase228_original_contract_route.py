@@ -76,3 +76,15 @@ def test_checked_evidence_passes_same_checked_inventory_without_a_second_travers
     # A separate public check still traverses the graph afresh.
     proofs.check(ref['path'])
     assert len(calls) == 2
+
+
+def test_optional_entry_contract_is_forwarded_through_original_assessment(monkeypatch):
+    from riscv2x86_py import native_api_assessment as assessment
+    monkeypatch.setattr(assessment.campaign, 'check_preflight',
+                        lambda path: {'selection': {'runtimeAcquisitionRecommended': False}})
+    calls = []
+    monkeypatch.setattr(assessment, 'acquire', lambda *args, **kwargs: calls.append((args, kwargs)) or 'checked')
+    assert assessment.complete('preflight', 'output', l1_function_contracts='objects') == 'checked'
+    assert calls[0][1]['l1_function_contracts'] == 'objects'
+    assert assessment.request_arguments({'apiL2': {'path': 'l2'},
+        'l1FunctionContracts': {'path': 'objects'}}) == {'api_l2_result': 'l2', 'l1_function_contracts': 'objects'}
