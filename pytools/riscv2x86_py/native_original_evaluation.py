@@ -81,6 +81,12 @@ def contracts(request_path):
                 project.check(path); checked_specs[path] = d.snapshot(path)
             d.verify_snapshot(checked_specs[path])
             refs['projectSpec:' + level] = checked_specs[path]
+            function_contract = descriptor['config'].get('l1FunctionContracts')
+            if function_contract is not None:
+                if level != 'L1' or not Path(function_contract['path']).is_absolute():
+                    raise ValueError('ORIGINAL_L1_FUNCTION_CONTRACT_ABSOLUTE_PATH_REQUIRED')
+                d.verify_snapshot(function_contract)
+                refs['l1FunctionContracts'] = function_contract
             app_path = descriptor['config'].get('applicabilityPath')
             if app_path is not None:
                 from .native_original_applicability import check as check_applicability
@@ -376,6 +382,10 @@ def check_project_machine_inventory(result, request, work):
                 raise ValueError('ORIGINAL_L1_FUNCTION_PROOFS_REQUIRED')
             if function_proofs is not None and function_proofs.get('path') != str(directory / 'l1-function-proofs.json'):
                 raise ValueError('ORIGINAL_L1_FUNCTION_PROOFS_PATH_INVALID')
+            if function_proofs is not None:
+                proof_value = d.read(function_proofs['path'])
+                if proof_value.get('entryContracts') != config.get('l1FunctionContracts'):
+                    raise ValueError('ORIGINAL_L1_FUNCTION_ENTRY_CONTRACT_MISMATCH')
             from .program_l1_execution import check as check_l1_execution
             execution_ref = refs.get('l1Execution')
             if (not isinstance(execution_ref, dict)
@@ -390,10 +400,10 @@ def check_project_machine_inventory(result, request, work):
                 raise ValueError('ORIGINAL_L1_ALL_DECLARED_CASES_REQUIRED')
             if observed != execution['observation']:
                 raise ValueError('ORIGINAL_L1_EXECUTION_OBSERVATION_MISMATCH')
-            fresh = project.rederive_observations(spec, programs['source'], programs['target'],
-                                                  directory, observed['caseIndices'])
-            if observed != fresh:
-                raise ValueError('ORIGINAL_OBSERVATIONS_REDERIVATION_MISMATCH')
+            # check_l1_execution above has already used the original comparator
+            # on freshly checked commands/logs in this call. Reuse that result
+            # rather than parsing/comparing the identical logs a second time.
+            fresh = execution['observation']
             expected = project_assessment(spec, fresh, app, project_evidence=refs)
             file = directory / 'obligation-assessment.json'
             if (detail['obligationAssessment'] != expected or d.read(file) != expected

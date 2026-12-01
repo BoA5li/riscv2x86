@@ -87,6 +87,7 @@ def main(argv=None):
     api_assess.add_argument('--complete-api', action='store_true', help='finish the same original API task when runtime is required')
     api_assess.add_argument('--output', required=True)
     api_assess.add_argument('--resume', action='store_true')
+    api_assess.add_argument('--l1-function-contracts', help='explicit compiler-bound L1 object entry contracts; never inferred from finite cases')
     api_assess.add_argument('--l3-registry', help='existing seed L3 capability-registry descriptor; environment must match the checked project')
     api_inventory = sub.add_parser('api-inventory', help='inventory all findings in registered checked project contexts')
     api_inventory.add_argument('--preflight', action='append', required=True)
@@ -173,10 +174,10 @@ def execute(args):
         if args.operation == 'api-assess':
             if args.complete_api:
                 if args.campaign_result: raise ValueError('API_ASSESS_EXPLICIT_OR_AUTOMATIC_RUNTIME_REQUIRED')
-                value = api_assessment.complete(args.preflight, args.output, resume=args.resume, l3_registry=args.l3_registry)
+                value = api_assessment.complete(args.preflight, args.output, resume=args.resume, l3_registry=args.l3_registry, l1_function_contracts=args.l1_function_contracts)
             else:
                 value = api_assessment.acquire(args.preflight, args.output,
-                    campaign_path=args.campaign_result, resume=args.resume, l3_registry=args.l3_registry)
+                    campaign_path=args.campaign_result, resume=args.resume, l3_registry=args.l3_registry, l1_function_contracts=args.l1_function_contracts)
             print(json.dumps(value))
             return 0 if value['evaluationStatus'] == 'verified' else 1
         if args.operation == 'api-corpus':

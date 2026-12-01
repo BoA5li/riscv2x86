@@ -442,7 +442,9 @@ def observe(spec, source, target, root, *, case_indices=None):
 
 
 def factory(config):
-    if set(config) not in ({'specPath', 'workDirectory', 'level'}, {'specPath', 'workDirectory', 'level', 'applicabilityPath'}): raise ValueError('PROJECT_VALIDATOR_CONFIG_INVALID')
+    if not {'specPath', 'workDirectory', 'level'} <= set(config) <= {'specPath', 'workDirectory', 'level', 'applicabilityPath', 'l1FunctionContracts'}: raise ValueError('PROJECT_VALIDATOR_CONFIG_INVALID')
+    if 'l1FunctionContracts' in config and (config['level'] != 'L1' or not config.get('applicabilityPath')):
+        raise ValueError('PROJECT_FUNCTION_CONTRACTS_REQUIRE_L1_APPLICABILITY')
     level = ValidationLevel(config['level'])
     def validator(**kwargs):
         if kwargs.get('level') is not level: raise ValueError('PROJECT_VALIDATOR_LEVEL_MISMATCH')
@@ -509,7 +511,8 @@ def factory(config):
             from .native_l1_function_proofs import acquire as prove_functions
             proof_started = time.monotonic()
             evidence_refs['l1FunctionProofs'] = prove_functions(
-                config['specPath'], machine_inventory, root / 'l1-function-proofs.json')
+                config['specPath'], machine_inventory, root / 'l1-function-proofs.json',
+                entry_contracts=config.get('l1FunctionContracts'))
             function_proof_seconds = time.monotonic() - proof_started
         assessment = project_assessment(spec, value, applicability, project_evidence=evidence_refs)
         write(root / 'obligation-assessment.json', assessment)
@@ -524,7 +527,7 @@ def factory(config):
     return validator
 
 
-def request_payload(spec_path, output, applicability_path=None, *, api_l2_result=None, api_entry_request=None, l3_registry=None):
+def request_payload(spec_path, output, applicability_path=None, *, api_l2_result=None, api_entry_request=None, l3_registry=None, l1_function_contracts=None):
     """Produce a real ORIGINAL EvaluationRequest; no manually fabricated template."""
     from .evaluation import EVALUATION_REQUEST_SCHEMA, evaluation_request_from_dict
     from .translation_validation import validation_plan_from_dict, target_environment_from_dict
@@ -574,6 +577,9 @@ def request_payload(spec_path, output, applicability_path=None, *, api_l2_result
         if app['project'] != d.snapshot(spec_path): raise ValueError('PROJECT_APPLICABILITY_BINDING_MISMATCH')
         for descriptor in raw['runtimeRegistryTemplate']['validators'].values():
             descriptor['config']['applicabilityPath'] = str(Path(applicability_path).resolve())
+    if l1_function_contracts is not None:
+        if applicability_path is None: raise ValueError('PROJECT_FUNCTION_CONTRACTS_REQUIRE_L1_APPLICABILITY')
+        raw['runtimeRegistryTemplate']['validators']['L1']['config']['l1FunctionContracts'] = d.snapshot(l1_function_contracts)
     from .native_project_l2 import planning_descriptor
     from .l2_eligibility import classify_l2_requirements
     requirements = classify_l2_requirements(d.read(translation['report']['path']))
@@ -615,22 +621,22 @@ def request_payload(spec_path, output, applicability_path=None, *, api_l2_result
             'intent-routing.json': intent_routing, 'request.json': raw}
 
 
-def request(spec_path, output, applicability_path=None, *, api_l2_result=None, api_entry_request=None, l3_registry=None):
+def request(spec_path, output, applicability_path=None, *, api_l2_result=None, api_entry_request=None, l3_registry=None, l1_function_contracts=None):
     payload = request_payload(spec_path, output, applicability_path, api_l2_result=api_l2_result,
-                              api_entry_request=api_entry_request, l3_registry=l3_registry)
+                              api_entry_request=api_entry_request, l3_registry=l3_registry, l1_function_contracts=l1_function_contracts)
     root = Path(output).resolve(); root.mkdir()
     for name, value in payload.items(): write(root / name, value)
     check_request(root / 'request.json', spec_path, applicability_path, api_l2_result=api_l2_result,
-                  api_entry_request=api_entry_request, l3_registry=l3_registry)
+                  api_entry_request=api_entry_request, l3_registry=l3_registry, l1_function_contracts=l1_function_contracts)
     return root / 'request.json'
 
 
-def check_request(path, spec_path, applicability_path=None, *, api_l2_result=None, api_entry_request=None, l3_registry=None):
+def check_request(path, spec_path, applicability_path=None, *, api_l2_result=None, api_entry_request=None, l3_registry=None, l1_function_contracts=None):
     """Rederive all contracts without overwriting or executing anything."""
     path = Path(path).resolve(strict=True)
     if path.name != 'request.json': raise ValueError('PROJECT_REQUEST_NAME_INVALID')
     expected = request_payload(spec_path, path.parent, applicability_path, api_l2_result=api_l2_result,
-                               api_entry_request=api_entry_request, l3_registry=l3_registry)
+                               api_entry_request=api_entry_request, l3_registry=l3_registry, l1_function_contracts=l1_function_contracts)
     for name, value in expected.items():
         # These are exclusively generated contracts, so their original byte
         # representation is known. Do not lose companion-file mutations when

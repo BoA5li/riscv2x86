@@ -19,7 +19,7 @@ INPUT = 'riscv2x86.original-api-assessment-input.v1'
 RESULT = 'riscv2x86.original-api-assessment.v1'
 
 
-def context(preflight_path, campaign_path=None, l3_registry=None):
+def context(preflight_path, campaign_path=None, l3_registry=None, l1_function_contracts=None):
     preflight_ref = d.snapshot(preflight_path)
     preflight = campaign.check_preflight(preflight_path)
     spec_ref = preflight['project']; d.verify_snapshot(spec_ref)
@@ -45,6 +45,7 @@ def context(preflight_path, campaign_path=None, l3_registry=None):
         'project': spec_ref, 'applicability': applicability, 'run': spec['run'],
         'apiCampaign': runtime_ref, 'apiL2': l2_ref,
         **({'l3Registry': intent_ref} if intent_ref is not None else {}),
+        **({'l1FunctionContracts': d.snapshot(l1_function_contracts)} if l1_function_contracts is not None else {}),
     }, 'apiAssessmentInputIdentity')
 
 
@@ -53,11 +54,14 @@ def check_inputs(path):
     compare(value['verifier'], current())
     for key in ('preflight', 'project', 'applicability', 'run', 'apiCampaign', 'apiL2'):
         if value[key] is not None: d.verify_snapshot(value[key])
+    function_contracts = value.get('l1FunctionContracts')
+    if function_contracts is not None: d.verify_snapshot(function_contracts)
     intent = value.get('l3Registry')
     if intent is not None: d.verify_snapshot(intent)
     expected = context(value['preflight']['path'],
                        value['apiCampaign']['path'] if value['apiCampaign'] else None,
-                       intent['path'] if intent else None)[2]
+                       intent['path'] if intent else None,
+                       function_contracts['path'] if function_contracts else None)[2]
     if value != expected:
         raise ValueError('API_ASSESSMENT_INPUT_REDERIVATION_MISMATCH')
     return value
@@ -66,6 +70,7 @@ def check_inputs(path):
 def request_arguments(inputs):
     intent = inputs.get('l3Registry')
     extra = {'l3_registry': intent['path']} if intent else {}
+    if inputs.get('l1FunctionContracts'): extra['l1_function_contracts'] = inputs['l1FunctionContracts']['path']
     if inputs['apiL2'] is not None:
         return {'api_l2_result': inputs['apiL2']['path'], **extra}
     preflight = d.read(inputs['preflight']['path'])
@@ -142,8 +147,8 @@ def check(path):
     return value
 
 
-def acquire(preflight_path, output, *, campaign_path=None, resume=False, l3_registry=None):
-    _, _, expected = context(preflight_path, campaign_path, l3_registry)
+def acquire(preflight_path, output, *, campaign_path=None, resume=False, l3_registry=None, l1_function_contracts=None):
+    _, _, expected = context(preflight_path, campaign_path, l3_registry, l1_function_contracts)
     requested = Path(output).absolute()
     if requested.is_symlink(): raise ValueError('API_ASSESSMENT_OUTPUT_LINK_UNSUPPORTED')
     root = requested.resolve()
@@ -182,7 +187,7 @@ def acquire(preflight_path, output, *, campaign_path=None, resume=False, l3_regi
         return value
 
 
-def complete(preflight_path, output, *, resume=False, l3_registry=None):
+def complete(preflight_path, output, *, resume=False, l3_registry=None, l1_function_contracts=None):
     """Finish the SAME original API campaign if required, then evaluate."""
     preflight = campaign.check_preflight(preflight_path)
     runtime = None
@@ -193,4 +198,5 @@ def complete(preflight_path, output, *, resume=False, l3_registry=None):
                          plan['functionAstPath'], [r['path'] for r in plan['assumptionSources']],
                          root, resume=True)
         runtime = root / 'result.json'
-    return acquire(preflight_path, output, campaign_path=runtime, resume=resume, l3_registry=l3_registry)
+    return acquire(preflight_path, output, campaign_path=runtime, resume=resume, l3_registry=l3_registry,
+                   l1_function_contracts=l1_function_contracts)
