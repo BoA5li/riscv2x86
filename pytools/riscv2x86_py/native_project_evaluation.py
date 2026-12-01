@@ -415,9 +415,14 @@ def rederive_observations(spec, source, target, root, case_indices=None):
         mismatch = compare_l1_observations(pair['source'], pair['target'],
             ComparisonContract(False, True, True, True, False, (), (), (), ()))
         mismatches.extend(mismatch)
-        observations.append({'case': case, 'mismatches': list(mismatch), 'elapsedSeconds': durations,
+        observations.append({'caseIndex': index, 'case': case, 'mismatches': list(mismatch),
+                             'elapsedSeconds': durations,
+                             'sourceFailureReason': records['case-%06d/source' % index]['failureReason'],
+                             'targetFailureReason': records['case-%06d/target' % index]['failureReason'],
                              'sourceReturnCode': pair['source'].exit_code, 'targetReturnCode': pair['target'].exit_code})
-    return {'cases': observations, 'caseIndices': indices, 'mismatches': list(mismatches),
+    from .program_l1_execution import OBSERVATION_SCHEMA
+    return {'schemaVersion': OBSERVATION_SCHEMA,
+            'cases': observations, 'caseIndices': indices, 'mismatches': list(mismatches),
             'executionBudgetFailed': unavailable, 'exitOutsideDeclaredDomain': outside,
             'loaderListFailed': any(r['returnCode'] != 0 for r in loaders.values()),
             'loaderListDiagnostics': loaders, 'naturalRunImageIdentityVerified': False,
@@ -497,6 +502,8 @@ def factory(config):
             machine_inventory = d.snapshot(root / 'machine-inventory.json')
         from .program_checked_evidence import references
         evidence_refs = references(config['specPath'], {'source': src, 'target': tgt}, machine_inventory)
+        from .program_l1_execution import acquire as bind_l1_execution
+        evidence_refs['l1Execution'] = bind_l1_execution(config['specPath'], evidence_refs['builds'], root)
         assessment = project_assessment(spec, value, applicability, project_evidence=evidence_refs)
         write(root / 'obligation-assessment.json', assessment)
         write(root / 'phase-timings.json', {'schemaVersion': 'riscv2x86.project-layer-timing.v1',

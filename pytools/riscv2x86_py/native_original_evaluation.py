@@ -371,7 +371,20 @@ def check_project_machine_inventory(result, request, work):
             if machine is not None and (not Path(machine['path']).resolve().is_relative_to(directory)
                     or Path(machine['path']).name != 'machine-inventory.json'):
                 raise ValueError('ORIGINAL_MACHINE_INVENTORY_PATH_INVALID')
+            from .program_l1_execution import check as check_l1_execution
+            execution_ref = refs.get('l1Execution')
+            if (not isinstance(execution_ref, dict)
+                    or execution_ref.get('path') != str(directory / 'l1-execution.json')):
+                raise ValueError('ORIGINAL_L1_EXECUTION_REFERENCE_REQUIRED')
+            d.verify_snapshot(execution_ref)
+            execution = check_l1_execution(execution_ref['path'])
+            if execution['project'] != refs['project'] or execution['builds'] != refs['builds']:
+                raise ValueError('ORIGINAL_L1_EXECUTION_BINDING_MISMATCH')
             observed = detail['observations']
+            if observed['caseIndices'] != list(range(len(spec['cases']))):
+                raise ValueError('ORIGINAL_L1_ALL_DECLARED_CASES_REQUIRED')
+            if observed != execution['observation']:
+                raise ValueError('ORIGINAL_L1_EXECUTION_OBSERVATION_MISMATCH')
             fresh = project.rederive_observations(spec, programs['source'], programs['target'],
                                                   directory, observed['caseIndices'])
             if observed != fresh:

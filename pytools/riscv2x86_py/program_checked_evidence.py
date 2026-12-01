@@ -29,7 +29,9 @@ def inspect(project_identity, references):
 def inspect_details(project_identity, references):
     from . import native_original_api as api
     from . import native_project_evaluation as project
-    if not isinstance(references, dict) or set(references) != {'project', 'builds', 'machineInventory'}:
+    if not isinstance(references, dict) or set(references) not in (
+            {'project', 'builds', 'machineInventory'},
+            {'project', 'builds', 'machineInventory', 'l1Execution'}):
         raise ValueError('PROGRAM_EVIDENCE_REFERENCES_INVALID')
     if set(references['builds']) != {'source', 'target'}:
         raise ValueError('PROGRAM_EVIDENCE_BOTH_BUILDS_REQUIRED')
@@ -87,5 +89,15 @@ def inspect_details(project_identity, references):
         for side, build in builds.items():
             if build_reference(build['program']) != references['builds'][side]:
                 raise ValueError('PROGRAM_EVIDENCE_BUILD_LOCATION_MISMATCH')
+    result = {'checkedKinds': kinds, 'machinePrerequisites': prerequisites}
+    if 'l1Execution' in references:
+        from .program_l1_execution import check as check_execution
+        ref = references['l1Execution']; d.verify_snapshot(ref)
+        execution = check_execution(ref['path'])
+        if execution['project'] != references['project'] or execution['builds'] != references['builds']:
+            raise ValueError('PROGRAM_EVIDENCE_L1_EXECUTION_BINDING_MISMATCH')
+        result.update(checkedObservation=execution['observation'],
+                      finiteL1=execution['finiteComparison'])
+        refs.append(ref)
     for ref in refs: d.verify_snapshot(ref)
-    return {'checkedKinds': kinds, 'machinePrerequisites': prerequisites}
+    return result
