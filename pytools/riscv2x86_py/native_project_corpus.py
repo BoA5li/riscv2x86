@@ -424,3 +424,7 @@ def execute(manifest, output, *, max_contexts=None, resume=False):
             api_ref = d.snapshot(child / 'progress.json')
             save()
         return check(progress)
+
+# Public readback owns a fresh, bounded verifier-source check.
+from .verification_boundary import readonly_check as _readonly_check
+check = _readonly_check(check)

@@ -261,3 +261,7 @@ def execute(input_path, output, *, max_tasks=1, resume=False, retry_blocked=Fals
                 statuses[index] = 'blocked'
             save()
         return check_progress(root / 'progress.json')
+
+# Public readback owns a fresh, bounded verifier-source check.
+from .verification_boundary import readonly_check as _readonly_check
+check_progress = _readonly_check(check_progress)

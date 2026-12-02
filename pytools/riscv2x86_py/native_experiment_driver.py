@@ -76,6 +76,8 @@ def validate(plan):
 
 
 def command(argv, cwd, env, output, timeout, limit):
+    from .verification_boundary import prohibit_commands
+    prohibit_commands()
     """Drain both pipes with a common budget; terminate the entire process group."""
     started = time.monotonic()
     process = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,

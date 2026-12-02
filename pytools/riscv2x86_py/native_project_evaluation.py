@@ -251,6 +251,8 @@ def check(path):
 
 @measured('native_project_evaluation.command')
 def command(argv, cwd, env, root, timeout):
+    from .verification_boundary import prohibit_commands
+    prohibit_commands()
     from .native_experiment_driver import command as execute
     root.mkdir()
     started = time.monotonic()
@@ -442,8 +444,8 @@ def observe(spec, source, target, root, *, case_indices=None):
 
 
 def factory(config):
-    if not {'specPath', 'workDirectory', 'level'} <= set(config) <= {'specPath', 'workDirectory', 'level', 'applicabilityPath', 'l1FunctionContracts'}: raise ValueError('PROJECT_VALIDATOR_CONFIG_INVALID')
-    if 'l1FunctionContracts' in config and (config['level'] != 'L1' or not config.get('applicabilityPath')):
+    if not {'specPath', 'workDirectory', 'level'} <= set(config) <= {'specPath', 'workDirectory', 'level', 'applicabilityPath', 'l1FunctionContracts', 'l1ApiRequest'}: raise ValueError('PROJECT_VALIDATOR_CONFIG_INVALID')
+    if ('l1FunctionContracts' in config or 'l1ApiRequest' in config) and (config['level'] != 'L1' or not config.get('applicabilityPath')):
         raise ValueError('PROJECT_FUNCTION_CONTRACTS_REQUIRE_L1_APPLICABILITY')
     level = ValidationLevel(config['level'])
     def validator(**kwargs):
@@ -512,7 +514,7 @@ def factory(config):
             proof_started = time.monotonic()
             evidence_refs['l1FunctionProofs'] = prove_functions(
                 config['specPath'], machine_inventory, root / 'l1-function-proofs.json',
-                entry_contracts=config.get('l1FunctionContracts'))
+                entry_contracts=config.get('l1FunctionContracts'), api_request=config.get('l1ApiRequest'))
             function_proof_seconds = time.monotonic() - proof_started
         assessment = project_assessment(spec, value, applicability, project_evidence=evidence_refs)
         write(root / 'obligation-assessment.json', assessment)
@@ -589,6 +591,7 @@ def request_payload(spec_path, output, applicability_path=None, *, api_l2_result
     if api_entry_request is not None:
         if applicability_path is None or api_l2_result is not None:
             raise ValueError('PROJECT_TYPED_ENTRY_SINGLE_AUTHORITY_REQUIRED')
+        raw['runtimeRegistryTemplate']['validators']['L1']['config']['l1ApiRequest'] = d.snapshot(api_entry_request)
         from .native_project_l2 import entry_descriptor
         raw['runtimeRegistryTemplate']['validators']['L2'] = entry_descriptor(
             spec_path, api_entry_request, applicability_path, root / 'l2-requirements.json',
@@ -602,6 +605,7 @@ def request_payload(spec_path, output, applicability_path=None, *, api_l2_result
             raise ValueError('PROJECT_L2_SPEC_BINDING_MISMATCH')
         if applicability_path is None or l2_inputs['applicability'] != d.snapshot(applicability_path):
             raise ValueError('PROJECT_L2_APPLICABILITY_BINDING_MISMATCH')
+        raw['runtimeRegistryTemplate']['validators']['L1']['config']['l1ApiRequest'] = api_inputs['request']
         # An ordinary requirement-driven original registry. Other dimensions
         # remain required and cannot be replaced by finite API observations.
         raw['runtimeRegistryTemplate']['validators']['L2'] = d.read(l2['registryDescriptor']['path'])

@@ -320,3 +320,7 @@ def timing_report(path):
                     result['commands'].append({'path': item['path'], 'elapsedSeconds': measurement['elapsedSeconds'],
                         'returnCode': measurement['returnCode'], 'failureReason': measurement['failureReason']})
     return result
+
+# Public readback owns a fresh, bounded verifier-source check.
+from .verification_boundary import readonly_check as _readonly_check
+check_progress = _readonly_check(check_progress)

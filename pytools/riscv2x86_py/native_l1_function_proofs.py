@@ -132,7 +132,29 @@ def _entry_contracts(reference, project_identity, selections):
     return result
 
 
-def derive(spec_path, inventory_ref, directory, *, run=False, entry_contracts=None, _inventory=None):
+
+def _capabilities(rows, has_domain):
+    """List structural requirements without pretending to prove their absence."""
+    result = []
+    for row in rows:
+        if row.get('facts') is None:
+            result.append({'side':row['side'],'machineInventoryAvailable':False,
+                           'reasonCodes':row.get('reasonCodes',[])})
+            continue
+        from .program_machine_inventory import effective_region
+        facts = effective_region(row['facts']); control = facts['machineControlPrerequisites']
+        result.append({'side':row['side'],'machineInventoryAvailable':True,
+            'linearDecodeComplete':facts['linearByteDecodeComplete'],
+            'backwardEdgesObserved':sum(e['target'] <= e['source'] for e in control['edges']),
+            'callOperationCount':sum(op['opcode'] in ('CALL','CALLIND') for op in facts['controlOperations']),
+            'indirectOperationCount':sum(op['opcode'] in ('CALLIND','BRANCHIND') for op in facts['controlOperations']),
+            'memoryOperationCount':len(facts['memoryOperations']),
+            'entryDomainAvailable':has_domain,
+            'objectToLinkedCorrespondenceChecked':False,
+            'scope':'capability-requirements-not-semantic-or-caller-proof'})
+    return result
+
+def derive(spec_path, inventory_ref, directory, *, run=False, entry_contracts=None, api_request=None, _inventory=None):
     from . import program_machine_inventory as machines
     d.verify_snapshot(inventory_ref)
     inventory = machines.check(inventory_ref['path']) if _inventory is None else _inventory
@@ -149,6 +171,13 @@ def derive(spec_path, inventory_ref, directory, *, run=False, entry_contracts=No
     selections = {r['functionSelection']['functionBindingIdentity'] for r in source_rows.values()
                   if r['functionSelection'] is not None}
     contracts = _entry_contracts(entry_contracts, spec['projectEvaluationIdentity'], selections)
+    api_cases = {}
+    if api_request is not None:
+        from .l1_api_entry_contracts import derive as derive_api_entries
+        selected_by_id = {r['functionSelection']['functionBindingIdentity']:r['functionSelection']
+                          for r in source_rows.values() if r['functionSelection'] is not None}
+        binding, entries = derive_api_entries(api_request,spec['projectEvaluationIdentity'],selected_by_id)
+        if binding not in contracts: api_cases[binding] = entries
     rows = []; witnesses = []
     capability = backend()
     if capability['available']:
@@ -158,6 +187,9 @@ def derive(spec_path, inventory_ref, directory, *, run=False, entry_contracts=No
         row = {'functionAstPath': list(path),
                'instanceBindingIdentities': sorted(origin['instanceBindingIdentities']),
                'status': 'inconclusive', 'reasonCodes': [], 'proof': None}
+        row['capabilityRequirements'] = _capabilities([r for r in inventory['facts']['functions']
+            if r['functionAstPath'] == list(path)],
+            bool(origin['functionSelection'] and origin['functionSelection']['functionBindingIdentity'] in (set(contracts)|set(api_cases))))
         selected = origin['functionSelection']
         if selected is None:
             row['reasonCodes'] = [origin['functionSelectionReason']]; rows.append(row); continue
@@ -166,8 +198,13 @@ def derive(spec_path, inventory_ref, directory, *, run=False, entry_contracts=No
         try:
             row['functionBindingIdentity'] = selected['functionBindingIdentity']
             row['interface'] = selected['interface']
+            entries = api_cases.get(selected['functionBindingIdentity'])
             object_contract = contracts.get(selected['functionBindingIdentity'])
-            relation.interface_supported(selected['interface'], object_contract)
+            row['entryDomainSource'] = 'declared-api-cases' if entries is not None else 'explicit-contract' if object_contract else 'fixed-scalar-ABI'
+            if entries is not None:
+                for entry in entries: relation.interface_supported(selected['interface'],entry)
+            else:
+                relation.interface_supported(selected['interface'],object_contract)
             pair = {}
             origins = {}
             for side in ('source', 'target'):
@@ -185,7 +222,21 @@ def derive(spec_path, inventory_ref, directory, *, run=False, entry_contracts=No
             valid, refs = _witness(spec, builds, selected, Path(directory) / ('function-%06d' % index), run=run)
             witnesses.extend(refs)
             if not valid: raise relation.Unsupported('L1_COMPILER_INTERFACE_WITNESS_UNAVAILABLE')
-            proof = relation.prove(pair['source'], pair['target'], selected['interface'], object_contract=object_contract)
+            if entries is None:
+                proof = relation.prove(pair['source'],pair['target'],selected['interface'],object_contract=object_contract)
+            else:
+                results = [relation.prove(pair['source'],pair['target'],selected['interface'],object_contract=entry)
+                           for entry in entries]
+                status = ('failed' if any(r['status']=='failed' for r in results) else
+                          'verified' if all(r['status']=='verified' for r in results) else 'inconclusive')
+                proof = {'schemaVersion':'riscv2x86.l1-declared-case-function-relations.v1',
+                    'status':status,'scope':'declared-finite-api-cases-under-valid-ABI-and-object-placement',
+                    'entryContract':{'apiRequest':api_request,'caseCount':len(entries),
+                                     'callerPreconditionsDischarged':False},
+                    'caseResults':results,'allDeclaredCasesProved':all(r['status']=='verified' for r in results),
+                    'allInputBitPatternsChecked':False,'programEquivalenceProved':False,'semanticApproval':False,
+                    'reasonCodes':sorted({c for r in results for c in r['reasonCodes']})}
+                proof['relationIdentity'] = d.identity(proof)
             row.update(proof=proof, status=proof['status'], reasonCodes=proof['reasonCodes'],
                        machineSubjects={side: pair[side]['functionSubject'] for side in pair})
         except relation.Unsupported as exc:
@@ -201,16 +252,17 @@ def derive(spec_path, inventory_ref, directory, *, run=False, entry_contracts=No
             'allEditedFunctionsProved': bool(rows) and all(r['status'] == 'verified' for r in rows),
             'scope': 'compiler-bound-integer-function-theorems-not-whole-program-or-runtime-coverage',
             **({'entryContracts': entry_contracts} if entry_contracts is not None else {}),
+            **({'apiEntryRequest':api_request} if api_request is not None else {}),
             'programEquivalenceProved': False, 'semanticApproval': False}
 
 
-def acquire(spec_path, inventory_ref, output, *, entry_contracts=None):
+def acquire(spec_path, inventory_ref, output, *, entry_contracts=None, api_request=None):
     from .native_project_evaluation import write
     path = Path(output).resolve()
     if path.exists() or path.is_symlink(): raise FileExistsError(str(path))
     directory = path.parent / 'l1-function-witnesses'
     value = d.seal({'schemaVersion': SCHEMA, 'verifier': current(), 'backend': backend(),
-                    **derive(spec_path, inventory_ref, directory, run=True, entry_contracts=entry_contracts)}, 'functionProofsIdentity')
+                    **derive(spec_path, inventory_ref, directory, run=True, entry_contracts=entry_contracts, api_request=api_request)}, 'functionProofsIdentity')
     write(path, value)
     check(path)
     return d.snapshot(path)
@@ -233,7 +285,11 @@ def _check(path, *, _inventory=None):
     for ref in value['compilerWitnessArtifacts']: d.verify_snapshot(ref)
     expected = d.seal({'schemaVersion': SCHEMA, 'verifier': current(), 'backend': backend(),
         **derive(value['project']['path'], value['machineInventory'], value['directory'],
-                 entry_contracts=value.get('entryContracts'), _inventory=_inventory)},
+                 entry_contracts=value.get('entryContracts'), api_request=value.get('apiEntryRequest'), _inventory=_inventory)},
         'functionProofsIdentity')
     if value != expected: raise ValueError('L1_FUNCTION_PROOF_REDERIVATION_MISMATCH')
     return value
+
+# Public readback owns a fresh, bounded verifier-source check.
+from .verification_boundary import readonly_check as _readonly_check
+check = _readonly_check(check)
