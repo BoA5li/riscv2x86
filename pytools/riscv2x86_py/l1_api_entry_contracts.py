@@ -41,7 +41,15 @@ def derive(reference, project_identity, selections):
             raw = b''.join((n % (1 << row['type']['bits'])).to_bytes(width,'little') for n in row['values'])
             objects.append({'objectId':name,'bytes':len(raw),'alignment':row['alignment'],
                 'writable':True,'initialized':True,'observable':True,'initialBytes':list(raw)})
-        result.append({'schemaVersion':'riscv2x86.l1-object-entry-contract.v2',
-                       'objects':objects,'bindings':bindings,'preconditions':predicates})
+        entry={'schemaVersion':'riscv2x86.l1-object-entry-contract.v2',
+               'objects':objects,'bindings':bindings,'preconditions':predicates}
+        if 'regions' in case:
+            entry['schemaVersion']='riscv2x86.l1-object-entry-contract.v3'
+            for row in objects:del row['observable']
+            entry['regions']=[{'objectId':r['object'],
+                'offsetBytes':r['start']*(case['objects'][r['object']]['type']['bits']//8),
+                'bytes':r['length']*(case['objects'][r['object']]['type']['bits']//8),'mode':r['mode']}
+                for r in case['regions']]
+        result.append(entry)
     d.verify_snapshot(reference); d.verify_snapshots(request['assumptionSources'])
     return request['functionBindingIdentity'], result

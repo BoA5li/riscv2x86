@@ -25,7 +25,7 @@ RESULT = 'riscv2x86.captured-deployment-result.v1'
 
 @measured('deployment.read')
 def read(path):
-    return strict_json(Path(path).read_bytes())
+    return strict_json(read_content(path))
 
 
 def seal(body, key):
@@ -36,7 +36,14 @@ def _snapshot_content(path, cwd, *, check_resolution):
     p = Path(path)
     if not p.is_absolute():
         p = Path(cwd or os.getcwd())/p
-    p = Path(os.path.abspath(p)); resolved = p.resolve(strict=True)
+    p = Path(os.path.abspath(p))
+    from .verification_inputs import captured
+    owned = captured(p)
+    if owned is not None:
+        resolved, content = owned
+        return {'path':str(p),'resolvedPath':resolved,
+                'digest':'sha256:' + content.digest.hex()}, content
+    resolved = p.resolve(strict=True)
     content = ContentBytes(read_content(p))
     if check_resolution and p.resolve(strict=True) != resolved:
         raise ValueError('DEPLOYMENT_INPUT_RESOLUTION_CHANGED:' + str(p))

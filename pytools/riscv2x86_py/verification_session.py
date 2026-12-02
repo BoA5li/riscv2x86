@@ -217,6 +217,12 @@ def pure_reuse_enabled():
     return current is not None and current.max_cache_bytes > 0
 
 
+def input_snapshot_budget(default):
+    """Byte ownership budget, not a file-validity or proof decision."""
+    current = _ACTIVE.get()
+    return default if current is None else min(default,current.max_cache_bytes)
+
+
 def pure(namespace, inputs, produce, *, readonly=False):
     """Memoize only an explicit, side-effect-free derivation of bytes/strings.
 

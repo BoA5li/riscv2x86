@@ -1,0 +1,69 @@
+"""Owned input bytes for ONE read-only check; never a validity/approval cache.
+
+First access captures bytes and resolution. Exit freshly checks every captured
+path, even paths whose bytes were too large to retain. No compiler/runner may
+execute inside this boundary. Each public check starts a new input snapshot.
+"""
+from contextlib import contextmanager
+from contextvars import ContextVar
+from pathlib import Path
+import os
+from .verification_session import ContentBytes, span, input_snapshot_budget
+
+_ACTIVE = ContextVar('original_readonly_input_snapshot', default=None)
+MAX_RETAINED_BYTES = 64 * 1024 * 1024
+
+
+class Inputs:
+    def __init__(self):
+        self.rows = {}
+        self.retained = 0
+        self.budget = input_snapshot_budget(MAX_RETAINED_BYTES)
+
+    def capture(self, path):
+        from .project_compile_context import _fresh_read_content
+        path = Path(os.path.abspath(path))
+        key = str(path)
+        previous = self.rows.get(key)
+        if previous is not None and previous[2] is not None:
+            with span('verification.input-byte-reuse'):
+                return previous[0], previous[2]
+        resolved = str(path.resolve(strict=True))
+        content = ContentBytes(_fresh_read_content(path))
+        if str(path.resolve(strict=True)) != resolved:
+            raise ValueError('VERIFICATION_INPUT_RESOLUTION_CHANGED:' + key)
+        if previous is not None and (previous[0] != resolved or previous[1] != content.digest):
+            raise ValueError('VERIFICATION_INPUT_CONTENT_CHANGED:' + key)
+        keep = len(content.raw) + self.retained <= self.budget
+        if keep: self.retained += len(content.raw)
+        self.rows[key] = (resolved,content.digest,content if keep else None)
+        return resolved,content
+
+    def finish(self):
+        from .project_compile_context import _fresh_read_content
+        with span('verification.input-exit-check'):
+            for name,(resolved,digest,_) in self.rows.items():
+                path=Path(name)
+                if str(path.resolve(strict=True)) != resolved:
+                    raise ValueError('VERIFICATION_INPUT_RESOLUTION_CHANGED:' + name)
+                content=ContentBytes(_fresh_read_content(path))
+                if content.digest != digest or str(path.resolve(strict=True)) != resolved:
+                    raise ValueError('VERIFICATION_INPUT_CONTENT_CHANGED:' + name)
+
+
+def captured(path):
+    state=_ACTIVE.get()
+    return None if state is None else state.capture(path)
+
+
+@contextmanager
+def input_boundary():
+    if _ACTIVE.get() is not None:
+        yield
+        return
+    state=Inputs();token=_ACTIVE.set(state)
+    try:
+        try: yield
+        finally: state.finish()
+    finally:
+        _ACTIVE.reset(token)

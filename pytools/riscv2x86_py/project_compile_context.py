@@ -36,8 +36,8 @@ ENV_KEYS = ('PATH', 'CPATH', 'C_INCLUDE_PATH', 'CPLUS_INCLUDE_PATH', 'SDKROOT',
             'LD_PRELOAD', 'SOURCE_DATE_EPOCH')
 
 
-def read_content(path):
-    """Fresh bytes on EVERY call; diagnostic accounting is never a read cache."""
+def _fresh_read_content(path):
+    """Physical read, also used by read-only snapshot exit verification."""
     started = time.monotonic(); size = 0; failed = True
     try:
         raw = Path(path).read_bytes(); size = len(raw); failed = False
@@ -46,8 +46,17 @@ def read_content(path):
         record_file_read(str(Path(path).absolute()), size, time.monotonic() - started, failed)
 
 
+def read_content(path):
+    from .verification_inputs import captured
+    value = captured(path)
+    return _fresh_read_content(path) if value is None else value[1].raw
+
+
 def digest(path):
-    return 'sha256:' + sha256(read_content(path)).hexdigest()
+    from .verification_inputs import captured
+    value = captured(path)
+    return ('sha256:' + sha256(_fresh_read_content(path)).hexdigest() if value is None
+            else 'sha256:' + value[1].digest.hex())
 
 
 def absolute(path, cwd):

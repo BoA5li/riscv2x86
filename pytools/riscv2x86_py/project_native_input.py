@@ -332,7 +332,9 @@ def validate_artifacts(receipt, *, readonly=False):
     def read_checked(path, expected):
         key = str(Path(path))
         if key not in contents:
-            contents[key] = ContentBytes(Path(path).read_bytes())
+            from .verification_inputs import captured
+            owned = captured(path)
+            contents[key] = ContentBytes(Path(path).read_bytes()) if owned is None else owned[1]
         content = contents[key]
         if 'sha256:' + content.digest.hex() != expected:
             raise ValueError('NATIVE_INPUT_ARTIFACT_CHANGED')
