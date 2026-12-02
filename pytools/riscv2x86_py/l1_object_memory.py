@@ -96,7 +96,7 @@ class Memory:
         def math(value):
             result = z3.IntVal(value) if type(value) is int else expression(value, arguments, interface)
             if not z3.is_int(result): raise Unsupported('L1_ENTRY_SIZE_INTEGER_REQUIRED')
-            return result
+            return z3.simplify(result)
         predicates = [expression(p, arguments, interface) for p in contract.get('preconditions', [])]
         if any(not z3.is_bool(p) for p in predicates):
             raise Unsupported('L1_ENTRY_PREDICATE_REQUIRED')
@@ -145,7 +145,7 @@ class Memory:
         clauses = [domain]
         for name,row in self.objects.items():
             base = self.bases[name]; size = self.sizes[name]; end = base + z3.Int2BV(size,64)
-            clauses += [base != 0,z3.BV2Int(base)+size < 2**64,(base & (row['alignment']-1)) == 0,
+            clauses += [base != 0,(z3.ULT(base, z3.BitVecVal(2**64-size.as_long(),64)) if z3.is_int_value(size) else z3.BV2Int(base)+size < 2**64),(base & (row['alignment']-1)) == 0,
                         z3.Or(z3.ULE(end,entry_sp-MAX_BYTES),z3.UGE(base,entry_sp+caller_end))]
         names = sorted(self.objects)
         for i,a in enumerate(names):
@@ -154,6 +154,15 @@ class Memory:
                                      z3.ULE(self.bases[b]+z3.Int2BV(self.sizes[b],64),self.bases[a])))
         clauses += [z3.UGE(entry_sp,MAX_BYTES),z3.ULE(entry_sp,(1<<64)-1-caller_end)]
         self.assumptions = z3.And(*clauses)
+
+    def contains(self,name,offset,width=1):
+        # Concrete extents are mathematical constants, not wrapping additions.
+        # Reject an extent smaller than the access BEFORE unsigned subtraction.
+        size = self.sizes[name]
+        if z3.is_int_value(size):
+            n = size.as_long()
+            return z3.BoolVal(False) if n < width else z3.ULE(offset,n-width)
+        return z3.BV2Int(offset)+width <= size
 
     def argument(self,index):
         row = self.bindings[index]
@@ -165,7 +174,7 @@ class Memory:
         matches = []
         for name,row in self.objects.items():
             offset = address-self.bases[name]
-            valid = z3.BV2Int(offset)+width <= self.sizes[name]
+            valid = self.contains(name,offset,width)
             if feasible(z3.And(condition,valid)):
                 if feasible(z3.And(condition,z3.Not(valid))):
                     raise Unsupported('L1_PUBLIC_OBJECT_BOUNDS_OR_SELECTION_UNPROVED')
@@ -188,5 +197,5 @@ class Memory:
         for name,row in self.objects.items():
             if row.get('observable',True):
                 index = z3.BitVec('exit-initialized:' + name,64)
-                if feasible(z3.And(condition,z3.BV2Int(index) < self.sizes[name],z3.Not(z3.Select(initialized[name],index)))):
+                if feasible(z3.And(condition,self.contains(name,index),z3.Not(z3.Select(initialized[name],index)))):
                     raise Unsupported('L1_OBSERVABLE_OBJECT_INITIALIZATION_UNPROVED')
