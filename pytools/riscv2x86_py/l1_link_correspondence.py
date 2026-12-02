@@ -39,6 +39,7 @@ def rv_delta(word,kind):
 def prove(raw, symbol, elf, facts, linked_raw):
     from .program_machine_inventory import function_region, _rv_instruction_bytes
     linked_elf,base,linked=function_region(linked_raw,subject=facts['functionSubject'])
+    if linked_elf['machine']!=elf['machine']:reject('IMAGE_ARCHITECTURE_MISMATCH')
     if d.identity(linked.hex())!=facts['codeDigest'] or len(linked)!=facts['byteSize']:
         reject('INVENTORY_BYTES_MISMATCH')
     ss=sections(raw);ls=sections(linked_raw);section=ss[symbol['sectionIndex']]
@@ -59,7 +60,7 @@ def prove(raw, symbol, elf, facts, linked_raw):
     relax=set()
     for r in rels:
         if elf['machine']==243 and r['type']==51:
-            if r['offset'] in relax or r['addend']!=0:reject('RELAX_MARKER_INVALID')
+            if r['offset'] in relax or r['addend']!=0 or r['symbol']['entryIndex']!=0:reject('RELAX_MARKER_INVALID')
             relax.add(r['offset']);continue
         if r['offset'] in primary:reject('OVERLAPPING_RELOCATIONS')
         primary[r['offset']]=r
@@ -135,9 +136,13 @@ def prove(raw, symbol, elf, facts, linked_raw):
         if elf['machine']==62:
             if kind not in (2,4) or off+4>len(code):reject('RELOCATION_UNSUPPORTED:'+str(kind))
             p=base+off;disp=int.from_bytes(linked[off:off+4],'little',signed=True)
-            # PC32 relocation addends refer to the field; instruction semantics
-            # add four for the common RIP-relative/call disp32 representation.
-            identity=target(r,p+disp+4,4)
+            # RIP refers to the actual instruction end. A disp32 may precede
+            # another immediate; adding a fixed four would reject valid code.
+            containing=[q for q in facts['instructions']
+                        if q['address']<=p and p+4<=q['address']+q['size']]
+            if len(containing)!=1:reject('RELOCATION_INSTRUCTION_RANGE_REQUIRED')
+            instruction=containing[0];bias=instruction['address']+instruction['size']-p
+            identity=target(r,p+disp+bias,bias)
             mask(off,4,0xffffffff)
         elif kind in (18,19):
             if off not in loc:reject('RELOCATION_INSTRUCTION_BOUNDARY_REQUIRED')
@@ -155,6 +160,7 @@ def prove(raw, symbol, elf, facts, linked_raw):
         elif kind in (16,17,44,45):
             if off not in loc:reject('RELOCATION_INSTRUCTION_BOUNDARY_REQUIRED')
             j,take,out=loc[off];width=2 if kind in (44,45) else 4
+            if take!=width or out!=width:reject('RELOCATION_INSTRUCTION_WIDTH_REQUIRED')
             bits={16:0xfe000f80,17:0xfffff000,44:0x1c7c,45:0x1ffc}[kind]
             x=int.from_bytes(linked[j:j+width],'little')
             valid=(x&127==0x63 if kind==16 else x&127==0x6f if kind==17 else
@@ -164,6 +170,7 @@ def prove(raw, symbol, elf, facts, linked_raw):
         elif kind in (23,24,25):
             if off not in loc:reject('RELOCATION_INSTRUCTION_BOUNDARY_REQUIRED')
             j,take,out=loc[off]
+            if take!=4 or out!=4:reject('RELOCATION_INSTRUCTION_WIDTH_REQUIRED')
             if kind==23:
                 if int.from_bytes(code[off:off+4],'little')&127!=0x17:reject('PCREL_HIGH_OPCODE_REQUIRED')
                 mask(off,4,0xfffff000);identity='paired-high-field'

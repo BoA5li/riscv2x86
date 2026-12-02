@@ -53,7 +53,7 @@ def _snapshot_content(path, cwd, *, check_resolution):
 
 @measured('deployment.snapshot_content')
 def snapshot_content(path, cwd=None):
-    """One fresh read supplies BOTH identity and content, with alias checks."""
+    """One owned byte value supplies identity and content, with resolution checks."""
     return _snapshot_content(path, cwd, check_resolution=True)
 
 

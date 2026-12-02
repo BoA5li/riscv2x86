@@ -1,7 +1,8 @@
 """Operation-local memoization of pure derivations and diagnostic timings.
 
-Never memoize file reads, digests, receipt validators, tool checks or approvals.
-Callers must read and validate current bytes on every use. Keys describe every
+Pure derivation caching never memoizes receipt validators, tool checks or approvals.
+Inputs are fresh bytes, or owned bytes inside a read-only input boundary whose
+paths and digests are freshly rechecked at exit. Keys describe every
 input of a registered pure calculation; mutable results are isolated by copies.
 A new CLI invocation (including independent check) starts an empty session.
 """

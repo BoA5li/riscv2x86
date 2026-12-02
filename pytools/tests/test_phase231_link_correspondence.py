@@ -68,7 +68,7 @@ def rv_images(tmp_path, *, relax=True, wrong_register=False):
         for name,value,size in ((1,0 if kind==1 else 4096,len(code)),(9,0 if kind==1 else 8192,0)):
             payload.extend(struct.pack('<IBBHQQ',name,0x12,0,1 if name==1 or kind!=1 else 0,value,size))
         st=len(payload);payload.extend(strings);ns=len(payload);payload.extend(names);rs=len(payload)
-        for offset,typ in relocations:payload.extend(struct.pack('<QQq',offset,(2<<32)|typ,0))
+        for offset,typ in relocations:payload.extend(struct.pack('<QQq',offset,((0 if typ==51 else 2)<<32)|typ,0))
         shoff=len(payload)
         rows=[(0,0,0,0,0,0,0,0,0,0),(1,1,6,0 if kind==1 else 4096,text,len(code),0,0,2,0),
               (7,2,0,0,syms,72,3,1,8,24),(15,3,0,0,st,len(strings),0,0,1,0),
@@ -117,3 +117,18 @@ def test_actual_rv_linker_relaxes_calls_and_relocates_branches_and_strings(tmp_p
     kinds={r['type'] for r in cert['relocationChecks']}
     assert kinds>={19,23,24} and kinds&{16,44}
     assert cert['objectBytes']>cert['linkedBytes']
+
+
+def test_x86_pc_relative_field_before_an_immediate_uses_instruction_end(tmp_path):
+    cc=shutil.which('gcc')
+    if not cc:pytest.skip('native GCC required')
+    source=tmp_path/'late.S';obj=tmp_path/'late.o';lib=tmp_path/'late.so'
+    source.write_text('.section .rodata.str1.1,"aMS",@progbits,1\n.Ldata: .string "independent payload"\n'
+        '.text\n.globl subject\n.type subject,@function\nsubject:\n'
+        'imulq $0x1234,.Ldata(%rip),%rax\nret\n.size subject,.-subject\n'
+        '.section .note.GNU-stack,"",@progbits\n')
+    subprocess.run([cc,'-c',str(source),'-o',str(obj)],check=True,capture_output=True)
+    subprocess.run([cc,'-shared',str(obj),'-o',str(lib)],check=True,capture_output=True)
+    facts=m._derive_declared_region(lib.read_bytes(),'subject')
+    cert=object_origin(d.snapshot(obj),facts,d.snapshot(lib))['correspondence']
+    assert cert['relocationChecks'][0]['targetIdentity']=='mergeable-string-unit-bytes'

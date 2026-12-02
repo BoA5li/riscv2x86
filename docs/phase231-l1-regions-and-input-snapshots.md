@@ -46,6 +46,20 @@ bytes have verified matching historical/current digests, but the current retaine
 object files and the user's full build environment are not locally available.
 The supplied GMP API contract therefore still needs the following live experiment.
 
+## Recorded implementation checks
+
+The initial 67-module local regression passed **847 tests, 1 skipped** in
+523.58 s (Python 3.12 / Z3 4.16). After checking x86 displacement fields before
+trailing immediates, the affected origin/region/input/query tests also passed
+under Z3 4.13: **44 passed, 1 skipped** in 32.38 s. The skipped case requires a
+real RV cross-compiler. CI results for the final commit must be checked separately.
+
+A local repeated-input benchmark used the actual 553,888-byte retained target
+library, 1,000 identical snapshots and digest equality checks. Physical reads
+were 1,000 versus 2 (including the new exit recheck), and measured times were
+0.426 s versus 0.020 s. This is an IO microbenchmark, not an end-to-end GMP
+performance claim or a substitute for a complete cache-off comparison.
+
 ## 1. Setup
 
 Run in the same shell containing the restored Phase225 manifest and recorded PATH.
