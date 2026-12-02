@@ -381,7 +381,9 @@ def test_project_request_admits_checked_original_l2_descriptor_only_for_same_pro
     monkeypatch.setattr(applicability, 'check', lambda path: d.read(path))
     l2root = root / 'typed-l2'; l2root.mkdir()
     apiroot = root / 'api'; apiroot.mkdir()
-    p.write(apiroot / 'inputs.json', {'spec': d.snapshot(specfile)})
+    api_request = apiroot / 'request.json'
+    p.write(api_request, {'projectEvaluationIdentity': spec['projectEvaluationIdentity']})
+    p.write(apiroot / 'inputs.json', {'spec': d.snapshot(specfile), 'request': d.snapshot(api_request)})
     p.write(l2root / 'inputs.json', {'apiResult': {'path': str(apiroot / 'result.json')},
                                    'applicability': d.snapshot(app)})
     descriptor = typed_l2.planning_descriptor(root / 'out/l2-requirements.json',
@@ -391,6 +393,7 @@ def test_project_request_admits_checked_original_l2_descriptor_only_for_same_pro
     # project binding here. Original provider execution is tested separately.
     monkeypatch.setattr(typed_l2, 'check', lambda path: {'registryDescriptor': d.snapshot(desc)})
     payload = p.request_payload(specfile, root / 'out', app, api_l2_result=l2root / 'result.json')
+    assert payload['request.json']['runtimeRegistryTemplate']['validators']['L1']['config']['l1ApiRequest'] == d.snapshot(api_request)
     actual = deepcopy(payload['request.json']['runtimeRegistryTemplate']['validators']['L2'])
     contract = actual['config'].pop('comparisonContract')
     assert actual == descriptor

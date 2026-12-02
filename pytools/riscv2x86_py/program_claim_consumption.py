@@ -22,7 +22,7 @@ RULES = {
 }
 
 
-def consume(project_identity, facts, *, project_evidence=None):
+def consume(project_identity, facts, *, project_evidence=None, _checked_execution=None):
     """Consume already checked finite diagnostic facts; keep full scope explicit."""
     scope = {'projectEvaluationIdentity': project_identity,
              'selectedCaseIndices': list(facts.get('selectedCaseIndices', [])),
@@ -43,7 +43,7 @@ def consume(project_identity, facts, *, project_evidence=None):
     function_refinement = None
     if project_evidence is not None:
         from .program_checked_evidence import inspect_details
-        checked = inspect_details(project_identity, project_evidence)
+        checked = inspect_details(project_identity, project_evidence, _checked_execution=_checked_execution)
         evidence_kinds.update(checked['checkedKinds'])
         machine_prerequisites = checked['machinePrerequisites']
         checked_observation = checked.get('checkedObservation')

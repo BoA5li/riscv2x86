@@ -302,3 +302,7 @@ def continue_formal(output):
         state = check_progress(root / 'progress.json')
         if 'preparation' not in state['checkpoints']: raise ValueError('DIAGNOSTIC_PREPARATION_REQUIRED_FOR_FORMAL')
         return campaign.resume_campaign(root / 'preparation')
+
+# Public readback owns a fresh, bounded verifier-source check.
+from .verification_boundary import readonly_check as _readonly_check
+check_progress = _readonly_check(check_progress)

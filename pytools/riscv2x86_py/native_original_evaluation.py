@@ -87,6 +87,11 @@ def contracts(request_path):
                     raise ValueError('ORIGINAL_L1_FUNCTION_CONTRACT_ABSOLUTE_PATH_REQUIRED')
                 d.verify_snapshot(function_contract)
                 refs['l1FunctionContracts'] = function_contract
+            api_entry = descriptor['config'].get('l1ApiRequest')
+            if api_entry is not None:
+                if level != 'L1' or not Path(api_entry['path']).is_absolute():
+                    raise ValueError('ORIGINAL_L1_API_ENTRY_ABSOLUTE_PATH_REQUIRED')
+                d.verify_snapshot(api_entry); refs['l1ApiRequest'] = api_entry
             app_path = descriptor['config'].get('applicabilityPath')
             if app_path is not None:
                 from .native_original_applicability import check as check_applicability
@@ -384,7 +389,8 @@ def check_project_machine_inventory(result, request, work):
                 raise ValueError('ORIGINAL_L1_FUNCTION_PROOFS_PATH_INVALID')
             if function_proofs is not None:
                 proof_value = d.read(function_proofs['path'])
-                if proof_value.get('entryContracts') != config.get('l1FunctionContracts'):
+                if (proof_value.get('entryContracts') != config.get('l1FunctionContracts')
+                        or proof_value.get('apiEntryRequest') != config.get('l1ApiRequest')):
                     raise ValueError('ORIGINAL_L1_FUNCTION_ENTRY_CONTRACT_MISMATCH')
             from .program_l1_execution import check as check_l1_execution
             execution_ref = refs.get('l1Execution')
@@ -404,7 +410,7 @@ def check_project_machine_inventory(result, request, work):
             # on freshly checked commands/logs in this call. Reuse that result
             # rather than parsing/comparing the identical logs a second time.
             fresh = execution['observation']
-            expected = project_assessment(spec, fresh, app, project_evidence=refs)
+            expected = project_assessment(spec, fresh, app, project_evidence=refs, _checked_execution=execution)
             file = directory / 'obligation-assessment.json'
             if (detail['obligationAssessment'] != expected or d.read(file) != expected
                     or detail['reasonCodes'] != expected['l1ReasonCodes']
@@ -490,3 +496,7 @@ def check(path):
             or value['semanticApproval'] is not False or value['productionAcceptanceComplete'] is not False):
         raise ValueError('ORIGINAL_EVALUATION_REDERIVATION_MISMATCH')
     return value
+
+# Public readback owns a fresh, bounded verifier-source check.
+from .verification_boundary import readonly_check as _readonly_check
+check = _readonly_check(check)

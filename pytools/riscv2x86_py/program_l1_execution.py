@@ -119,3 +119,7 @@ def check(path):
     if value != expected:
         raise ValueError('L1_EXECUTION_REDERIVATION_MISMATCH')
     return value
+
+# Public readback owns a fresh, bounded verifier-source check.
+from .verification_boundary import readonly_check as _readonly_check
+check = _readonly_check(check)

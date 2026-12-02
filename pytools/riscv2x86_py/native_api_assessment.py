@@ -200,3 +200,7 @@ def complete(preflight_path, output, *, resume=False, l3_registry=None, l1_funct
         runtime = root / 'result.json'
     return acquire(preflight_path, output, campaign_path=runtime, resume=resume, l3_registry=l3_registry,
                    l1_function_contracts=l1_function_contracts)
+
+# Public readback owns a fresh, bounded verifier-source check.
+from .verification_boundary import readonly_check as _readonly_check
+check = _readonly_check(check)

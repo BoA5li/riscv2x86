@@ -46,7 +46,7 @@ def capture(package_root):
 
 
 @measured('native_verifier_manifest.current')
-def current():
+def _origins():
     root = Path(__file__).resolve(strict=True).parent
     # Avoid declaring the current tree while already imported helpers come
     # from another worktree. File path equality matters locally, not between
@@ -63,7 +63,19 @@ def current():
         # below rejects every source-tree symlink and hashes the live files.
         if Path(path) != expected and Path(path).resolve(strict=True) != expected.resolve():
             raise ValueError('DEPLOYMENT_VERIFIER_MIXED_PACKAGE_ORIGIN:'+name)
-    return capture(root)
+    return root
+
+
+def _fresh_current():
+    return capture(_origins())
+
+
+def current():
+    from .verification_boundary import active_manifest
+    # Module-origin checks remain live, including modules imported by children.
+    _origins()
+    value = active_manifest()
+    return value if value is not None else _fresh_current()
 
 
 def compare(stored, fresh):

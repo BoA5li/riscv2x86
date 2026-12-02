@@ -112,9 +112,10 @@ class State:
     stack: dict
     whole: dict
     public: dict = field(default_factory=dict)
+    initialized: dict = field(default_factory=dict)
 
     def fork(self):
-        return State(self.prefix, dict(self.values), self.initial, self.allowed, dict(self.stack), dict(self.whole), dict(self.public))
+        return State(self.prefix, dict(self.values), self.initial, self.allowed, dict(self.stack), dict(self.whole), dict(self.public), dict(self.initialized))
 
     def read(self, var):
         space, offset, size = var['space'], var['offset'], var['size']
@@ -165,7 +166,10 @@ def interface_supported(interface, object_contract=None):
         from .l1_object_memory import validate
         validate(object_contract, interface)
     elif object_contract is not None:
-        raise Unsupported('L1_OBJECT_CONTRACT_WITHOUT_POINTER_PARAMETERS')
+        from .l1_object_memory import validate, SCHEMA_V2
+        if object_contract.get('schemaVersion') != SCHEMA_V2:
+            raise Unsupported('L1_OBJECT_CONTRACT_WITHOUT_POINTER_PARAMETERS')
+        validate(object_contract, interface)
 
 
 def execute(facts, arguments, continuation, side, *, deadline=None, interface=None, object_contract=None):
@@ -195,8 +199,9 @@ def execute(facts, arguments, continuation, side, *, deadline=None, interface=No
     memory = None
     if object_contract is not None:
         from .l1_object_memory import Memory
-        memory = Memory(object_contract, interface, side, entry_sp, caller_end)
+        memory = Memory(object_contract, interface, side, entry_sp, caller_end, arguments, feasible)
         state.public = dict(memory.initial)
+        state.initialized = dict(memory.initialized)
         arguments = [memory.argument(i) if p['kind'] == 'pointer' else arguments[i]
                      for i, p in enumerate(interface['parameters'])]
     caller_bytes = {}
@@ -277,6 +282,7 @@ def execute(facts, arguments, continuation, side, *, deadline=None, interface=No
                 return {'abiFailure': True, 'returns': [], 'assumptions': assumptions}
             returns.append((path, z3.BitVecVal(0, 64) if interface and interface['return']['kind'] == 'void'
                             else state.read(reg('RAX' if machine == 62 else 'a0'))))
+            if memory is not None: memory.initialized_exit(state.initialized, z3.And(assumptions,path), feasible)
             effects.append((path, dict(state.public)))
             continue
         if code in ('LOAD', 'STORE'):
@@ -293,7 +299,9 @@ def execute(facts, arguments, continuation, side, *, deadline=None, interface=No
                     value = state.read(inputs[2]); array = state.public[name]
                     for i in range(width): array = z3.Store(array, index+i, z3.Extract(i*8+7, i*8, value))
                     state.public[name] = array
+                    for i in range(width): state.initialized[name] = z3.Store(state.initialized[name],index+i,True)
                 else:
+                    memory.initialized_access(state.initialized,name,index,width,z3.And(assumptions,path),feasible)
                     parts = [z3.Select(state.public[name], index+i) for i in range(width)]
                     state.write(op['output'], z3.Concat(*reversed(parts)) if width > 1 else parts[0])
                 if code == 'LOAD': reserved_load_check(op['output'], state, path)
@@ -349,7 +357,7 @@ def execute(facts, arguments, continuation, side, *, deadline=None, interface=No
     if not returns or feasible(z3.And(assumptions, z3.Not(z3.Or(*(p for p, _ in returns))))):
         raise Unsupported('L1_TOTAL_RETURN_COVERAGE_UNPROVED')
     return {'abiFailure': False, 'returns': returns, 'assumptions': assumptions,
-            'requiredPrivateStackBytes': private_bytes, 'effects': effects}
+            'requiredPrivateStackBytes': private_bytes, 'effects': effects, 'memory': memory}
 
 
 def prove(source_facts, target_facts, interface, *, object_contract=None):
@@ -365,7 +373,8 @@ def prove(source_facts, target_facts, interface, *, object_contract=None):
         'argumentBits': 64, 'stackAlignmentBytes': 16,
         'objectContract': object_contract,
         'requiresDeclaredCallerStackArgumentsValidAndReadOnly': True,
-        'requiresPublicObjectsLiveInitializedAndDisjointFromPrivateStackAndCode': object_contract is not None,
+        'requiresPublicObjectsLiveAndDisjointFromPrivateStackAndCode': object_contract is not None,
+        'initializationReadBeforeWriteChecked': object_contract is not None,
         'loopPolicy': 'complete-feasible-path-exhaustion-or-inconclusive-never-bounded-no-counterexample',
         'loopVisitBudget': MAX_LOOP_VISITS,
         'publicMemoryRelation': 'final-byte-state-only-not-volatile-atomic-or-concurrent-traces',
@@ -394,8 +403,12 @@ def prove(source_facts, target_facts, interface, *, object_contract=None):
         mismatch = z3.Or(*(z3.And(pa, pb, va != vb)
                           for pa, va in a['returns'] for pb, vb in b['returns']))
         if object_contract is not None:
-            mismatch = z3.Or(mismatch, *(z3.And(pa, pb, ma[name] != mb[name])
-                for pa, ma in a['effects'] for pb, mb in b['effects'] for name in ma))
+            memory = a['memory']
+            index = z3.BitVec('observable-byte-index',64)
+            mismatch = z3.Or(mismatch, *(z3.And(pa,pb,z3.BV2Int(index) < memory.sizes[name],
+                z3.Select(ma[name],index) != z3.Select(mb[name],index))
+                for pa,ma in a['effects'] for pb,mb in b['effects'] for name in ma
+                if memory.objects[name].get('observable',True)))
         if query(z3.And(a['assumptions'], b['assumptions'], mismatch), deadline=deadline):
             result.update(status='failed', reasonCodes=['L1_FUNCTION_VALUE_COUNTEREXAMPLE'])
         else:

@@ -492,3 +492,7 @@ def check(path):
                        'productionAcceptanceComplete': False}, 'machineInventoryIdentity')
     if value != expected: raise ValueError('MACHINE_INVENTORY_REDERIVATION_MISMATCH')
     return value
+
+# Public readback owns a fresh, bounded verifier-source check.
+from .verification_boundary import readonly_check as _readonly_check
+check = _readonly_check(check)

@@ -42,12 +42,50 @@ def observations(ast, owner_path, project_identity):
 
 
 def attach(facts, declarations):
-    facts['compilerCallDeclarations'] = declarations
-    for target in facts['externalTransferIdentities']:
-        symbol = target.get('symbol', {}).get('name')
-        symbols = {s['name'] for s in target.get('symbols', [])}
-        if symbol is not None:
-            symbols.add(symbol)
-        target['compilerDeclarationObservations'] = [row for row in declarations
-                                                   if row['compilerLinkerName'] in symbols]
+    """Bind observations by target value, never by incidental Python aliases.
+
+    JSON round trips duplicate references. Reconstruct every representation of
+    a catalogued target explicitly, including CFG call-site targetIdentity.
+    Declarations remain observations, not callee-effect or runtime authority.
+    """
+    from .project_build_records import identity
+    def key(value):
+        return identity({k: v for k, v in value.items() if k != 'compilerDeclarationObservations'})
+    targets = {}; seen = set()
+    def collect(value):
+        if id(value) in seen: return
+        seen.add(id(value))
+        if isinstance(value, dict):
+            for target in value.get('externalTransferIdentities', []):
+                targets[key(target)] = target
+            for child in value.values(): collect(child)
+        elif isinstance(value, list):
+            for child in value: collect(child)
+    collect(facts)
+    annotated = {}; copies = {}
+    def rebuild(value):
+        if id(value) in copies: return copies[id(value)]
+        if isinstance(value, dict):
+            target_key = key(value) if 'entryAddress' in value and 'disposition' in value else None
+            if target_key in targets:
+                if target_key not in annotated:
+                    result = {k: rebuild(v) for k, v in value.items() if k != 'compilerDeclarationObservations'}
+                    symbol = result.get('symbol', {}).get('name')
+                    symbols = {row['name'] for row in result.get('symbols', [])}
+                    if symbol is not None: symbols.add(symbol)
+                    result['compilerDeclarationObservations'] = [dict(row) for row in declarations
+                        if row['compilerLinkerName'] in symbols]
+                    annotated[target_key] = result
+                return annotated[target_key]
+            result = {}; copies[id(value)] = result
+            result.update((k, rebuild(v)) for k, v in value.items())
+            return result
+        if isinstance(value, list):
+            result = []; copies[id(value)] = result
+            result.extend(rebuild(v) for v in value)
+            return result
+        return value
+    result = rebuild(facts)
+    result['compilerCallDeclarations'] = declarations
+    facts.clear(); facts.update(result)
     return facts

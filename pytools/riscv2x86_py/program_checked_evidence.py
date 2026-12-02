@@ -26,7 +26,7 @@ def inspect(project_identity, references):
 
 
 @measured('program-evidence.checked-prerequisites')
-def inspect_details(project_identity, references):
+def inspect_details(project_identity, references, *, _checked_execution=None):
     from . import native_original_api as api
     from . import native_project_evaluation as project
     if not isinstance(references, dict) or set(references) not in (
@@ -94,7 +94,16 @@ def inspect_details(project_identity, references):
     if 'l1Execution' in references:
         from .program_l1_execution import check as check_execution
         ref = references['l1Execution']; d.verify_snapshot(ref)
-        execution = check_execution(ref['path'])
+        if _checked_execution is None:
+            execution = check_execution(ref['path'])
+        else:
+            # Private same-call handoff from original readback, never a JSON
+            # approval flag. Match the exact retained receipt and check its
+            # live logs again without retraversing the project/AST/build DAG.
+            execution = _checked_execution
+            if execution != d.read(ref['path']):
+                raise ValueError('PROGRAM_EVIDENCE_EXECUTION_HANDOFF_MISMATCH')
+            d.verify_snapshots(execution['executionArtifacts'])
         if execution['project'] != references['project'] or execution['builds'] != references['builds']:
             raise ValueError('PROGRAM_EVIDENCE_L1_EXECUTION_BINDING_MISMATCH')
         result.update(checkedObservation=execution['observation'],
@@ -111,4 +120,10 @@ def inspect_details(project_identity, references):
         result['functionRefinement'] = functions
         refs.append(ref)
     for ref in refs: d.verify_snapshot(ref)
+    if _checked_execution is not None:
+        d.verify_snapshots(_checked_execution['executionArtifacts'])
     return result
+
+# A standalone prerequisite check is also a read-only source boundary.
+from .verification_boundary import readonly_check as _readonly_check
+inspect_details = _readonly_check(inspect_details)

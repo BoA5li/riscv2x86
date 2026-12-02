@@ -1,0 +1,39 @@
+"""Typed mathematical entry predicates over compiler-classified arguments.
+
+This is the symbolic counterpart of the integer subset of native_api_contract
+expressions. It does not evaluate C text, execute Python or infer assumptions
+from names. Object sizes are mathematical; machine arithmetic stays bitvector.
+"""
+import z3
+
+
+def expression(node, arguments, interface, depth=0):
+    from .l1_machine_relation import Unsupported
+    if depth > 16 or not isinstance(node, dict) or len(node) != 1:
+        raise Unsupported('L1_ENTRY_EXPRESSION_INVALID')
+    op, value = next(iter(node.items()))
+    if op == 'constant':
+        if type(value) is not int or not -(2**63) <= value < 2**64:
+            raise Unsupported('L1_ENTRY_CONSTANT_INVALID')
+        return z3.IntVal(value)
+    if op == 'argument':
+        if (type(value) is not int or not 0 <= value < len(arguments)
+                or interface['parameters'][value]['kind'] != 'integer'):
+            raise Unsupported('L1_ENTRY_INTEGER_ARGUMENT_REQUIRED')
+        return z3.BV2Int(arguments[value], is_signed=interface['parameters'][value]['signed'])
+    if not isinstance(value, list) or not 1 <= len(value) <= 64:
+        raise Unsupported('L1_ENTRY_OPERATOR_ARGUMENTS_INVALID')
+    args = [expression(n, arguments, interface, depth + 1) for n in value]
+    if op in ('all', 'any', 'not'):
+        if any(not z3.is_bool(a) for a in args) or op == 'not' and len(args) != 1:
+            raise Unsupported('L1_ENTRY_BOOLEAN_OPERANDS_REQUIRED')
+        return z3.And(*args) if op == 'all' else z3.Or(*args) if op == 'any' else z3.Not(args[0])
+    if len(args) != 2 or any(not z3.is_int(a) for a in args):
+        raise Unsupported('L1_ENTRY_INTEGER_OPERANDS_REQUIRED')
+    a, b = args
+    operations = {'add': lambda: a+b, 'subtract': lambda: a-b, 'multiply': lambda: a*b,
+                  'eq': lambda: a == b, 'ne': lambda: a != b, 'lt': lambda: a < b,
+                  'le': lambda: a <= b, 'gt': lambda: a > b, 'ge': lambda: a >= b,
+                  'min': lambda: z3.If(a < b, a, b), 'max': lambda: z3.If(a > b, a, b)}
+    if op not in operations: raise Unsupported('L1_ENTRY_EXPRESSION_UNSUPPORTED:' + op)
+    return operations[op]()
