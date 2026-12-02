@@ -42,16 +42,42 @@ def bit(value, bits):
     return z3.If(value, z3.BitVecVal(1, bits), z3.BitVecVal(0, bits))
 
 
-def query(condition, *, deadline=None):
-    solver = z3.Solver()
+class QueryEngine:
+    """Exact SAT decisions owned by one proof, never artifact/approval cache."""
+    def __init__(self, deadline):
+        self.deadline = deadline
+        self.decisions = {}
+
+    def __call__(self, condition, *, phase):
+        return query(condition, deadline=self.deadline, _decisions=self.decisions, phase=phase)
+
+
+def query(condition, *, deadline=None, _decisions=None, phase='standalone'):
+    from .verification_session import span
     remaining = SOLVER_MS if deadline is None else int((deadline - time.monotonic()) * 1000)
     if remaining <= 0: raise Unsupported('L1_RELATION_TIME_BUDGET_EXCEEDED')
+    # Z3 AST identity includes declaration sorts and context, unlike SMT text
+    # with undeclared symbol names. Retain the AST to prevent ID recycling.
+    condition = z3.simplify(condition)
+    text = condition.sexpr()
+    key = (condition.ctx, condition.get_id())
+    remaining = SOLVER_MS if deadline is None else int((deadline - time.monotonic()) * 1000)
+    if remaining <= 0: raise Unsupported('L1_RELATION_TIME_BUDGET_EXCEEDED')
+    if _decisions is not None and key in _decisions:
+        with span('l1.solver.exact-decision-reuse'): return _decisions[key][1]
+    solver = z3.Solver(ctx=condition.ctx)
     solver.set(timeout=min(SOLVER_MS, remaining), random_seed=0)
     solver.add(condition)
-    result = solver.check()
+    with span('l1.solver.check.' + phase): result = solver.check()
     if result == z3.unknown:
-        raise Unsupported('L1_RELATION_SOLVER_UNKNOWN')
-    return result == z3.sat
+        exc = Unsupported('L1_RELATION_SOLVER_UNKNOWN')
+        exc.solver_diagnostic = {'phase':phase, 'reasonUnknown':solver.reason_unknown(),
+                                 'conditionIdentity':identity({'expression':solver.to_smt2()})}
+        raise exc
+    decision = result == z3.sat
+    if _decisions is not None and len(_decisions) < 1024 and len(text) <= 4096:
+        _decisions[key] = (condition,decision)
+    return decision
 
 
 def integer_op(op, args, bits):
@@ -172,9 +198,10 @@ def interface_supported(interface, object_contract=None):
         validate(object_contract, interface)
 
 
-def execute(facts, arguments, continuation, side, *, deadline=None, interface=None, object_contract=None):
+def execute(facts, arguments, continuation, side, *, deadline=None, interface=None, object_contract=None, _engine=None):
     import pypcode
-    def feasible(condition): return query(condition, deadline=deadline)
+    engine = _engine or QueryEngine(deadline)
+    def feasible(condition): return engine(condition, phase=side + '-execution')
     machine = facts['machine']
     if machine not in (62, 243) or not facts['linearByteDecodeComplete'] or facts['relocations']:
         raise Unsupported('L1_COMPLETE_RELOCATION_FREE_REGION_REQUIRED')
@@ -386,6 +413,7 @@ def prove(source_facts, target_facts, interface, *, object_contract=None):
         'asynchronousAndMicroarchitecturalEffectsClaimed': False}
     try:
         deadline = time.monotonic() + PROOF_SECONDS
+        engine = QueryEngine(deadline)
         interface_supported(interface, object_contract)
         args = [z3.BitVec('argument:' + str(i), 64) for i in range(len(interface['parameters']))]
         pairs = []
@@ -393,7 +421,7 @@ def prove(source_facts, target_facts, interface, *, object_contract=None):
             # Return addresses are related as continuations, not equal bytes
             # across ISAs. Independent symbols prevent accepting address leaks.
             continuation = z3.BitVec(side + ':valid-return-continuation', 64)
-            outcome = execute(facts, args, continuation, side, deadline=deadline, interface=interface, object_contract=object_contract)
+            outcome = execute(facts, args, continuation, side, deadline=deadline, interface=interface, object_contract=object_contract, _engine=engine)
             if outcome['abiFailure']:
                 result.update(status='failed', reasonCodes=['L1_FUNCTION_ABI_COUNTEREXAMPLE:' + side])
                 result['relationIdentity'] = identity(result)
@@ -405,11 +433,11 @@ def prove(source_facts, target_facts, interface, *, object_contract=None):
         if object_contract is not None:
             memory = a['memory']
             index = z3.BitVec('observable-byte-index',64)
-            mismatch = z3.Or(mismatch, *(z3.And(pa,pb,z3.BV2Int(index) < memory.sizes[name],
+            mismatch = z3.Or(mismatch, *(z3.And(pa,pb,memory.contains(name,index),
                 z3.Select(ma[name],index) != z3.Select(mb[name],index))
                 for pa,ma in a['effects'] for pb,mb in b['effects'] for name in ma
                 if memory.objects[name].get('observable',True)))
-        if query(z3.And(a['assumptions'], b['assumptions'], mismatch), deadline=deadline):
+        if engine(z3.And(a['assumptions'], b['assumptions'], mismatch), phase='final-relation'):
             result.update(status='failed', reasonCodes=['L1_FUNCTION_VALUE_COUNTEREXAMPLE'])
         else:
             result.update(status='verified', functionRelationVerified=True,
@@ -420,5 +448,6 @@ def prove(source_facts, target_facts, interface, *, object_contract=None):
         result['requiredPrivateStackBytes'] = [a['requiredPrivateStackBytes'], b['requiredPrivateStackBytes']]
     except Unsupported as exc:
         result['reasonCodes'] = [str(exc)]
+        if hasattr(exc,'solver_diagnostic'): result['solverDiagnostic'] = exc.solver_diagnostic
     result['relationIdentity'] = identity(result)
     return result

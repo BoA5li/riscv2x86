@@ -31,6 +31,28 @@ def expression(node, arguments, interface, depth=0):
     if len(args) != 2 or any(not z3.is_int(a) for a in args):
         raise Unsupported('L1_ENTRY_INTEGER_OPERANDS_REQUIRED')
     a, b = args
+    # Exact lowering ONLY for a typed argument compared with a constant.
+    # General mathematical arithmetic below retains non-wrapping Int semantics.
+    if op in ('eq','ne','lt','le','gt','ge'):
+        left,right = value; comparison = op
+        if set(left)=={'constant'} and set(right)=={'argument'}:
+            left,right = right,left
+            comparison = {'eq':'eq','ne':'ne','lt':'gt','le':'ge','gt':'lt','ge':'le'}[op]
+        if set(left)=={'argument'} and set(right)=={'constant'}:
+            index = left['argument']; constant = right['constant']; argument = arguments[index]
+            signed = interface['parameters'][index]['signed']; bits = argument.size()
+            low,high = (-(1 << (bits-1)),(1 << (bits-1))-1) if signed else (0,(1 << bits)-1)
+            if constant < low or constant > high:
+                checks = {'eq':False,'ne':True,'lt':high < constant,'le':high <= constant,
+                          'gt':low > constant,'ge':low >= constant}
+                return z3.BoolVal(checks[comparison])
+            bound = z3.BitVecVal(constant,bits)
+            checks = {'eq':lambda:argument==bound,'ne':lambda:argument!=bound,
+                      'lt':lambda:argument<bound if signed else z3.ULT(argument,bound),
+                      'le':lambda:argument<=bound if signed else z3.ULE(argument,bound),
+                      'gt':lambda:argument>bound if signed else z3.UGT(argument,bound),
+                      'ge':lambda:argument>=bound if signed else z3.UGE(argument,bound)}
+            return checks[comparison]()
     operations = {'add': lambda: a+b, 'subtract': lambda: a-b, 'multiply': lambda: a*b,
                   'eq': lambda: a == b, 'ne': lambda: a != b, 'lt': lambda: a < b,
                   'le': lambda: a <= b, 'gt': lambda: a > b, 'ge': lambda: a >= b,
