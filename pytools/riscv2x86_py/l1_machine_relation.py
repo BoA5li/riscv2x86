@@ -192,8 +192,8 @@ def interface_supported(interface, object_contract=None):
         from .l1_object_memory import validate
         validate(object_contract, interface)
     elif object_contract is not None:
-        from .l1_object_memory import validate, SCHEMA_V2
-        if object_contract.get('schemaVersion') != SCHEMA_V2:
+        from .l1_object_memory import validate, SCHEMA_V2, SCHEMA_V3
+        if object_contract.get('schemaVersion') not in (SCHEMA_V2,SCHEMA_V3):
             raise Unsupported('L1_OBJECT_CONTRACT_WITHOUT_POINTER_PARAMETERS')
         validate(object_contract, interface)
 
@@ -310,6 +310,8 @@ def execute(facts, arguments, continuation, side, *, deadline=None, interface=No
             returns.append((path, z3.BitVecVal(0, 64) if interface and interface['return']['kind'] == 'void'
                             else state.read(reg('RAX' if machine == 62 else 'a0'))))
             if memory is not None: memory.initialized_exit(state.initialized, z3.And(assumptions,path), feasible)
+            if memory is not None and memory.preservation_counterexample(state.public,z3.And(assumptions,path),feasible):
+                return {'abiFailure':False,'contractFailure':True,'returns':[],'assumptions':assumptions}
             effects.append((path, dict(state.public)))
             continue
         if code in ('LOAD', 'STORE'):
@@ -426,6 +428,10 @@ def prove(source_facts, target_facts, interface, *, object_contract=None):
                 result.update(status='failed', reasonCodes=['L1_FUNCTION_ABI_COUNTEREXAMPLE:' + side])
                 result['relationIdentity'] = identity(result)
                 return result
+            if outcome.get('contractFailure'):
+                result.update(status='failed',reasonCodes=['L1_FUNCTION_PRESERVATION_COUNTEREXAMPLE:'+side])
+                result['relationIdentity']=identity(result)
+                return result
             pairs.append(outcome)
         a, b = pairs
         mismatch = z3.Or(*(z3.And(pa, pb, va != vb)
@@ -433,7 +439,7 @@ def prove(source_facts, target_facts, interface, *, object_contract=None):
         if object_contract is not None:
             memory = a['memory']
             index = z3.BitVec('observable-byte-index',64)
-            mismatch = z3.Or(mismatch, *(z3.And(pa,pb,memory.contains(name,index),
+            mismatch = z3.Or(mismatch, *(z3.And(pa,pb,memory.observed(name,index),
                 z3.Select(ma[name],index) != z3.Select(mb[name],index))
                 for pa,ma in a['effects'] for pb,mb in b['effects'] for name in ma
                 if memory.objects[name].get('observable',True)))
@@ -443,7 +449,10 @@ def prove(source_facts, target_facts, interface, *, object_contract=None):
             result.update(status='verified', functionRelationVerified=True,
                           entryExitAndPreservationVerified=True,
                           publicMemoryEffectsAbsent=object_contract is None, allInputBitPatternsChecked=object_contract is None,
-                          declaredInputDomainChecked=True, publicObjectFinalBytesVerified=object_contract is not None)
+                          declaredInputDomainChecked=True, publicObjectFinalBytesVerified=object_contract is not None
+                              and a['memory'].regions is None)
+            if object_contract is not None and a['memory'].regions is not None:
+                result.update(declaredRegionEffectsVerified=True,preservationRegionsVerified=True)
         result['returnPathCounts'] = [len(a['returns']), len(b['returns'])]
         result['requiredPrivateStackBytes'] = [a['requiredPrivateStackBytes'], b['requiredPrivateStackBytes']]
     except Unsupported as exc:

@@ -48,11 +48,12 @@ def backend():
                 'errorType': type(exc).__name__}
 
 
-def object_origin(reference, facts):
+def object_origin(reference, facts, library_reference=None):
     """A name join alone cannot attach a compiled declaration to linked bytes."""
     from .l1_machine_relation import Unsupported
     d.verify_snapshot(reference)
-    raw = Path(reference['path']).read_bytes(); elf = d.parse(raw)
+    from .project_compile_context import read_content
+    raw = read_content(reference['path']); elf = d.parse(raw)
     candidates = [r for r in elf['staticSymbols'] if r['defined'] and r['type'] == 2
                   and r['name'] == facts['functionSymbol']]
     if elf['elfType'] != 1 or elf['machine'] != facts['machine'] or len(candidates) != 1:
@@ -73,7 +74,14 @@ def object_origin(reference, facts):
         for offset in range(rel[4], rel[4] + rel[5], rel[9]):
             place = struct.unpack_from('<Q', raw, offset)[0]
             if start <= place < start + size:
-                raise Unsupported('L1_OBJECT_TO_LINKED_RELOCATION_PROOF_REQUIRED')
+                if library_reference is None:
+                    raise Unsupported('L1_OBJECT_TO_LINKED_RELOCATION_PROOF_REQUIRED')
+                from .l1_link_correspondence import prove as correspondence
+                d.verify_snapshot(library_reference)
+                certificate=correspondence(raw,symbol,elf,facts,read_content(library_reference['path']))
+                return {'object':reference,'library':library_reference,'symbol':symbol,
+                        'linkedFunctionSubject':facts['functionSubject'],'correspondence':certificate,
+                        'scope':certificate['scope']}
     digest = d.identity(raw[section[4] + start:section[4] + start + size].hex())
     if size != facts['byteSize'] or digest != facts['codeDigest']:
         raise Unsupported('L1_OBJECT_TO_LINKED_CODE_CORRESPONDENCE_REQUIRED')
@@ -217,7 +225,7 @@ def derive(spec_path, inventory_ref, directory, *, run=False, entry_contracts=No
                         or candidates[0]['compilerLinkerName'] != selected['name']):
                     raise relation.Unsupported('L1_FUNCTION_MACHINE_DECLARATION_JOIN_REQUIRED')
                 pair[side] = machines.effective_region(candidates[0]['facts'])
-                origins[side] = object_origin(candidates[0]['object'], pair[side])
+                origins[side] = object_origin(candidates[0]['object'], pair[side], candidates[0]['library'])
             row['objectOrigins'] = origins
             valid, refs = _witness(spec, builds, selected, Path(directory) / ('function-%06d' % index), run=run)
             witnesses.extend(refs)

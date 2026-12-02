@@ -8,11 +8,21 @@ import z3
 
 SCHEMA = 'riscv2x86.l1-object-entry-contract.v1'
 SCHEMA_V2 = 'riscv2x86.l1-object-entry-contract.v2'
+SCHEMA_V3 = 'riscv2x86.l1-object-entry-contract.v3'
 MAX_BYTES = 4096
 
 
 def validate(contract, interface):
     from .l1_machine_relation import Unsupported
+    if isinstance(contract,dict) and contract.get('schemaVersion') == SCHEMA_V3:
+        if set(contract) != {'schemaVersion','objects','bindings','preconditions','regions'}:
+            raise Unsupported('L1_REGION_CONTRACT_INVALID')
+        if not isinstance(contract['objects'],list) or any(not isinstance(r,dict) or 'observable' in r for r in contract['objects']):
+            raise Unsupported('L1_REGION_OBJECT_INVALID')
+        normal = dict(contract, schemaVersion=SCHEMA_V2,
+                      objects=[dict(r,observable=True) for r in contract['objects']])
+        del normal['regions']
+        return _validate_v2(normal,interface)
     if isinstance(contract, dict) and contract.get('schemaVersion') == SCHEMA_V2:
         return _validate_v2(contract, interface)
     if (not isinstance(contract, dict) or set(contract) != {'schemaVersion', 'objects', 'bindings'}
@@ -92,7 +102,7 @@ class Memory:
         from .l1_machine_relation import Unsupported
         from .l1_contract_expressions import expression
         self.objects, self.bindings = validate(contract, interface)
-        self.v2 = contract['schemaVersion'] == SCHEMA_V2
+        self.v2 = contract['schemaVersion'] in (SCHEMA_V2,SCHEMA_V3)
         def math(value):
             result = z3.IntVal(value) if type(value) is int else expression(value, arguments, interface)
             if not z3.is_int(result): raise Unsupported('L1_ENTRY_SIZE_INTEGER_REQUIRED')
@@ -113,6 +123,30 @@ class Memory:
             if feasible(z3.And(domain, z3.Not(z3.And(self.offsets[i] >= 0,
                     self.offsets[i] < self.sizes[row['objectId']])))):
                 raise Unsupported('L1_POINTER_OBJECT_OFFSET_UNPROVED')
+        self.regions = None
+        if contract['schemaVersion'] == SCHEMA_V3:
+            rows=contract['regions']
+            if not isinstance(rows,list) or len(rows)>128:
+                raise Unsupported('L1_REGION_BUDGET_OR_LAYOUT_INVALID')
+            self.regions={name:[] for name in self.objects}
+            for row in rows:
+                if (not isinstance(row,dict) or set(row)!={'objectId','offsetBytes','bytes','mode'}
+                        or row['objectId'] not in self.objects or row['mode'] not in ('output','preserve','scratch')):
+                    raise Unsupported('L1_REGION_LAYOUT_INVALID')
+                name=row['objectId'];offset,length=math(row['offsetBytes']),math(row['bytes'])
+                legal=z3.And(offset>=0,length>0,offset+length<=self.sizes[name])
+                if feasible(z3.And(domain,z3.Not(legal))):
+                    raise Unsupported('L1_REGION_EXTENT_UNPROVED')
+                self.regions[name].append((row['mode'],offset,length))
+            for name,rows in self.regions.items():
+                index=z3.BitVec('region-layout:'+name,64)
+                masks=[self._range(index,o,n) for _,o,n in rows]
+                if feasible(z3.And(domain,self.contains(name,index),z3.Not(z3.Or(*masks)))):
+                    raise Unsupported('L1_REGION_COVERAGE_REQUIRED')
+                for i,a in enumerate(masks):
+                    for b in masks[i+1:]:
+                        if feasible(z3.And(domain,a,b)):
+                            raise Unsupported('L1_REGION_OVERLAP')
         self.bases = {name: z3.BitVec(side + ':object-base:' + name, 64) for name in self.objects}
         self.initial = {}; self.initialized = {}
         for name,row in self.objects.items():
@@ -154,6 +188,31 @@ class Memory:
                                      z3.ULE(self.bases[b]+z3.Int2BV(self.sizes[b],64),self.bases[a])))
         clauses += [z3.UGE(entry_sp,MAX_BYTES),z3.ULE(entry_sp,(1<<64)-1-caller_end)]
         self.assumptions = z3.And(*clauses)
+
+    @staticmethod
+    def _range(index,offset,length):
+        if z3.is_int_value(offset) and z3.is_int_value(length):
+            return z3.And(z3.UGE(index,offset.as_long()),z3.ULT(index,offset.as_long()+length.as_long()))
+        number=z3.BV2Int(index)
+        return z3.And(number>=offset,number<offset+length)
+
+    def observed(self,name,index):
+        if self.regions is None:
+            return self.contains(name,index) if self.objects[name].get('observable',True) else z3.BoolVal(False)
+        return z3.Or(*(self._range(index,o,n) for mode,o,n in self.regions[name] if mode!='scratch'))
+
+    def preserved(self,name,index):
+        return z3.BoolVal(False) if self.regions is None else z3.Or(*(
+            self._range(index,o,n) for mode,o,n in self.regions[name] if mode=='preserve'))
+
+    def preservation_counterexample(self,public,condition,feasible):
+        if self.regions is None:return False
+        for name in self.objects:
+            index=z3.BitVec('preserve-byte:'+name,64)
+            if feasible(z3.And(condition,self.preserved(name,index),
+                    z3.Select(public[name],index)!=z3.Select(self.initial[name],index))):
+                return True
+        return False
 
     def contains(self,name,offset,width=1):
         # Concrete extents are mathematical constants, not wrapping additions.
@@ -197,5 +256,5 @@ class Memory:
         for name,row in self.objects.items():
             if row.get('observable',True):
                 index = z3.BitVec('exit-initialized:' + name,64)
-                if feasible(z3.And(condition,self.contains(name,index),z3.Not(z3.Select(initialized[name],index)))):
+                if feasible(z3.And(condition,self.observed(name,index),z3.Not(z3.Select(initialized[name],index)))):
                     raise Unsupported('L1_OBSERVABLE_OBJECT_INITIALIZATION_UNPROVED')

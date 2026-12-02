@@ -3,8 +3,8 @@
 Only checker entry points enter these boundaries. There is no artifact/result
 validity cache. The complete package tree is freshly captured at both ends;
 changing sources, directory membership or loaded module origins rejects. Child
-checks share that single source identity while all their artifact checks remain
-live. External commands are forbidden inside a boundary.
+checks share that single source identity while their artifact checks consume owned input bytes;
+all captured paths and bytes are freshly rechecked at exit. External commands are forbidden inside a boundary.
 """
 from contextvars import ContextVar
 from functools import wraps
@@ -34,7 +34,9 @@ def readonly_check(function):
             before = verifier._fresh_current()
             token = _ACTIVE.set(before)
             try:
-                value = function(*args, **kwargs)
+                from .verification_inputs import input_boundary
+                with input_boundary():
+                    value = function(*args, **kwargs)
             finally:
                 _ACTIVE.reset(token)
                 verifier.compare(before, verifier._fresh_current())
