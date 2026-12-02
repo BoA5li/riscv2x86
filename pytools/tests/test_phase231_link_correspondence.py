@@ -59,7 +59,7 @@ def test_unrelocated_opcode_and_wrong_call_target_are_rejected(binary):
         object_origin(d.snapshot(obj),changed,d.snapshot(binary))
 
 
-def rv_images(tmp_path, *, relax=True, wrong_register=False):
+def rv_images(tmp_path, *, call_type=19, relax=True, wrong_register=False, wrong_target=False):
     # Minimal sectioned objects, exact relocation records, no compiler witness.
     def image(code,kind,relocations):
         names=b'\0.text\0.symtab\0.strtab\0.shstrtab\0.rela.text\0';strings=b'\0subject\0helper\0'
@@ -80,24 +80,34 @@ def rv_images(tmp_path, *, relax=True, wrong_register=False):
     original=bytes.fromhex('97000000e780000067800000')
     jal=(1<<12)|(1<<7)|0x6f
     if wrong_register:jal^=1<<7
+    if wrong_target:jal|=1<<21  # JAL displacement changes by two bytes.
     linked=jal.to_bytes(4,'little')+bytes.fromhex('67800000')
     obj=tmp_path/'rv.o';lib=tmp_path/'rv.so'
-    obj.write_bytes(image(original,1,[(0,19)]+([(0,51)] if relax else [])))
+    obj.write_bytes(image(original,1,[(0,call_type)]+([(0,51)] if relax else [])))
     lib.write_bytes(image(linked,3,[]))
     return obj,lib
 
 
-def test_rv_call_relaxation_has_checked_boundary_map(tmp_path):
-    obj,lib=rv_images(tmp_path);facts=m._derive_declared_region(lib.read_bytes(),'subject')
+@pytest.mark.parametrize('call_type',[18,19],ids=['CALL','CALL_PLT'])
+def test_rv_call_relaxation_has_checked_boundary_map(tmp_path,call_type):
+    obj,lib=rv_images(tmp_path,call_type=call_type);facts=m._derive_declared_region(lib.read_bytes(),'subject')
     cert=object_origin(d.snapshot(obj),facts,d.snapshot(lib))['correspondence']
+    assert {r['type'] for r in cert['relocationChecks']}=={call_type}
     assert cert['objectBytes']==12 and cert['linkedBytes']==8
     assert cert['instructionOffsetMap']==[[0,4096],[8,4100],[12,4104]]
 
 
-@pytest.mark.parametrize('options',[{'relax':False},{'wrong_register':True}])
-def test_unlicensed_relaxation_or_changed_link_register_cannot_pass(tmp_path,options):
-    obj,lib=rv_images(tmp_path,**options);facts=m._derive_declared_region(lib.read_bytes(),'subject')
-    with pytest.raises(Unsupported):object_origin(d.snapshot(obj),facts,d.snapshot(lib))
+@pytest.mark.parametrize('call_type',[18,19],ids=['CALL','CALL_PLT'])
+@pytest.mark.parametrize('options,reason',[
+    ({'relax':False},'L1_LINK_FUNCTION_LAYOUT_MISMATCH'),
+    ({'wrong_register':True},'L1_LINK_CALL_RELAXATION_REGISTER_MISMATCH'),
+    ({'wrong_target':True},'L1_LINK_TARGET_IDENTITY_REQUIRED'),
+])
+def test_unlicensed_relaxation_changed_register_or_target_cannot_pass(tmp_path,call_type,options,reason):
+    obj,lib=rv_images(tmp_path,call_type=call_type,**options)
+    facts=m._derive_declared_region(lib.read_bytes(),'subject')
+    with pytest.raises(Unsupported,match=reason):
+        object_origin(d.snapshot(obj),facts,d.snapshot(lib))
 
 
 def test_actual_rv_linker_relaxes_calls_and_relocates_branches_and_strings(tmp_path):
@@ -115,7 +125,11 @@ def test_actual_rv_linker_relaxes_calls_and_relocates_branches_and_strings(tmp_p
     facts=m._derive_declared_region(lib.read_bytes(),'subject')
     cert=object_origin(d.snapshot(obj),facts,d.snapshot(lib))['correspondence']
     kinds={r['type'] for r in cert['relocationChecks']}
-    assert kinds>={19,23,24} and kinds&{16,44}
+    # Toolchains may emit CALL or CALL_PLT for this call pseudoinstruction.
+    # Both must pass the production relocation/target/byte checker above.
+    assert {23,24} <= kinds, cert
+    assert kinds & {18,19}, cert
+    assert kinds & {16,44}, cert
     assert cert['objectBytes']>cert['linkedBytes']
 
 

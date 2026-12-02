@@ -1,0 +1,142 @@
+name: Phase 232 RISC-V call relocation compatibility
+on:
+  pull_request:
+    branches: [phase231-l1-region-and-evidence-dag]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - python: "3.10"
+            z3: "4.13.0.0"
+          - python: "3.12"
+            z3: "4.16.0.0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install -r requirements-legacy.txt "z3-solver==${{ matrix.z3 }}"
+      - name: Guide shell syntax
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import re
+          import subprocess
+          blocks = re.findall(r"```bash\n(.*?)\n```", Path("docs/phase232-riscv-call-relocation-compat.md").read_text(), re.S)
+          assert blocks
+          for block in blocks:
+              subprocess.run(["bash", "-n"], input=block, text=True, check=True)
+          PY
+      - name: Compile changed Python modules
+        env:
+          PYTHONPATH: pytools
+        run: python -m compileall -q pytools/riscv2x86_py experiment/analyze_program_machine.py experiment/verify_program_machine.py
+      - name: Original evaluator, compiler-instance joins and corpus regression
+        env:
+          PYTHONPATH: pytools
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: >-
+          python -m pytest -x -q -rs --junitxml=phase232-tests.xml
+          pytools/tests/test_phase230_l1_query_efficiency.py
+          pytools/tests/test_phase229_cache_boundary.py
+          pytools/tests/test_phase229_symbolic_domains.py
+          pytools/tests/test_phase229_api_contract_acquisition.py
+          pytools/tests/test_phase228_l1_objects_and_reuse.py
+          pytools/tests/test_phase228_original_contract_route.py
+          pytools/tests/test_phase227_l1_machine_relation.py
+          pytools/tests/test_phase227_original_l1_proofs.py
+          pytools/tests/test_phase226_l1_execution.py
+          pytools/tests/test_phase225_project_corpus.py
+          pytools/tests/test_native_project_campaign.py
+          pytools/tests/test_native_project_diagnostic.py
+          pytools/tests/test_phase224_frame_effects.py
+          pytools/tests/test_phase223_memory_premises.py
+          pytools/tests/test_phase222_mapped_regions.py
+          pytools/tests/test_phase221_value_and_range.py
+          pytools/tests/test_phase220_function_subjects.py
+          pytools/tests/test_phase219_call_contracts.py
+          pytools/tests/test_phase218_machine_exits.py
+          pytools/tests/test_phase217_machine_prerequisites.py
+          pytools/tests/test_program_machine_inventory.py
+          pytools/tests/test_phase216_content_verification.py
+          pytools/tests/test_native_elf_runtime.py
+          pytools/tests/test_native_captured_deployment.py
+          pytools/tests/test_phase215_execution_progress.py
+          pytools/tests/test_native_instance_applicability.py
+          pytools/tests/test_original_source_applicability.py
+          pytools/tests/test_phase200_scoped_queries.py
+          pytools/tests/test_l3_intent_requirements.py
+          pytools/tests/test_l3_provider_resolution.py
+          pytools/tests/test_phase214_comparison_contracts.py
+          pytools/tests/test_l2_program_evidence.py
+          pytools/tests/test_phase213_scoped_acquisition.py
+          pytools/tests/test_phase212_typed_shell.py
+          pytools/tests/test_automatic_l2_effect.py
+          pytools/tests/test_observer_shell_compatibility.py
+          pytools/tests/test_l2_provider_artifacts.py
+          pytools/tests/test_phase211_checked_program_evidence.py
+          pytools/tests/test_program_claim_consumption.py
+          pytools/tests/test_project_obligation_assessment.py
+          pytools/tests/test_native_original_evaluation.py
+          pytools/tests/test_phase210_original_assessment.py
+          pytools/tests/test_evaluation_runner.py
+          pytools/tests/test_phase209_api_preflight.py
+          pytools/tests/test_phase208_instance_accounting.py
+          pytools/tests/test_native_instance_erasure.py
+          pytools/tests/test_phase207_admission_ownership.py
+          pytools/tests/test_native_compiler_elimination.py
+          pytools/tests/test_phase206_execution_contracts.py
+          pytools/tests/test_phase199_context_obligations.py
+          pytools/tests/test_verification_session.py
+          pytools/tests/test_native_verifier_manifest.py
+          pytools/tests/test_l2_local_observation.py
+          pytools/tests/test_project_action_identity_reuse.py
+          pytools/tests/test_canonical_l2_operand.py
+          pytools/tests/test_l2_typed_entry.py
+          pytools/tests/test_native_project_l2_entry.py
+          pytools/tests/test_automatic_l2_authority.py
+          pytools/tests/test_automatic_l2_operand.py
+          pytools/tests/test_l2_scalar_authority.py
+          pytools/tests/test_dependency_observer_production.py
+          pytools/tests/test_native_original_api.py
+          pytools/tests/test_native_api_campaign.py
+          pytools/tests/test_native_project_evaluation.py
+          pytools/tests/test_phase231_input_snapshots.py
+          pytools/tests/test_phase231_l1_regions.py
+          pytools/tests/test_phase231_link_correspondence.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: phase232-regression-${{ matrix.python }}-${{ matrix.z3 }}
+          path: phase232-tests.xml
+          if-no-files-found: warn
+
+  cross-isa-function-proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-riscv64-linux-gnu
+          command -v riscv64-linux-gnu-gcc
+          command -v gcc
+      - run: python -m pip install -r requirements-legacy.txt
+      - name: Original candidate, actual RV64 and x86 builds, O0 O2 O3 function proof
+        env:
+          PYTHONPATH: pytools
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: >-
+          python -m pytest -q -rs
+          pytools/tests/test_phase227_l1_machine_relation.py::test_original_translation_candidate_cross_compiles_and_proves
+          pytools/tests/test_phase231_link_correspondence.py::test_actual_rv_linker_relaxes_calls_and_relocates_branches_and_strings
