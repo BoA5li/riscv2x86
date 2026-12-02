@@ -56,26 +56,27 @@ def query(condition, *, deadline=None, _decisions=None, phase='standalone'):
     from .verification_session import span
     remaining = SOLVER_MS if deadline is None else int((deadline - time.monotonic()) * 1000)
     if remaining <= 0: raise Unsupported('L1_RELATION_TIME_BUDGET_EXCEEDED')
-    # Full normalized expression text is an exact key (not a hash collision).
-    # Keep only small bounded decisions; misses always solve normally.
+    # Z3 AST identity includes declaration sorts and context, unlike SMT text
+    # with undeclared symbol names. Retain the AST to prevent ID recycling.
     condition = z3.simplify(condition)
-    key = condition.sexpr()
+    text = condition.sexpr()
+    key = (condition.ctx, condition.get_id())
     remaining = SOLVER_MS if deadline is None else int((deadline - time.monotonic()) * 1000)
     if remaining <= 0: raise Unsupported('L1_RELATION_TIME_BUDGET_EXCEEDED')
     if _decisions is not None and key in _decisions:
-        with span('l1.solver.exact-decision-reuse'): return _decisions[key]
-    solver = z3.Solver()
+        with span('l1.solver.exact-decision-reuse'): return _decisions[key][1]
+    solver = z3.Solver(ctx=condition.ctx)
     solver.set(timeout=min(SOLVER_MS, remaining), random_seed=0)
     solver.add(condition)
     with span('l1.solver.check.' + phase): result = solver.check()
     if result == z3.unknown:
         exc = Unsupported('L1_RELATION_SOLVER_UNKNOWN')
         exc.solver_diagnostic = {'phase':phase, 'reasonUnknown':solver.reason_unknown(),
-                                 'conditionIdentity':identity({'expression':key})}
+                                 'conditionIdentity':identity({'expression':solver.to_smt2()})}
         raise exc
     decision = result == z3.sat
-    if _decisions is not None and len(_decisions) < 1024 and len(key) <= 4096:
-        _decisions[key] = decision
+    if _decisions is not None and len(_decisions) < 1024 and len(text) <= 4096:
+        _decisions[key] = (condition,decision)
     return decision
 
 

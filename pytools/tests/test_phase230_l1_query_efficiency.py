@@ -66,3 +66,18 @@ def test_unknown_diagnostic_reaches_original_function_result(tmp_path,monkeypatc
     assert result['status']=='inconclusive' and not result['functionRelationVerified']
     assert result['solverDiagnostic']['phase']=='source-execution'
     assert 'reasonUnknown' in result['solverDiagnostic']
+
+
+def test_reuse_key_preserves_symbol_sorts_and_contexts():
+    engine=relation.QueryEngine(time.monotonic()+10)
+    a,b=z3.Ints('same_a same_b')
+    integer=a==b
+    a,b=z3.Reals('same_a same_b')
+    real=a==b
+    assert integer.sexpr()==real.sexpr()
+    assert engine(integer,phase='integer')
+    assert engine(real,phase='real')
+    assert len(engine.decisions)==2
+    context=z3.Context()
+    a,b=z3.Ints('same_a same_b',ctx=context)
+    assert not engine(z3.And(a<b,b<a+1),phase='other-context')
