@@ -703,6 +703,14 @@ def validation_runtime_registry_from_dict(
             from .l3_provider_resolution import build_l3_capability_registry_validator
             validators[level] = build_l3_capability_registry_validator(raw_descriptor["config"], factories)
             continue
+        if runner_type == "compiler-interface":
+            if (level is not ValidationLevel.L2 or schema_version != VALIDATION_RUNTIME_REGISTRY_SCHEMA
+                    or set(raw_descriptor) != {"type", "config"}
+                    or not isinstance(raw_descriptor["config"], Mapping)):
+                raise ValueError("compiler interface validation requires an L2 descriptor in registry v2")
+            from .l2_compiler_interface import factory
+            validators[level] = factory(raw_descriptor["config"])
+            continue
         if runner_type == "requirement-driven":
             if level is not ValidationLevel.L2 or schema_version != VALIDATION_RUNTIME_REGISTRY_SCHEMA:
                 raise ValueError("requirement-driven validation is only supported for L2 in registry v2")

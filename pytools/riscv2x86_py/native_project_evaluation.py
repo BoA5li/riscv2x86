@@ -551,7 +551,7 @@ def factory(config):
     return validator
 
 
-def request_payload(spec_path, output, applicability_path=None, *, api_l2_result=None, api_entry_request=None, l3_registry=None, l1_function_contracts=None, _finite_l1=True):
+def request_payload(spec_path, output, applicability_path=None, *, api_l2_result=None, api_entry_request=None, l3_registry=None, l1_function_contracts=None, _finite_l1=True, _interface_l2=True):
     """Produce a real ORIGINAL EvaluationRequest; no manually fabricated template."""
     from .evaluation import EVALUATION_REQUEST_SCHEMA, evaluation_request_from_dict
     from .translation_validation import validation_plan_from_dict, target_environment_from_dict
@@ -607,12 +607,18 @@ def request_payload(spec_path, output, applicability_path=None, *, api_l2_result
     if l1_function_contracts is not None:
         if applicability_path is None: raise ValueError('PROJECT_FUNCTION_CONTRACTS_REQUIRE_L1_APPLICABILITY')
         raw['runtimeRegistryTemplate']['validators']['L1']['config']['l1FunctionContracts'] = d.snapshot(l1_function_contracts)
-    from .native_project_l2 import planning_descriptor
-    from .l2_eligibility import classify_l2_requirements
-    requirements = classify_l2_requirements(d.read(translation['report']['path']))
-    raw['runtimeRegistryTemplate']['validators']['L2'] = planning_descriptor(
-        root / 'l2-requirements.json', translation['report']['path'],
-        '${REPLAY_DIR}/${ATTEMPT_ID}-project-L2-plan.json')
+    from . import l2_compiler_interface as interface
+    report = d.read(translation['report']['path'])
+    if _interface_l2 and api_entry_request is None and api_l2_result is None:
+        requirements = interface.requirements(report)
+        raw['runtimeRegistryTemplate']['validators']['L2'] = interface.descriptor()
+    else:
+        from .native_project_l2 import planning_descriptor
+        from .l2_eligibility import classify_l2_requirements
+        requirements = classify_l2_requirements(report)
+        raw['runtimeRegistryTemplate']['validators']['L2'] = planning_descriptor(
+            root / 'l2-requirements.json', translation['report']['path'],
+            '${REPLAY_DIR}/${ATTEMPT_ID}-project-L2-plan.json')
     if api_entry_request is not None:
         if applicability_path is None or api_l2_result is not None:
             raise ValueError('PROJECT_TYPED_ENTRY_SINGLE_AUTHORITY_REQUIRED')
@@ -636,14 +642,16 @@ def request_payload(spec_path, output, applicability_path=None, *, api_l2_result
         raw['runtimeRegistryTemplate']['validators']['L2'] = d.read(l2['registryDescriptor']['path'])
     from .native_project_intent import contracts as intent_contracts
     intent_manifest, intent_routing, l3_descriptor = intent_contracts(
-        d.read(translation['report']['path']), spec['projectEvaluationIdentity'], l3_registry)
+        report, spec['projectEvaluationIdentity'], l3_registry)
     if intent_routing['L3Requested']:
         plan_value['profile'] = 'microarch'
         plan_value['experimentContractId'] = 'resolved-per-fragment'
         raw['runtimeRegistryTemplate']['validators']['L3'] = l3_descriptor
-    from .native_project_comparison import contract
-    l2_config = raw['runtimeRegistryTemplate']['validators']['L2']['config']
-    l2_config['comparisonContract'] = contract(spec_path, spec['projectEvaluationIdentity'], l2_config)
+    l2_descriptor = raw['runtimeRegistryTemplate']['validators']['L2']
+    if l2_descriptor['type'] == 'requirement-driven':
+        from .native_project_comparison import contract
+        l2_config = l2_descriptor['config']
+        l2_config['comparisonContract'] = contract(spec_path, spec['projectEvaluationIdentity'], l2_config)
     evaluation_request_from_dict(raw); validation_plan_from_dict(plan_value); target_environment_from_dict(env_value)
     return {'validation-plan.json': plan_value, 'environment.json': env_value,
             'l2-requirements.json': requirements, 'l3-requirements.json': intent_manifest,
@@ -667,8 +675,12 @@ def check_request(path, spec_path, applicability_path=None, *, api_l2_result=Non
     stored=d.read(path)
     from .l1_process_assessment import POLICY
     finite=stored['runtimeRegistryTemplate']['validators']['L1']['config'].get('l1Policy')==POLICY
+    from .l2_compiler_interface import VALIDATOR
+    interface_l2 = stored['runtimeRegistryTemplate']['validators']['L2']['type'] == VALIDATOR
     expected = request_payload(spec_path, path.parent, applicability_path, api_l2_result=api_l2_result,
-                               api_entry_request=api_entry_request, l3_registry=l3_registry, l1_function_contracts=l1_function_contracts, _finite_l1=finite)
+                               api_entry_request=api_entry_request, l3_registry=l3_registry,
+                               l1_function_contracts=l1_function_contracts, _finite_l1=finite,
+                               _interface_l2=interface_l2)
     for name, value in expected.items():
         # These are exclusively generated contracts, so their original byte
         # representation is known. Do not lose companion-file mutations when

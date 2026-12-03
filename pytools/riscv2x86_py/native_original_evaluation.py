@@ -102,6 +102,17 @@ def contracts(request_path):
                 d.verify_snapshot(app_snapshot)
                 if app['project'] != d.snapshot(path): raise ValueError('ORIGINAL_APPLICABILITY_PROJECT_MISMATCH')
                 refs['applicability:' + level] = app_snapshot
+    from . import l2_compiler_interface as interface_l2
+    if interface_l2.enabled(request):
+        descriptor = request.runtime_registry_template['validators']['L2']
+        if descriptor != interface_l2.descriptor():
+            raise ValueError('ORIGINAL_INTERFACE_L2_DESCRIPTOR_MISMATCH')
+        report = Path(request.translated_report)
+        manifest = Path(request_path).parent / 'l2-requirements.json'
+        if d.read(manifest) != interface_l2.requirements(d.read(report)):
+            raise ValueError('ORIGINAL_INTERFACE_L2_REQUIREMENTS_MISMATCH')
+        refs['projectCompilerInterfaceRequirements'] = d.snapshot(manifest)
+        refs['projectCompilerInterfaceReport'] = d.snapshot(report)
     native_requirements = original._native_l2_requirements(request, Path(request.translated_report))
     if native_requirements is not None:
         config = request.runtime_registry_template['validators']['L2']['config']
@@ -160,7 +171,17 @@ def summary(result):
                     detail = json.loads(layer['detail'])
                     assessment = detail.get('obligationAssessment'); machine_inventory = detail.get('machineInventory')
                 except (ValueError, TypeError, AttributeError): pass
-        rows.append({'machineInventory': machine_inventory, 'obligationAssessment': assessment, 'attemptArtifactId': attempt['attemptArtifactId'],
+        interface = {}
+        for layer in layers:
+            if layer['level'] == 'L2':
+                try:
+                    detail = json.loads(layer['detail'])
+                except (ValueError, TypeError):
+                    continue
+                from .l2_compiler_interface import RESULT
+                if isinstance(detail, dict) and detail.get('schemaVersion') == RESULT:
+                    interface['compilerInterface'] = detail
+        rows.append({**interface, 'machineInventory': machine_inventory, 'obligationAssessment': assessment, 'attemptArtifactId': attempt['attemptArtifactId'],
                      'fragmentId': attempt['fragmentId'],
                      'translationOutcome': attempt['translationOutcome'],
                      'status': attempt['status'], 'reasonCodes': attempt['reasonCodes'],
@@ -209,6 +230,32 @@ def check_original_result(result, request, work):
     summary(result)
     check_project_machine_inventory(result, request, work)
     check_typed_l2_records(result, request, work)
+    from . import l2_compiler_interface as interface_l2
+    if interface_l2.enabled(request):
+        check_interface_l2_records(result, request, Path(work))
+
+
+def check_interface_l2_records(result, request, work):
+    """Rederive interface results from the candidate tree without running either binary."""
+    from . import l2_compiler_interface as interface
+    from .l2_provider_artifacts import raw_result
+    from .translation_validation import translation_artifact_from_dict, ValidationLevel
+    for attempt in result['attempts']:
+        layers = (attempt.get('validation') or {}).get('layers', [])
+        for layer in layers:
+            if layer['level'] != 'L2':
+                continue
+            artifact = translation_artifact_from_dict(attempt['translationArtifact'])
+            actual = interface.factory({
+                'workDirectory': str(work), 'sourceRoot': request.source_root,
+                'reportPath': request.translated_report, 'archivePath': request.attempt_archive,
+                'findingId': attempt['findingId'], 'attemptId': attempt['attemptArtifactId'],
+            })(level=ValidationLevel.L2, translation_artifact=artifact)
+            if raw_result(actual) != layer:
+                raise ValueError('ORIGINAL_INTERFACE_L2_RESULT_MISMATCH')
+    link = result['translationEvaluationLink']
+    if link and link != original._translation_evaluation_linkage(request, work, result['attempts']):
+        raise ValueError('ORIGINAL_INTERFACE_L2_LINKAGE_MISMATCH')
 
 
 def check_typed_l2_records(result, request, work):

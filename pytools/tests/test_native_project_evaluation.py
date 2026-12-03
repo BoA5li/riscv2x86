@@ -122,7 +122,7 @@ def test_l1_collects_both_processes_with_original_comparator_and_cannot_approve(
     assert (root / 'observed/case-000000/target/stderr.log').is_file()
 
 
-def test_request_producer_resolves_original_l2_requirements_without_runtime(toy_project, monkeypatch):
+def test_request_producer_binds_compiler_interface_l2_without_runtime(toy_project, monkeypatch):
     root, _, spec, _ = toy_project
     run = d.read(spec['run']['path']); translation = d.read(run['translation']['path'])
     report = root / 'request-report.json'; p.write(report, {'findings': []})
@@ -139,13 +139,18 @@ def test_request_producer_resolves_original_l2_requirements_without_runtime(toy_
     parsed = evaluation.original.load_evaluation_request(request)
     assert parsed.validation_unit == 'program'
     assert set(parsed.runtime_registry_template['validators']) == {'L0', 'L1', 'L2'}
-    assert parsed.runtime_registry_template['validators']['L2']['config']['providers'] == []
+    from riscv2x86_py import l2_compiler_interface as interface
+    assert parsed.runtime_registry_template['validators']['L2'] == interface.descriptor()
+    manifest = request.parent / 'l2-requirements.json'
+    assert d.read(manifest) == interface.requirements({'findings': []})
     assert '${SOURCE_PATH}' in parsed.source_build.command
     assert parsed.runtime_registry_template['validators']['L0']['type'] == 'original-captured-project'
     assert '${WORK_DIR}' in parsed.runtime_registry_template['validators']['L1']['config']['workDirectory']
     refs, plan = evaluation.contracts(request)
     assert plan.required_levels[-1] is ValidationLevel.L2
     assert refs['projectSpec:L0'] == refs['projectSpec:L1'] == d.snapshot(specfile)
+    assert refs['projectCompilerInterfaceRequirements'] == d.snapshot(manifest)
+    assert refs['projectCompilerInterfaceReport'] == d.snapshot(report)
     specfile.write_text(specfile.read_text() + ' ')
     with pytest.raises(ValueError): d.verify_snapshot(refs['projectSpec:L0'])
 

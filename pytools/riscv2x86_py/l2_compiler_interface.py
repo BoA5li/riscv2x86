@@ -1,0 +1,181 @@
+"""Check the compiler-facing contract of the actual materialized candidate."""
+import json
+from pathlib import Path
+
+from .candidate_materialization import (
+    _digest_bytes, _insert_headers, load_candidate_artifact_manifest,
+)
+from .l2_effect_proof import L2_EFFECT_PROOF_SCHEMA, identity, shell_relation_from_dict
+from .translation_artifact_binding import translation_artifact_from_approval
+from .translation_attempt import load_translation_attempt_archive
+from .translation_validation import ValidationLayerResult, ValidationLevel
+from .validation_status import ValidationStatus
+
+VALIDATOR = "compiler-interface"
+REQUIREMENTS = "riscv2x86.l2-compiler-interface-requirements.v1"
+RESULT = "riscv2x86.l2-compiler-interface-result.v1"
+EMITTED = {"emitted", "strengthened", "functional_fallback"}
+
+
+def requirements(report):
+    rows = []
+    for index, finding in enumerate(report["findings"]):
+        fragment = finding.get("fragment") or {}
+        fragment_id = fragment.get("id", "")
+        emitted = finding.get("translationOutcome") in EMITTED
+        checks = []
+        if emitted:
+            if fragment.get("inputs") or fragment.get("outputs"):
+                checks.append("operand_interface")
+            checks.append("compiler_visibility")
+            if (fragment.get("hasAsmGoto") or fragment.get("gotoLabels")
+                    or fragment.get("hasExternalControlFlow")):
+                checks.append("c_continuation")
+        row = {
+            "findingId": f"finding:{index}:{fragment_id}",
+            "fragmentId": fragment_id,
+            "disposition": "required" if emitted else "not_applicable",
+            "reasonCodes": [] if emitted else ["l2.interface.no-translated-candidate"],
+            "requiredChecks": checks,
+        }
+        rows.append(dict(row, requirementIdentity=identity(row)))
+    return {"schemaVersion": REQUIREMENTS, "requirements": rows}
+
+
+def descriptor():
+    return {"type": VALIDATOR, "config": {
+        "reportPath": "${TRANSLATED_REPORT}", "archivePath": "${ATTEMPT_ARCHIVE}",
+        "sourceRoot": "${SOURCE_ROOT}", "workDirectory": "${WORK_DIR}",
+        "findingId": "${FINDING_ID}", "attemptId": "${ATTEMPT_ID}",
+    }}
+
+
+def enabled(request):
+    return request.runtime_registry_template.get("validators", {}).get("L2", {}).get(
+        "type") == VALIDATOR
+
+
+def _check_edit(manifest, attempts, edit, source_root, staging):
+    """Reconstruct the edited file from source bytes and archived replacements."""
+    before = (source_root / edit.relative_path).read_bytes()
+    after = (staging / edit.relative_path).read_bytes()
+    file_edits = sorted((row for row in manifest.edits if row.relative_path == edit.relative_path),
+                        key=lambda row: row.begin_offset)
+    parts = []
+    end = 0
+    for row in file_edits:
+        candidate = attempts[row.attempt_artifact_id]
+        if (row.begin_offset < end or row.end_offset > len(before)
+                or row.finding_id != candidate.finding_id
+                or row.candidate_replacement_digest != candidate.candidate_replacement_digest
+                or row.source_slice_digest != _digest_bytes(before[row.begin_offset:row.end_offset])):
+            raise ValueError("l2.interface.source-edit-binding-mismatch")
+        parts.extend((before[end:row.begin_offset], candidate.candidate_replacement.encode("utf-8")))
+        end = row.end_offset
+    parts.append(before[end:])
+    headers = tuple(sorted({header for row in file_edits for header in row.required_headers}))
+    expected = _insert_headers(b"".join(parts), headers)
+    if (edit.before_file_digest != _digest_bytes(before)
+            or edit.after_file_digest != _digest_bytes(after)
+            or expected != after):
+        raise ValueError("l2.interface.materialized-edit-mismatch")
+
+
+def factory(config):
+    if set(config) != set(descriptor()["config"]):
+        raise ValueError("l2.interface.invalid-config")
+
+    def validate(*, level, translation_artifact, **_):
+        if level is not ValidationLevel.L2:
+            raise ValueError("l2.interface.invalid-level")
+        work = Path(config["workDirectory"])
+        report_path = Path(config["reportPath"])
+        source_root = Path(config["sourceRoot"])
+        report_bytes = report_path.read_bytes()
+        report = json.loads(report_bytes)
+        archive = load_translation_attempt_archive(config["archivePath"])
+        attempts = {item.artifact_id: item for item in archive.attempts}
+        attempt = attempts[config["attemptId"]]
+        index = int(attempt.finding_id.split(":", 2)[1])
+        finding = report["findings"][index]
+        requirement = requirements(report)["requirements"][index]
+        manifest = load_candidate_artifact_manifest(work / "candidate-artifact-manifest.json")
+        edits = [row for row in manifest.edits if row.attempt_artifact_id == attempt.artifact_id]
+        approval = finding.get("approvalArtifact") or {}
+        status = ValidationStatus.INCONCLUSIVE
+        reasons = []
+        shell_identity = ""
+        facts_raw = approval.get("l2EffectProofFacts")
+        try:
+            if (requirement["findingId"] != config["findingId"]
+                    or attempt.finding_id != requirement["findingId"]
+                    or requirement["fragmentId"] != translation_artifact.fragment_id
+                    or manifest.attempt_archive_id != archive.archive_id
+                    or manifest.translated_report_digest != _digest_bytes(report_bytes)
+                    or len(edits) != 1):
+                raise ValueError("l2.interface.subject-binding-mismatch")
+            _check_edit(manifest, attempts, edits[0], source_root, work / "candidate-staging")
+            if approval.get("shellSemanticsPreserved") is not None:
+                from .translate import _approval_digest
+                from .l2_semantic_profile import profile_from_finding
+                profile = profile_from_finding(finding) if finding.get("l2SemanticProfile") else None
+                approved = translation_artifact_from_approval(attempt, approval, profile)
+                if approved != translation_artifact:
+                    raise ValueError("l2.interface.approval-binding-mismatch")
+                fragment = finding["fragment"]
+                source_text = finding["rawSourceText"]
+                if not approval.get("sourceSliceDigest") or not approval.get("replacementDigest"):
+                    raise ValueError("l2.interface.approved-source-or-replacement-unavailable")
+                if (edits[0].source_slice_digest != _digest_bytes(source_text.encode("utf-8"))
+                        or approval["sourceSliceDigest"] != _approval_digest(source_text)
+                        or approval["replacementDigest"] != _approval_digest(
+                            attempt.candidate_replacement)):
+                    raise ValueError("l2.interface.approved-source-or-replacement-mismatch")
+            if approval.get("shellSemanticsPreserved") is False:
+                status = ValidationStatus.FAILED
+                reasons.append("l2.interface.shell-not-preserved")
+            elif approval.get("shellSemanticsPreserved") is not True or not facts_raw:
+                reasons.append("l2.interface.proof-unavailable")
+            else:
+                facts = dict(facts_raw)
+                if (facts.pop("factsIdentity", None) != identity(facts)
+                        or facts.get("schemaVersion") != L2_EFFECT_PROOF_SCHEMA
+                        or facts.get("fragmentId") != approved.fragment_id
+                        or facts.get("proofIdentity") != approved.proof_identity
+                        or facts.get("planIdentity") != approved.translation_plan_id
+                        or facts.get("constraintIdentity") != approved.constraint_id
+                        or facts.get("rendererContractIdentity") != approval.get("rendererContractIdentity")):
+                    raise ValueError("l2.interface.proof-binding-mismatch")
+                shell = shell_relation_from_dict(facts.get("shellRelation"))
+                if not shell.complete:
+                    reasons.append("l2.interface.proof-incomplete")
+                elif (not shell.compiler_visibility_preserved
+                      or not shell.volatile_placement_preserved
+                      or not shell.cc_clobber_preserved
+                      or not shell.continuation_preserved
+                      or ("memory" in fragment.get("clobbers", []) and not shell.memory_clobber_preserved)):
+                    status = ValidationStatus.FAILED
+                    reasons.append("l2.interface.shell-relation-conflict")
+                else:
+                    status = ValidationStatus.VERIFIED
+                    shell_identity = identity(shell.to_dict())
+        except (KeyError, TypeError, ValueError, OSError) as exc:
+            reasons.append(str(exc) if str(exc).startswith("l2.interface.")
+                           else "l2.interface.evidence-invalid")
+        body = {
+            "schemaVersion": RESULT,
+            "fragmentId": requirement["fragmentId"],
+            "findingId": attempt.finding_id,
+            "attemptId": attempt.artifact_id,
+            "requirementIdentity": requirement["requirementIdentity"],
+            "checks": [{"property": name, "status": status.value}
+                       for name in requirement["requiredChecks"]],
+            "status": status.value,
+            "scope": "compiler-and-c-interface",
+            "reasonCodes": reasons,
+            "candidateManifestId": manifest.manifest_id,
+            "shellRelationIdentity": shell_identity,
+        }
+        return ValidationLayerResult(level, status, identity(body), json.dumps(body, sort_keys=True))
+
+    return validate

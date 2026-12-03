@@ -23,6 +23,7 @@ from .translation_attempt import (
 )
 from .l2_dimensions import L2ClaimScope, L2DimensionStatus, parse_l2_dimensions
 from .l2_results import L2FragmentResult
+from . import l2_compiler_interface as interface_l2
 from .joint_validation_operation import operation as joint_operation
 from .l2_program_results import (
     aggregate_observation_identity,
@@ -535,7 +536,11 @@ def _native_l3_requirements(request, report_path):
     template = getattr(request, 'runtime_registry_template', {})
     if not isinstance(template, Mapping) or 'L3' not in template.get('validators', {}):
         return None
-    if _native_l2_requirements(request, report_path) is None:
+    validators = template['validators']
+    native_interface = interface_l2.enabled(request) and all(
+        validators.get(level, {}).get('type') == 'original-captured-project'
+        for level in ('L0', 'L1'))
+    if not native_interface and _native_l2_requirements(request, report_path) is None:
         return None
     from .l3_intent_requirements import classify_l3_requirements
     return classify_l3_requirements(json.loads(report_path.read_text(encoding='utf-8'))).to_dict()
@@ -863,6 +868,7 @@ def run_evaluation(
         attempt_variables = dict(variables)
         attempt_variables.update({"ATTEMPT_ID": attempt.artifact_id,
                                   "FRAGMENT_ID": attempt.fragment_id,
+                                  "FINDING_ID": attempt.finding_id,
                                   "TRANSLATION_ID": translation.identity})
         registry_replay = replay / (attempt.artifact_id.replace(":", "-") + "-registry.json")
         try:
@@ -1124,8 +1130,12 @@ def _translation_evaluation_linkage(
     report_path = _path(request.translated_report, work)
     archive_path = _path(request.attempt_archive, work)
     l2_path = report_path.with_name(report_path.name + ".l2-requirements.json")
-    l2_requirements = _native_l2_requirements(request, report_path)
-    if l2_requirements is None and l2_path.is_file():
+    static_l2 = interface_l2.enabled(request)
+    l2_requirements = (
+        interface_l2.requirements(json.loads(report_path.read_bytes()))
+        if static_l2 and report_path.is_file() else _native_l2_requirements(request, report_path)
+    )
+    if l2_requirements is None and l2_path.is_file() and not static_l2:
         from .requirement_staging import read_staged_requirements
         l2_requirements = read_staged_requirements(report_path)["l2"]
     l3_path = report_path.with_name(report_path.name + ".l3-requirements.json")
@@ -1215,7 +1225,16 @@ def _translation_evaluation_linkage(
                 if isinstance(layer, Mapping) and layer.get("level") == "L2"
             ), None)
             parsed_l2: L2FragmentResult | None = None
-            if isinstance(l2_layer, Mapping):
+            interface_result = None
+            if static_l2 and isinstance(l2_layer, Mapping):
+                interface_result = json.loads(str(l2_layer["detail"]))
+                if (interface_result["schemaVersion"] != interface_l2.RESULT
+                        or interface_result["findingId"] != finding_id
+                        or interface_result["status"] != l2_layer["status"]
+                        or interface_result["requirementIdentity"] != requirement["requirementIdentity"]
+                        or interface_l2.identity(interface_result) != l2_layer["evidenceIdentity"]):
+                    raise ValueError("l2.interface.linkage-mismatch")
+            elif isinstance(l2_layer, Mapping):
                 try:
                     detail = json.loads(str(l2_layer.get("detail", "")))
                     if not isinstance(detail, Mapping):
@@ -1237,7 +1256,10 @@ def _translation_evaluation_linkage(
                     parsed_l2 = None
             if parsed_l2 is not None:
                 parsed_l2_results[fragment_id] = parsed_l2
-            if has_l2_requirement_manifest:
+            if static_l2 and request.selected_attempt_ids and final.get(
+                    "attemptArtifactId") not in request.selected_attempt_ids:
+                l2_required, l2_status = False, "not_run"
+            elif has_l2_requirement_manifest:
                 # A stale/incomplete requirement manifest must not silently remove
                 # a translated fragment from the program-level L2 denominator.
                 l2_required = candidate_outcome and requirement_disposition != "not_applicable"
@@ -1245,6 +1267,8 @@ def _translation_evaluation_linkage(
                     l2_status = "inconclusive"
                 elif not l2_required:
                     l2_status = "not_applicable"
+                elif interface_result is not None:
+                    l2_status = interface_result["status"]
                 elif parsed_l2 is not None:
                     l2_status = parsed_l2.status.value
                 else:
@@ -1255,6 +1279,7 @@ def _translation_evaluation_linkage(
                     parsed_l2.status.value if parsed_l2 is not None else "not_run"
                 )
             l2_evidence = (
+                str(l2_layer["evidenceIdentity"]) if interface_result is not None else
                 parsed_l2.evidence_identity if parsed_l2 is not None else ""
             )
             uncovered_effects = tuple(sorted({
@@ -1283,6 +1308,9 @@ def _translation_evaluation_linkage(
                 "uncoveredObservableEffects": list(uncovered_effects),
                 "programExecutionEvidenceIdentities": [],
             }
+            if static_l2:
+                member["requiredChecks"] = requirement.get("requiredChecks", []) if requirement else []
+                member["compilerInterfaceResult"] = interface_result
             l2_member_results.append(member)
             findings.append({
                 "findingId": finding_id,
@@ -1378,6 +1406,18 @@ def _translation_evaluation_linkage(
         "not_run" if not has_l2_requirement_manifest and not required_l2_members
         else l2_group.status.value
     )
+    if static_l2:
+        statuses = [row["status"] for row in required_l2_members]
+        if "failed" in statuses:
+            l2_group_status = "failed"
+        elif not statuses:
+            l2_group_status = "not_applicable"
+        elif all(status == "verified" for status in statuses):
+            l2_group_status = "verified"
+        elif all(status == "not_run" for status in statuses):
+            l2_group_status = "not_run"
+        else:
+            l2_group_status = "inconclusive"
     evidence_by_fragment = {
         fragment_id: sorted({
             evidence.execution_identity for evidence in program_execution_evidence
@@ -1406,9 +1446,9 @@ def _translation_evaluation_linkage(
         "attemptArchivePath": request.attempt_archive,
         "attemptArchiveDigest": _digest_file(archive_path) if archive_path.is_file() else "",
         "l2RequirementManifestPath": (
-            l2_path.relative_to(work).as_posix() if l2_path.is_file() else ""
+            l2_path.relative_to(work).as_posix() if not static_l2 and l2_path.is_file() else ""
         ),
-        "l2RequirementManifestDigest": _digest_file(l2_path) if l2_path.is_file() else "",
+        "l2RequirementManifestDigest": _digest_file(l2_path) if not static_l2 and l2_path.is_file() else "",
         "l2Requirements": l2_requirements,
         "l3RequirementManifestPath": (
             l3_path.relative_to(work).as_posix() if l3_path.is_file() else ""
@@ -1445,7 +1485,7 @@ def _translation_evaluation_linkage(
                 "executionSampleCount": (
                     l2_group.execution_sample_count if level == "L2" else 0
                 ),
-                "l2GroupResult": l2_group.to_dict() if level == "L2" else None,
+                "l2GroupResult": l2_group.to_dict() if level == "L2" and not static_l2 else None,
             }
             for level in ("L1", "L2")
         ]),

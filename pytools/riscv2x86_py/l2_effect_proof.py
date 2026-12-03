@@ -192,6 +192,27 @@ def _tuple_strings(value, key):
     return result
 
 
+def shell_relation_from_dict(shell: object) -> ShellRelationFact:
+    if not isinstance(shell, Mapping): raise ValueError("shellRelation is invalid")
+    if set(shell) != {"operandModes", "constraints", "earlyClobbers", "tiedOperands",
+                      "memoryClobberPreserved", "ccClobberPreserved",
+                      "volatilePlacementPreserved", "continuationPreserved",
+                      "compilerVisibilityPreserved", "complete"}:
+        raise ValueError("shell relation fields are incomplete or unknown")
+    early = shell.get("earlyClobbers")
+    if not isinstance(early, list) or not all(isinstance(x, int) and not isinstance(x, bool) for x in early):
+        raise ValueError("earlyClobbers is invalid")
+    return ShellRelationFact(
+        _tuple_strings(shell, "operandModes"), _tuple_strings(shell, "constraints"),
+        tuple(early), _tuple_strings(shell, "tiedOperands"),
+        shell.get("memoryClobberPreserved") is True,
+        shell.get("ccClobberPreserved") is True,
+        shell.get("volatilePlacementPreserved") is True,
+        shell.get("continuationPreserved") is True,
+        shell.get("compilerVisibilityPreserved") is True,
+        shell.get("complete") is True)
+
+
 def effect_proof_facts_from_dict(value: Mapping[str, object]) -> L2EffectProofFacts:
     raw = dict(value)
     claimed = raw.pop("factsIdentity", None)
@@ -228,25 +249,7 @@ def effect_proof_facts_from_dict(value: Mapping[str, object]) -> L2EffectProofFa
         x.get("complete") is True,
         tuple(tuple(pair) for pair in x.get("orderingRequirements", ())))
         for x in rels if isinstance(x, Mapping))
-    shell = raw.get("shellRelation")
-    if not isinstance(shell, Mapping): raise ValueError("shellRelation is invalid")
-    if set(shell) != {"operandModes", "constraints", "earlyClobbers", "tiedOperands",
-                      "memoryClobberPreserved", "ccClobberPreserved",
-                      "volatilePlacementPreserved", "continuationPreserved",
-                      "compilerVisibilityPreserved", "complete"}:
-        raise ValueError("shell relation fields are incomplete or unknown")
-    early = shell.get("earlyClobbers")
-    if not isinstance(early, list) or not all(isinstance(x, int) and not isinstance(x, bool) for x in early):
-        raise ValueError("earlyClobbers is invalid")
-    shell_fact = ShellRelationFact(
-        _tuple_strings(shell, "operandModes"), _tuple_strings(shell, "constraints"),
-        tuple(early), _tuple_strings(shell, "tiedOperands"),
-        shell.get("memoryClobberPreserved") is True,
-        shell.get("ccClobberPreserved") is True,
-        shell.get("volatilePlacementPreserved") is True,
-        shell.get("continuationPreserved") is True,
-        shell.get("compilerVisibilityPreserved") is True,
-        shell.get("complete") is True)
+    shell_fact = shell_relation_from_dict(raw.get("shellRelation"))
     return L2EffectProofFacts(
         str(raw.get("fragmentId", "")), str(raw.get("proofIdentity", "")),
         str(raw.get("planIdentity", "")), str(raw.get("constraintIdentity", "")),

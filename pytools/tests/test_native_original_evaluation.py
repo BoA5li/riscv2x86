@@ -213,3 +213,35 @@ def test_original_readiness_uses_real_artifact_and_authority_consumer(original_r
     assert row['reasonCode']
     assert not row['canonicalExecutionCoverageVerified']
     assert row['l3Applicability'] == 'requires-original-intent-validation'
+
+
+def test_real_translation_approval_drives_compiler_interface_l2(original_run, monkeypatch):
+    """Exercise the compiler-interface path on a pipeline-produced mulhu candidate."""
+    from riscv2x86_py import l2_compiler_interface as interface
+    from riscv2x86_py import validation_runtime_registry as registry
+    from riscv2x86_py.translation_validation import ValidationLayerResult
+    from riscv2x86_py.validation_status import ValidationStatus
+
+    root, run, template = original_run
+    raw = route.bound_evaluation_request(d.read(run)['translation']['path'], template)
+    calls = []
+
+    def factory(_):
+        def validate(*, level, **kwargs):
+            calls.append(level.value)
+            return ValidationLayerResult(level, ValidationStatus.VERIFIED, detail='fixture')
+        return validate
+
+    monkeypatch.setitem(registry._BUILTIN_FACTORIES, 'captured-l0-l1-fixture', factory)
+    raw['runtimeRegistryTemplate']['validators'] = {
+        name: {'type': 'captured-l0-l1-fixture', 'config': {}} for name in ('L0', 'L1')}
+    raw['runtimeRegistryTemplate']['validators']['L2'] = interface.descriptor()
+    template.write_text(json.dumps(raw))
+    (template.parent / 'l2-requirements.json').write_text(json.dumps(
+        interface.requirements(d.read(raw['translatedReport']))))
+    result = bridge.acquire(run, template, root / 'interface-evaluated')
+    assert calls == ['L0', 'L1']
+    attempt, = result['facts']['attempts']
+    assert attempt['compilerInterface']['status'] == 'verified'
+    assert attempt['compilerInterface']['scope'] == 'compiler-and-c-interface'
+    assert result['scopedL2Acquisition']['facts']['attempts'][0]['status'] == 'not_run'

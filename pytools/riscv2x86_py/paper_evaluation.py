@@ -393,6 +393,13 @@ def _validation_maps(
                             "complete": (result.status.value in {"verified", "failed"}
                                          and bool(result.evidence_identity)),
                         }
+                elif item.get("level") == "L2":
+                    from .l2_compiler_interface import RESULT, identity
+                    typed_l2 = (payload.get("schemaVersion") == RESULT
+                                and payload.get("scope") == "compiler-and-c-interface"
+                                and payload.get("findingId") == attempt.get("findingId")
+                                and payload.get("status") == item_status
+                                and identity(payload) == item.get("evidenceIdentity"))
                 elif (item.get("level") != "L2"
                       and payload.get("schemaVersion") == "riscv2x86.validation-dimensions.v1"):
                     raw_dimensions = payload.get("dimensions")
@@ -593,11 +600,13 @@ def aggregate_paper_corpus(manifest: PaperCorpusManifest, *, manifest_directory:
                 if isinstance(linkage, Mapping) and isinstance(linkage.get("l2Requirements"), Mapping):
                     from .l2_eligibility import validate_l2_requirement_manifest
                     requirement_manifest = linkage["l2Requirements"]
-                    validate_l2_requirement_manifest(requirement_manifest)
-                    for requirement in requirement_manifest["requirements"]:
-                        eligibility_classification[str(requirement["fragmentId"])] = str(
-                            requirement["eligibilityStatus"]
-                        )
+                    from .l2_compiler_interface import REQUIREMENTS as INTERFACE_REQUIREMENTS
+                    if requirement_manifest.get("schemaVersion") != INTERFACE_REQUIREMENTS:
+                        validate_l2_requirement_manifest(requirement_manifest)
+                        for requirement in requirement_manifest["requirements"]:
+                            eligibility_classification[str(requirement["fragmentId"])] = str(
+                                requirement["eligibilityStatus"]
+                            )
                 if isinstance(linkage, Mapping) and isinstance(linkage.get("l3Requirements"), Mapping):
                     from .l3_intent_requirements import parse_l3_requirement_manifest
                     l3_manifest = parse_l3_requirement_manifest(linkage["l3Requirements"])

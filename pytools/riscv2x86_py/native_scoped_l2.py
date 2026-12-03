@@ -21,6 +21,8 @@ SCHEMA = 'riscv2x86.scoped-original-L2-acquisition.v1'
 def catalogue_disposition(request):
     """Separate absent catalogues, missing entries and unsupported providers."""
     descriptor = request.runtime_registry_template.get('validators', {}).get('L2', {})
+    from .l2_compiler_interface import VALIDATOR
+    if descriptor.get('type') == VALIDATOR: return 'compiler-interface-policy'
     if descriptor.get('type') != 'requirement-driven': return 'no-typed-original-catalogue'
     providers = descriptor['config'].get('providers')
     if not isinstance(providers, list):
