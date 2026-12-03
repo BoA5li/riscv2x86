@@ -35,11 +35,17 @@ def assess(spec, observation):
             code = row[side + 'ReturnCode']
             if failure not in (None, 'TIMEOUT', 'LOG_BUDGET_EXCEEDED') or type(code) is not int:
                 raise ValueError('L1_EXECUTION_CASE_RECORD_INVALID')
-            usable &= failure is None and code in row['case']['expectedExitCodes']
+            usable &= failure is None
+        # A valid reference followed by a target crash/invalid exit is a real
+        # difference, not an input-domain failure that hides a counterexample.
+        usable &= row['sourceReturnCode'] in row['case']['expectedExitCodes']
         if usable:
             valid.append(index)
-            if row['mismatches']:
-                counterexamples.append({'caseIndex': index, 'mismatches': row['mismatches']})
+            mismatches=list(row['mismatches'])
+            if row['sourceReturnCode']!=row['targetReturnCode'] and not mismatches:
+                mismatches.append('exit-code')
+            if mismatches:
+                counterexamples.append({'caseIndex': index, 'mismatches': mismatches})
         else:
             unavailable.append(index)
     missing = sorted(set(range(planned)) - set(indices))

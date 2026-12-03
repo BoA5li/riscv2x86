@@ -444,9 +444,14 @@ def observe(spec, source, target, root, *, case_indices=None):
 
 
 def factory(config):
-    if not {'specPath', 'workDirectory', 'level'} <= set(config) <= {'specPath', 'workDirectory', 'level', 'applicabilityPath', 'l1FunctionContracts', 'l1ApiRequest'}: raise ValueError('PROJECT_VALIDATOR_CONFIG_INVALID')
+    if not {'specPath', 'workDirectory', 'level'} <= set(config) <= {'specPath', 'workDirectory', 'level', 'applicabilityPath', 'l1FunctionContracts', 'l1ApiRequest', 'l1Policy'}: raise ValueError('PROJECT_VALIDATOR_CONFIG_INVALID')
     if ('l1FunctionContracts' in config or 'l1ApiRequest' in config) and (config['level'] != 'L1' or not config.get('applicabilityPath')):
         raise ValueError('PROJECT_FUNCTION_CONTRACTS_REQUIRE_L1_APPLICABILITY')
+    from .l1_process_assessment import POLICY as finite_policy
+    if config.get('l1Policy') not in (None, finite_policy):
+        raise ValueError('PROJECT_L1_POLICY_INVALID')
+    if config.get('l1Policy') is not None and config['level']!='L1':
+        raise ValueError('PROJECT_L1_POLICY_REQUIRES_L1')
     level = ValidationLevel(config['level'])
     def validator(**kwargs):
         if kwargs.get('level') is not level: raise ValueError('PROJECT_VALIDATOR_LEVEL_MISMATCH')
@@ -490,6 +495,23 @@ def factory(config):
         value = observe(spec, source, target, root)
         observation_seconds = time.monotonic() - observation_started
         build_record(source, spec, 'source'); build_record(target, spec, 'target'); check(config['specPath'])
+        if config.get('l1Policy') == finite_policy:
+            from .program_checked_evidence import references
+            from .program_l1_execution import acquire as bind_execution, check as check_execution
+            from .l1_process_assessment import assess
+            refs=references(config['specPath'],{'source':src,'target':tgt})
+            refs['l1Execution']=bind_execution(config['specPath'],refs['builds'],root)
+            execution=check_execution(refs['l1Execution']['path'])
+            assessment=assess(execution)
+            write(root/'process-assessment.json',assessment)
+            write(root/'phase-timings.json',{'schemaVersion':'riscv2x86.project-layer-timing.v1',
+                'level':'L1','policy':finite_policy,'observationSeconds':observation_seconds,
+                'machineInventorySeconds':0.0,'functionProofSeconds':0.0,
+                'layerElapsedSeconds':time.monotonic()-started})
+            return ValidationLayerResult(level,ValidationStatus(assessment['l1Status']),
+                d.digest(root/'process-assessment.json'),json.dumps({
+                    'reasonCodes':assessment['l1ReasonCodes'],'observations':value,
+                    'obligationAssessment':assessment,'machineInventory':None,'projectEvidence':refs}))
         from .program_validation_obligations import project_assessment
         applicability = None
         if config.get('applicabilityPath'):
@@ -529,7 +551,7 @@ def factory(config):
     return validator
 
 
-def request_payload(spec_path, output, applicability_path=None, *, api_l2_result=None, api_entry_request=None, l3_registry=None, l1_function_contracts=None):
+def request_payload(spec_path, output, applicability_path=None, *, api_l2_result=None, api_entry_request=None, l3_registry=None, l1_function_contracts=None, _finite_l1=True):
     """Produce a real ORIGINAL EvaluationRequest; no manually fabricated template."""
     from .evaluation import EVALUATION_REQUEST_SCHEMA, evaluation_request_from_dict
     from .translation_validation import validation_plan_from_dict, target_environment_from_dict
@@ -573,6 +595,9 @@ def request_payload(spec_path, output, applicability_path=None, *, api_l2_result
            'translationArtifacts': {}, **builders, 'translationCommand': [],
            'comparisonPolicy': PROCESS_POLICY,
            'validationUnit': 'program', 'validationGroupId': '', 'selectedAttemptIds': []}
+    if _finite_l1:
+        from .l1_process_assessment import POLICY
+        raw['runtimeRegistryTemplate']['validators']['L1']['config']['l1Policy']=POLICY
     if applicability_path is not None:
         from .native_original_applicability import check as check_applicability
         app = check_applicability(applicability_path)
@@ -639,8 +664,11 @@ def check_request(path, spec_path, applicability_path=None, *, api_l2_result=Non
     """Rederive all contracts without overwriting or executing anything."""
     path = Path(path).resolve(strict=True)
     if path.name != 'request.json': raise ValueError('PROJECT_REQUEST_NAME_INVALID')
+    stored=d.read(path)
+    from .l1_process_assessment import POLICY
+    finite=stored['runtimeRegistryTemplate']['validators']['L1']['config'].get('l1Policy')==POLICY
     expected = request_payload(spec_path, path.parent, applicability_path, api_l2_result=api_l2_result,
-                               api_entry_request=api_entry_request, l3_registry=l3_registry, l1_function_contracts=l1_function_contracts)
+                               api_entry_request=api_entry_request, l3_registry=l3_registry, l1_function_contracts=l1_function_contracts, _finite_l1=finite)
     for name, value in expected.items():
         # These are exclusively generated contracts, so their original byte
         # representation is known. Do not lose companion-file mutations when

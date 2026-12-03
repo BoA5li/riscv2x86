@@ -79,10 +79,12 @@ def replan_configuration(path):
     from . import native_project_diagnostic as diagnostic
     diagnostic_plan = old.get('schemaVersion') == diagnostic.PLAN
     selected = None
+    machine_inventory=old.get('machineInventory',True)
     if diagnostic_plan:
         checked(old, 'diagnosticPlanIdentity')
-        if (set(old) != {'schemaVersion', 'basePlan', 'caseIndices', 'scope',
-                         'semanticApproval', 'productionAcceptanceComplete', 'diagnosticPlanIdentity'}
+        required={'schemaVersion','basePlan','caseIndices','scope','semanticApproval',
+                  'productionAcceptanceComplete','diagnosticPlanIdentity'}
+        if (not required <= set(old) <= required|{'machineInventory'}
                 or old['scope'] != 'diagnostic-acquisition-not-formal-validation'
                 or old['semanticApproval'] is not False or old['productionAcceptanceComplete'] is not False):
             raise ValueError('PROJECT_REPLAN_DIAGNOSTIC_CONFIGURATION_INVALID')
@@ -102,7 +104,7 @@ def replan_configuration(path):
             != {k: v for k, v in fresh.items() if k not in refreshed}):
         raise ValueError('PROJECT_REPLAN_FROZEN_CONFIGURATION_CHANGED')
     d.verify_snapshot(reference)
-    return ('diagnostic', diagnostic.make_plan(fresh, selected), reference) if diagnostic_plan else ('formal', fresh, reference)
+    return ('diagnostic', diagnostic.make_plan(fresh, selected,machine_inventory=machine_inventory), reference) if diagnostic_plan else ('formal', fresh, reference)
 
 
 def project_configuration(plan, run_path):
