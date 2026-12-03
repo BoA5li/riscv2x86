@@ -236,7 +236,7 @@ def test_resuming_preparation_can_stop_before_any_evaluation(campaign):
     assert 'request' not in calls and 'evaluation' not in calls
 
 
-def test_pause_publishes_final_control_state_before_one_full_check(campaign, monkeypatch):
+def test_pause_publishes_state_without_replay_and_explicit_check_still_works(campaign, monkeypatch):
     root, plan, _, _, _, _ = campaign
     original = c.check_progress
     observed = []
@@ -247,7 +247,9 @@ def test_pause_publishes_final_control_state_before_one_full_check(campaign, mon
     monkeypatch.setattr(c, 'check_progress', check)
     state = c.execute(plan, root / 'single-check-pause', stop_after='original')
     assert state['status'] == 'paused'
-    assert observed == [('paused', 'original')]
+    assert observed == []
+    assert c.check_progress(root/'single-check-pause/progress.json')==state
+    assert observed == [('paused','original')]
 
 
 def test_replan_refreshes_only_cli_verifier_and_creates_no_checkpoint(campaign):

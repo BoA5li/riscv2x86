@@ -310,6 +310,9 @@ def _json_identity(raw):
                 lambda: identity(json.loads(content.raw.decode('utf-8'))))
 
 
+from .verification_inputs import input_node as _input_node
+
+@_input_node('native-input-artifacts.v1')
 @measured('native-input.validate-artifacts')
 def validate_artifacts(receipt, *, readonly=False):
     """Rebuild derived evidence from stored bytes; not independent acquisition."""
@@ -327,7 +330,7 @@ def validate_artifacts(receipt, *, readonly=False):
             raise ValueError('NATIVE_INPUT_EXECUTION_ENVIRONMENT_MISMATCH')
     # One current byte snapshot per path in this call. Every expected digest
     # is checked, even when two receipt fields refer to the same path.
-    # No file-validity decision survives this invocation.
+    # Reuse is bounded by the enclosing read-only input snapshot, when present.
     contents = {}
     def read_checked(path, expected):
         key = str(Path(path))
@@ -347,8 +350,8 @@ def validate_artifacts(receipt, *, readonly=False):
     stages = {row['stage']: row for row in receipt['commands']}
     if len(stages) != len(receipt['commands']):
         raise ValueError('NATIVE_INPUT_DUPLICATE_STAGE')
-    # All bytes and receipt/tool/dependency checks remain live on every call.
-    # Only canonicalization and inventory calculation share a pure result.
+    # First evaluation checks every receipt and byte dependency. Within one
+    # read-only boundary the audited leaf can be reused; exit rechecks all files.
     ast_bytes = read_checked(stages['inspection-native-input']['stdoutPath'],
                              stages['inspection-native-input']['stdoutDigest'])
     graph = _native_graph(ast_bytes, receipt['analysisInputIdentity'])

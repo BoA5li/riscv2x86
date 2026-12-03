@@ -260,8 +260,11 @@ def execute(input_path, output, *, max_tasks=1, resume=False, retry_blocked=Fals
                 row['failure'] = d.snapshot(path)
                 statuses[index] = 'blocked'
             save()
-        return check_progress(root / 'progress.json')
+        refs=[plan_reference,*[r[k] for r in records for k in ('preflight','result','failure','assessment') if r.get(k) is not None]]
+        return _read_published(root/'progress.json',summary(plan_reference,records,statuses,evaluate=evaluate),refs)
 
 # Public readback owns a fresh, bounded verifier-source check.
 from .verification_boundary import readonly_check as _readonly_check
 check_progress = _readonly_check(check_progress)
+
+from .project_acquisition import read_published as _read_published
