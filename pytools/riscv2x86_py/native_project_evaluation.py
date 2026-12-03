@@ -645,7 +645,8 @@ def request_payload(spec_path, output, applicability_path=None, *, api_l2_result
         raw['runtimeRegistryTemplate']['validators']['L2'] = d.read(l2['registryDescriptor']['path'])
     from .native_project_intent import contracts as intent_contracts
     intent_manifest, intent_routing, l3_descriptor = intent_contracts(
-        report, spec['projectEvaluationIdentity'], l3_registry)
+        report, spec['projectEvaluationIdentity'], l3_registry,
+        scoped=raw['runtimeRegistryTemplate']['validators']['L2']['type'] == interface.VALIDATOR)
     if intent_routing['L3Requested']:
         plan_value['profile'] = 'microarch'
         plan_value['experimentContractId'] = 'resolved-per-fragment'

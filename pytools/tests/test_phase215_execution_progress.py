@@ -118,7 +118,7 @@ def test_original_request_requests_L3_and_checks_its_companions(toy_project, mon
     root, _, spec, _ = toy_project
     run = d.read(spec['run']['path']); translated = d.read(run['translation']['path'])
     report = root / 'intent-report.json'
-    project.write(report, {'findings': [finding('f', profile('f', 'memory_access', dimension='access_pattern'))]})
+    project.write(report, {'findings': [finding('f', profile('f', 'performance_trend', dimension='performance_trend'))]})
     translated.update(report=d.snapshot(report), attemptArchive={'path': '/fixture/archive.json'})
     project.write(run['translation']['path'], translated)
     run['translation'] = d.snapshot(run['translation']['path']); project.write(spec['run']['path'], run)

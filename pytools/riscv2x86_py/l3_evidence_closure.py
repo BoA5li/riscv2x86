@@ -10,7 +10,14 @@ DIMENSION_SCHEMA = "riscv2x86.l3-dimension-result.v1"
 FRAGMENT_SCHEMA = "riscv2x86.l3-fragment-result.v1"
 PROGRAM_SCHEMA = "riscv2x86.l3-program-result.v1"
 _SHA = re.compile(r"sha256:[0-9a-f]{64}\Z")
-_SCOPES = {"architectural_intent", "target_experiment_diagnostic"}
+from .l3_scoped_policy import CLAIM_SCOPE, INTERFACE_SCOPE, scoped_properties
+
+_L2_SCOPE = {
+    "architectural_intent": "architectural",
+    "target_experiment_diagnostic": "approved_functional_relation",
+    CLAIM_SCOPE: INTERFACE_SCOPE,
+}
+_SCOPES = set(_L2_SCOPE)
 _STATUSES = {"verified", "failed", "inconclusive", "not_run"}
 
 
@@ -52,10 +59,9 @@ def parse_dimension(value: object, *, source_report: Mapping | None = None,
                  "comparisonEvidenceIdentity", "l0EvidenceIdentity", "l1EvidenceIdentity", "l2EvidenceIdentity"):
         _sha(value[name], name)
     if (value["status"] not in _STATUSES or value["claimScope"] not in _SCOPES or
-            value["l2ClaimScope"] not in {"architectural", "approved_functional_relation"} or
-            value["claimScope"] == "architectural_intent" and value["l2ClaimScope"] != "architectural" or
-            value["claimScope"] == "target_experiment_diagnostic" and value["status"] == "verified" and
-            value["l2ClaimScope"] != "approved_functional_relation"):
+            value["l2ClaimScope"] not in set(_L2_SCOPE.values()) or
+            (value["claimScope"] != "target_experiment_diagnostic" or value["status"] == "verified")
+            and value["l2ClaimScope"] != _L2_SCOPE[value["claimScope"]]):
         raise ValueError("L3 claim scope or prerequisite invalid")
     for name in ("fragmentId", "programId", "propertyId", "dimension"):
         if not isinstance(value[name], str) or not value[name]:
@@ -79,8 +85,10 @@ def close_fragment(requirement: Mapping, dimensions: Sequence[Mapping], *, claim
                    uncovered_effects: Sequence[str] = ()) -> dict[str, object]:
     if claim_scope not in _SCOPES or requirement.get("eligibilityStatus") != "eligible":
         raise ValueError("L3 requirement is ineligible or scope invalid")
-    expected = {x["propertyId"]: (x["dimension"], x["unit"]) for x in requirement["requiredProperties"]}
-    if len(expected) != len(requirement["requiredProperties"]) or not expected:
+    properties = (scoped_properties(requirement) if claim_scope == CLAIM_SCOPE
+                  else requirement["requiredProperties"])
+    expected = {x["propertyId"]: (x["dimension"], x["unit"]) for x in properties}
+    if len(expected) != len(properties) or not expected:
         raise ValueError("L3 required properties are incomplete")
     parsed = [parse_dimension(x) for x in dimensions]
     actual = {x["propertyId"]: x for x in parsed}

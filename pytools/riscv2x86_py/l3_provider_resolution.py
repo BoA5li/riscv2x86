@@ -19,6 +19,7 @@ from .l3_experiment_runner import (
     EXPERIMENT_CONTRACT_STATISTICAL_SCHEMA,
     EXPERIMENT_CONTRACT_SPECIALIZED_SCHEMA,
 )
+from .l3_scoped_policy import CLAIM_SCOPE, POLICY, interface_prerequisites, scoped_properties, select
 from .translation_validation import ValidationLayerResult, ValidationLevel
 from .validation_status import ValidationStatus
 
@@ -135,11 +136,13 @@ def _provider_inputs(provider: L3ValidatorProvider) -> tuple[Path, str, tuple[st
     return Path(path), digest, tuple(source), tuple(target)
 
 
-def _contract_covers_properties(contract: object, profile: object) -> bool:
+def _contract_covers_properties(contract: object, profile: object, properties=None) -> bool:
     """A provider declaration cannot substitute for an approved experiment contract."""
     from .l3_property_bindings import validate_property_bindings
+    if properties is None:
+        properties = [x.to_dict() for x in profile.required_properties]
     try:
-        validate_property_bindings(contract, [x.to_dict() for x in profile.required_properties])
+        validate_property_bindings(contract, properties)
     except (ValueError, TypeError, KeyError):
         return False
     scalar_trace = (contract.payload.get('schemaVersion') in {'riscv2x86.compiler-region-trace-experiment.v3','riscv2x86.compiler-region-trace-experiment.v4'}
@@ -153,7 +156,7 @@ def _contract_covers_properties(contract: object, profile: object) -> bool:
         except (ValueError,KeyError,TypeError):
             return False
     classes = set(contract.experiment_classes)
-    dimensions = {item.dimension for item in profile.required_properties}
+    dimensions = {item["dimension"] for item in properties}
     if "access_pattern" in dimensions and ("memory_access" not in classes
                                            or (not contract.required_access_pattern and not scalar_trace)):
         return False
@@ -205,7 +208,7 @@ def resolve_l3_execution_plan(
     source_capabilities: tuple[str, ...], target_capabilities: tuple[str, ...],
     environment_identity: str, source_artifact_digest: str, target_artifact_digest: str,
     validator_types: set[str], translation_plan_id: str = "",
-    experiment_contract_id: str = "",
+    experiment_contract_id: str = "", scoped: bool = False,
 ) -> dict[str, object]:
     """Resolve one fragment; never lower requirements to satisfy a provider."""
     profile = parse_l3_intent_profile(intent, fragment_id=str(requirement["fragmentId"]))
@@ -226,6 +229,11 @@ def resolve_l3_execution_plan(
     _sha(environment_identity, "environment identity")
     _sha(source_artifact_digest, "source artifact digest")
     _sha(target_artifact_digest, "target artifact digest")
+    properties = (scoped_properties(requirement) if scoped else requirement["requiredProperties"])
+    dimensions = {item["dimension"] for item in properties}
+    classes = dimensions if scoped else set(profile.experiment_classes)
+    if not dimensions:
+        return _result(requirement, status="not_run", reason_codes={"l3.scope.no-microarchitecture-property"})
     reasons: set[str] = set()
     explicit_contract_errors: set[str] = set()
     matches = []
@@ -233,7 +241,7 @@ def resolve_l3_execution_plan(
         if provider.validator_type not in validator_types:
             reasons.add("l3.provider.unregistered")
             continue
-        if ("side_channel_speculation" in {item.dimension for item in profile.required_properties} and
+        if ("side_channel_speculation" in dimensions and
                 provider.binding_kind != "explicit"):
             reasons.add("l3.specialized.explicit-provider-required")
             continue
@@ -241,9 +249,8 @@ def resolve_l3_execution_plan(
             if (profile.fragment_id not in provider.fragment_ids
                     and profile.profile_identity not in provider.profile_ids):
                 continue
-        if (not set(profile.experiment_classes) <= set(provider.experiment_classes)
-                or not {item.dimension for item in profile.required_properties} <=
-                set(provider.property_dimensions)):
+        if (not classes <= set(provider.experiment_classes)
+                or not dimensions <= set(provider.property_dimensions)):
             reasons.add("l3.provider.applicability-mismatch")
             continue
         if execution_profile not in provider.execution_profiles:
@@ -313,7 +320,28 @@ def resolve_l3_execution_plan(
             if route_reasons:
                 reasons.update(route_reasons)
                 continue
-        if not _contract_covers_properties(contract, profile):
+        if scoped:
+            payload = contract.payload
+            if provider.validator_type == "l3-qemu-memory-trace":
+                allowed = (dimensions == {"cache_model"} and payload.get("cacheModel") is not None
+                           and [item for item in payload["requiredProperties"]
+                                if item["dimension"] == "cache_model"] == properties)
+            elif provider.validator_type == "l3-experiment-contract":
+                allowed = (dimensions == {"performance_trend"}
+                           and provider.config.get("baseL2Kind") == "compiler-interface"
+                           and not any(key in payload for key in (
+                               "specializedExperiment", "campaignContract", "traceContract"))
+                           and not (contract.required_access_pattern or contract.required_control_flow
+                                    or contract.required_sync_semantics)
+                           and "cross-ISA-absolute-cycle-equality-not-claimed" in contract.known_non_equivalences)
+            else:
+                allowed = False
+            if not allowed:
+                reasons.add("l3.scope.provider-contract-outside-scope")
+                continue
+        contract_properties = (contract.payload["requiredProperties"]
+                               if scoped and provider.validator_type == "l3-qemu-memory-trace" else properties)
+        if not _contract_covers_properties(contract, profile, contract_properties):
             reasons.add("l3.contract.properties-uncovered")
             if provider.binding_kind == "explicit":
                 explicit_contract_errors.add("l3.contract.properties-uncovered")
@@ -332,7 +360,7 @@ def resolve_l3_execution_plan(
     if explicit_contract_errors:
         return _result(requirement, status="inconclusive", reason_codes=explicit_contract_errors)
     if not matches:
-        if ("side_channel_speculation" in {item.dimension for item in profile.required_properties} and
+        if ("side_channel_speculation" in dimensions and
                 not explicit_contract_errors and not any(r.startswith("l3.capability.") or
                                                         r.startswith("l3.runner.") or
                                                         r.endswith("-capability-missing") or
@@ -359,8 +387,11 @@ def build_l3_capability_registry_validator(
 ) -> Callable:
     fields = {"schemaVersion", "providers", "executionProfile", "sourceCapabilities",
               "targetCapabilities", "environmentId"}
-    if not isinstance(config, Mapping) or set(config) != fields or config["schemaVersion"] != REGISTRY_SCHEMA:
+    if (not isinstance(config, Mapping) or set(config) not in (fields, fields | {"scopePolicy"})
+            or config["schemaVersion"] != REGISTRY_SCHEMA
+            or ("scopePolicy" in config and config["scopePolicy"] != POLICY)):
         raise ValueError("L3 capability registry schema invalid")
+    scoped = config.get("scopePolicy") == POLICY
     providers_raw = config["providers"]
     if not isinstance(providers_raw, list):
         raise ValueError("L3 providers must be an array")
@@ -387,9 +418,22 @@ def build_l3_capability_registry_validator(
             items = [x for x in manifest.requirements if x["fragmentId"] == fragment_id]
             if len(items) != 1:
                 raise ValueError("l3.requirement.fragment-ambiguous-or-missing")
+            requirement = items[0]
+            decision = select(requirement) if scoped else None
+            if scoped:
+                if decision["status"] != "required":
+                    status = (ValidationStatus.NEEDS_ROUTE if decision["status"] == "needs_route"
+                              else ValidationStatus.INCONCLUSIVE)
+                    return ValidationLayerResult(ValidationLevel.L3, status,
+                                                 detail=json.dumps(decision, sort_keys=True))
+                if kwargs.get("l3_intent_issue"):
+                    return ValidationLayerResult(ValidationLevel.L3, ValidationStatus.INCONCLUSIVE,
+                        detail=json.dumps({"reasonCodes": ["l3.scope.intent-evidence-unavailable"],
+                                           "diagnostic": kwargs["l3_intent_issue"]}, sort_keys=True))
+                l2_scope = interface_prerequisites(
+                    kwargs.get("prior_layer_results"), artifact, requirement, kwargs.get("l3_attempt_binding"))
             profile_raw = kwargs.get("l3_intent_profile")
             profile = parse_l3_intent_profile(profile_raw, fragment_id=fragment_id)
-            requirement = items[0]
             if (requirement["proofIdentity"] != getattr(artifact, "proof_identity", "")
                     or requirement["programId"] != profile.program_id):
                 raise ValueError("l3.requirement.proof-or-program-mismatch")
@@ -402,6 +446,7 @@ def build_l3_capability_registry_validator(
                 source_artifact_digest=source_artifact.artifact_digest,
                 target_artifact_digest=target_artifact.artifact_digest,
                 validator_types=set(factories) - {"l3-capability-provider-registry"},
+                scoped=scoped,
                 translation_plan_id=getattr(artifact, "translation_plan_id", ""),
                 experiment_contract_id=("" if getattr(kwargs.get("validation_plan"),
                     "experiment_contract_id", "") == "resolved-per-fragment" else
@@ -430,6 +475,8 @@ def build_l3_capability_registry_validator(
             from .l3_experiment_runner import load_experiment_contract
             contract = load_experiment_contract(path)
             selected_kwargs = dict(kwargs)
+            if scoped:
+                selected_kwargs["l3_scope_policy"] = POLICY
             original_plan = kwargs.get("validation_plan")
             if getattr(original_plan, "experiment_contract_id", "") == "resolved-per-fragment":
                 selected_kwargs["validation_plan"] = replace(
@@ -449,6 +496,8 @@ def build_l3_capability_registry_validator(
                 try:
                     provider_detail = json.loads(result.detail)
                     context_binding = kwargs.get("l3_execution_context")
+                    if scoped and context_binding is None:
+                        raise ValueError("l3.execution.context-required")
                     if context_binding is not None:
                         from .l3_execution_context import L3ExecutionContext
                         if not isinstance(context_binding, L3ExecutionContext):
@@ -460,7 +509,7 @@ def build_l3_capability_registry_validator(
                             raise ValueError("l3.execution.provider-binding-missing-or-stale")
                     if contract.payload["schemaVersion"] in {"riscv2x86.compiler-region-trace-experiment.v1","riscv2x86.compiler-region-trace-experiment.v2", "riscv2x86.compiler-region-trace-experiment.v3", "riscv2x86.compiler-region-trace-experiment.v4","riscv2x86.compiler-region-trace-experiment.v5","riscv2x86.compiler-region-trace-experiment.v6"}:
                         from .l3_qemu_memory_route import verify_detail
-                        verify_detail(provider_detail, contract, source_artifact, target_artifact)
+                        verify_detail(provider_detail, contract, source_artifact, target_artifact, scoped=scoped)
                     fragment_raw = provider_detail["fragmentResult"]
                     reports = provider_detail["platformReports"]
                     if not isinstance(reports, Mapping) or set(reports) != {"source", "target"}:
@@ -479,12 +528,12 @@ def build_l3_capability_registry_validator(
                         raise ValueError("L3 independent prerequisites incomplete")
                     for index, name in enumerate(("l0EvidenceIdentity", "l1EvidenceIdentity", "l2EvidenceIdentity")):
                         context[name] = _sha(prior[index].evidence_identity, name)
-                    scope = json.loads(prior[2].detail)["claimScope"]
-                    if scope not in {"architectural", "approved_functional_relation"}:
+                    scope = l2_scope if scoped else json.loads(prior[2].detail)["claimScope"]
+                    if not scoped and scope not in {"architectural", "approved_functional_relation"}:
                         raise ValueError("L3 independent L2 claim scope invalid")
                     context["l2ClaimScope"] = scope
-                    context["claimScope"] = ("architectural_intent" if scope == "architectural" else
-                                             "target_experiment_diagnostic")
+                    context["claimScope"] = (CLAIM_SCOPE if scoped else
+                        "architectural_intent" if scope == "architectural" else "target_experiment_diagnostic")
                     fragment = validate_fragment_against_requirement(fragment_raw, requirement,
                         source_report=reports["source"], target_report=reports["target"],
                         expected_context=context)

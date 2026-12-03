@@ -181,7 +181,16 @@ def summary(result):
                 from .l2_compiler_interface import RESULT
                 if isinstance(detail, dict) and detail.get('schemaVersion') == RESULT:
                     interface['compilerInterface'] = detail
-        rows.append({**interface, 'machineInventory': machine_inventory, 'obligationAssessment': assessment, 'attemptArtifactId': attempt['attemptArtifactId'],
+        scoped = {}
+        if 'l3ScopeDecision' in attempt:
+            scoped['l3ScopeDecision'] = attempt['l3ScopeDecision']
+            layer = next((row for row in layers if row['level'] == 'L3'), None)
+            if layer is not None:
+                try:
+                    scoped['l3Result'] = json.loads(layer['detail'])
+                except (ValueError, TypeError):
+                    scoped['l3Result'] = {'detail': layer['detail']}
+        rows.append({**interface, **scoped, 'machineInventory': machine_inventory, 'obligationAssessment': assessment, 'attemptArtifactId': attempt['attemptArtifactId'],
                      'fragmentId': attempt['fragmentId'],
                      'translationOutcome': attempt['translationOutcome'],
                      'status': attempt['status'], 'reasonCodes': attempt['reasonCodes'],

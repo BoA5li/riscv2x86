@@ -189,26 +189,31 @@ def parse_objects(stdout, token, spec, samples, signature=None):
     return objects
 
 
-def normalize(events, objects, spec):
+def normalize(events, objects, spec, *, cache_model_only=False):
     if spec['access']=='none':
         return list(events),(['L3_SCALAR_UNEXPECTED_DATA_ACCESS'] if events else [])
     normalized=[]; reasons=[]
     for sample,obj in enumerate(objects):
         selected=[e for e in events if e['sample']==sample]
-        if len(selected)!=1: reasons.append('L3_TRACE_ACCESS_MULTIPLICITY_MISMATCH:'+str(sample))
+        if not cache_model_only and len(selected) != 1:
+            reasons.append('L3_TRACE_ACCESS_MULTIPLICITY_MISMATCH:' + str(sample))
         for event in selected:
             offset=event['address']-int(obj['objectBase'],16)
             if not 0<=offset or offset+event['size']>obj['objectSize']:
                 reasons.append('L3_TRACE_OBJECT_BOUNDS_MISMATCH:'+str(sample))
-            if (offset,event['size'],event['access'])!=(spec['offset'],spec['width'],spec['access']):
+            if (not cache_model_only
+                    and (offset, event['size'], event['access']) != (spec['offset'], spec['width'], spec['access'])):
                 reasons.append('L3_TRACE_APPROVED_ACCESS_MISMATCH:'+str(sample))
             normalized.append({'sample':sample,'objectId':spec['objectId'],'offset':offset,
                                'size':event['size'],'access':event['access']})
     return normalized,sorted(set(reasons))
 
 
-def report_from_capture(side, backend, deployment, events, objects, evidence):
-    spec=deployment['spec']; normalized,reasons=normalize(events,objects,spec)
+def report_from_capture(side, backend, deployment, events, objects, evidence, *, cache_model_only=False):
+    spec = deployment['spec']
+    normalized, reasons = normalize(events, objects, spec, cache_model_only=cache_model_only)
+    if cache_model_only and side == 'source' and not normalized:
+        reasons.append('L3_CACHE_SOURCE_ACCESS_UNOBSERVED')
     scalar=spec['access']=='none'
     return {'schemaVersion':('riscv2x86.compiler-region-trace-observation.v4' if spec['access']=='read' and 'callSignature' in deployment.get('functionScope',{}) else 'riscv2x86.compiler-region-trace-observation.v3' if scalar and 'callSignature' in deployment.get('functionScope',{}) else 'riscv2x86.compiler-region-trace-observation.v2' if scalar else 'riscv2x86.compiler-region-trace-observation.v1'),'side':side,
             'backendIdentity':backend['backendIdentity'],'deploymentIdentity':deployment['deploymentIdentity'],
@@ -219,7 +224,7 @@ def report_from_capture(side, backend, deployment, events, objects, evidence):
             'reasonCodes':reasons}
 
 
-def replay_reports(detail, contract, source_artifact, target_artifact):
+def replay_reports(detail, contract, source_artifact, target_artifact, *, scoped=False):
     """Independently re-read actual trace/command files; hashes are not event facts."""
     require_json_document(detail,'L3_TRACE_REPLAY_JSON_INVALID')
     raw=contract.payload
@@ -256,10 +261,12 @@ def replay_reports(detail, contract, source_artifact, target_artifact):
                                  'limit=4096','output='+str(Path(evidence['rawTracePath']).resolve()),'token='+evidence['token']])
         if command!=[backend[side+'Executor'],*backend[side+'RunnerArguments'],'-plugin',expected_plugin,binary,evidence['token']]:
             raise ValueError('L3_TRACE_LAUNCHED_PROGRAM_MISMATCH')
-        rebuilt[side]=report_from_capture(side,backend,deployment,events,objects,evidence)
+        rebuilt[side] = report_from_capture(side, backend, deployment, events, objects, evidence,
+                                            cache_model_only=scoped)
         require_json_match(rebuilt[side],report,'L3_TRACE_NORMALIZATION_REPLAY_MISMATCH')
     rows='samples' if raw['spec']['access']=='none' else 'objects'
-    if [x['value'] for x in rebuilt['source'][rows]] != [x['value'] for x in rebuilt['target'][rows]]:
+    if (not scoped and
+            [x['value'] for x in rebuilt['source'][rows]] != [x['value'] for x in rebuilt['target'][rows]]):
         raise ValueError('L3_TRACE_DEPLOYMENT_FUNCTIONAL_MISMATCH')
     return rebuilt
 
@@ -269,29 +276,49 @@ def build_observer(config):
     if not isinstance(config,dict) or set(config)!=fields or config['schemaVersion']!=RUNNER_SCHEMA:
         raise ValueError('L3_TRACE_RUNNER_CONFIG_INVALID')
     def validate(**kwargs):
+        from .l3_scoped_policy import CLAIM_SCOPE, POLICY, interface_prerequisites, scoped_properties
+        scoped = kwargs.get("l3_scope_policy") == POLICY
+        claim_scope = CLAIM_SCOPE if scoped else "architectural_intent"
         work=Path(kwargs['l3_plan_directory'])/('trace-observer-'+kwargs['translation_artifact'].fragment_id.encode().hex()[-32:])
         try:
             if digest(config['contractPath'])!=config['contractDigest']: raise ValueError('L3_TRACE_CONTRACT_CHANGED')
             contract=parse_contract(json.loads(Path(config['contractPath']).read_text()))
-            raw=contract.payload; backend=validate_backend(raw['backendPath'])
+            raw = contract.payload
+            if digest(raw['backendPath']) != raw['backendDigest']:
+                raise ValueError('L3_TRACE_BACKEND_MANIFEST_CHANGED')
+            backend = validate_backend(raw['backendPath'])
+            if scoped and any(config[side + 'Command'] !=
+                    [backend[side + 'Executor'], *backend[side + 'RunnerArguments']]
+                    for side in ('source', 'target')):
+                raise ValueError('L3_TRACE_RUNNER_BACKEND_BINDING_MISMATCH')
             source=kwargs['source_program_artifact']; target=kwargs['target_program_artifact']
             deployment=validate_deployment(raw['deployment'],backend,source,target)
             context=kwargs['l3_execution_context']; context.validate(source,target)
             prior=kwargs['prior_layer_results']
             if len(prior)!=3 or tuple(x.level.value for x in prior)!=('L0','L1','L2') or any(x.status is not ValidationStatus.VERIFIED for x in prior):
                 raise ValueError('L3_TRACE_PREREQUISITES_INCOMPLETE')
-            l2_scope=json.loads(prior[2].detail)['claimScope']
-            if l2_scope!='architectural': raise ValueError('L3_TRACE_ARCHITECTURAL_PREREQUISITE_REQUIRED')
             manifest=parse_l3_requirement_manifest(kwargs['l3_requirement_manifest'])
             reqs=[r for r in manifest.requirements if r['fragmentId']==raw['fragmentId']]
-            if len(reqs)!=1 or reqs[0]['requirementIdentity']!=contract.requirement_identity or reqs[0]['requiredProperties']!=raw['requiredProperties']:
+            if len(reqs)!=1 or reqs[0]['requirementIdentity']!=contract.requirement_identity:
                 raise ValueError('L3_TRACE_REQUIREMENT_MISMATCH')
+            req = reqs[0]
+            properties = (scoped_properties(req) if scoped else req['requiredProperties'])
+            contract_properties = (scoped_properties(raw) if scoped else raw['requiredProperties'])
+            if properties != contract_properties:
+                raise ValueError('L3_TRACE_REQUIREMENT_MISMATCH')
+            l2_scope = (interface_prerequisites(prior, kwargs['translation_artifact'], req,
+                                                kwargs.get('l3_attempt_binding'))
+                        if scoped else json.loads(prior[2].detail)['claimScope'])
+            if not scoped and l2_scope != 'architectural':
+                raise ValueError('L3_TRACE_ARCHITECTURAL_PREREQUISITE_REQUIRED')
+            if scoped and raw['cacheModel'] is None:
+                raise ValueError('L3_SCOPED_CACHE_MODEL_REQUIRED')
             profile=parse_l3_intent_profile(kwargs['l3_intent_profile'],fragment_id=raw['fragmentId'])
             validate_profile_scope(profile,raw['spec'],raw['cacheModel'],raw.get('propertyObligations'))
             if (profile.profile_identity!=contract.intent_profile_identity or profile.proof_identity!=contract.proof_identity or
                     kwargs['translation_artifact'].proof_identity!=contract.proof_identity or
                     kwargs['translation_artifact'].translation_plan_id!=contract.translation_plan_id or
-                    [p.to_dict() for p in profile.required_properties]!=raw['requiredProperties']):
+                    [p.to_dict() for p in profile.required_properties]!=req['requiredProperties']):
                 raise ValueError('L3_TRACE_PROFILE_OR_PROOF_MISMATCH')
             reports={}
             for side in ('source','target'):
@@ -301,26 +328,31 @@ def build_observer(config):
                 record=json.loads((work/side/'execute.command.json').read_text())
                 if record['stderr']: raise ValueError('L3_TRACE_EXECUTOR_STDERR_UNEXPECTED')
                 objects=parse_objects(stdout,evidence['token'],raw['spec'],raw['sampleCount'],deployment['functionScope'].get('callSignature'))
-                reports[side]=report_from_capture(side,backend,deployment,events,objects,evidence)
+                reports[side] = report_from_capture(side, backend, deployment, events, objects, evidence,
+                                                    cache_model_only=scoped)
             detail={'traceDeployment':deployment,'contractPath':config['contractPath'],'contractDigest':config['contractDigest'],
                 'platformReports':reports,'executionBindings':{s:context.request_binding(s) for s in ('source','target')},
                 'observationScope':'compiler-asm-region-only','physicalMicroarchitectureClaimed':False,
                 'prerequisiteEnvironment':kwargs['target_environment']}
             if raw['spec']['access']=='none':detail['propertyObligations']=raw['propertyObligations']
-            replay_reports(detail,contract,source,target)
+            replay_reports(detail,contract,source,target,scoped=scoped)
             reasons=sorted(set(r for report in reports.values() for r in report['reasonCodes']))
-            if reports['source']['events']!=reports['target']['events']: reasons.append('L3_TRACE_SOURCE_TARGET_STREAM_MISMATCH')
+            if not scoped and reports['source']['events'] != reports['target']['events']:
+                reasons.append('L3_TRACE_SOURCE_TARGET_STREAM_MISMATCH')
             cache_results=None
             if raw['cacheModel'] is not None and not reasons:
                 cache_results={side:cache_evaluate([{k:e[k] for k in ('offset','size','access')} for e in report['events']],raw['cacheModel']) for side,report in reports.items()}
                 if cache_results['source']!=cache_results['target']: reasons.append('L3_CACHE_MODEL_RELATION_MISMATCH')
-            status='failed' if reasons else 'verified'
-            dimensions=[]; req=reqs[0]
+            status = ('inconclusive' if scoped and cache_results is None else
+                      'failed' if reasons else 'verified')
+            dimensions = []
             execution=identity({'context':context.identity,'reports':reports,'deployment':deployment['deploymentIdentity']})
             for prop in raw['requiredProperties']:
+                if scoped and prop['dimension'] != 'cache_model':
+                    continue
                 comparison=cache_results if prop['dimension']=='cache_model' else {s:reports[s]['events'] for s in reports}
                 payload={'schemaVersion':'riscv2x86.l3-dimension-result.v1','fragmentId':req['fragmentId'],'programId':req['programId'],
-                    **prop,'status':('inconclusive' if prop['dimension']=='cache_model' and cache_results is None else status),'claimScope':'architectural_intent','requirementIdentity':req['requirementIdentity'],
+                    **prop,'status':('inconclusive' if prop['dimension']=='cache_model' and cache_results is None else status),'claimScope':claim_scope,'requirementIdentity':req['requirementIdentity'],
                     'profileIdentity':contract.intent_profile_identity,'contractIdentity':contract.identity,
                     'translationArtifactIdentity':kwargs['translation_artifact'].identity,'sourceArtifactIdentity':source.artifact_digest,
                     'targetArtifactIdentity':target.artifact_digest,'sourceReportIdentity':identity(reports['source']),
@@ -331,8 +363,10 @@ def build_observer(config):
                     'l2EvidenceIdentity':prior[2].evidence_identity,'l2ClaimScope':l2_scope,
                     'declaredLimitations':list(profile.not_claimed_properties),'uncoveredEffects':[],'reasonCodes':sorted(set(reasons))}
                 dimensions.append(dict(payload,resultIdentity=identity(payload)))
-            fragment=close_fragment(req,dimensions,claim_scope='architectural_intent')
-            detail.update(fragmentResult=fragment,cacheModelResults=cache_results)
+            fragment=close_fragment(req,dimensions,claim_scope=claim_scope)
+            detail.update(fragmentResult=fragment, cacheModelResults=cache_results)
+            if scoped:
+                detail['reasonCodes'] = sorted(set(reasons))
             save(work/'observation-result.json',detail)
             return ValidationLayerResult(ValidationLevel.L3,ValidationStatus(status),identity(detail),json.dumps(detail,sort_keys=True))
         except (OSError,ValueError,KeyError,TypeError,subprocess.TimeoutExpired) as exc:
@@ -419,19 +453,24 @@ def build_route(config):
     return validate
 
 
-def verify_detail(detail, contract, source_artifact, target_artifact):
-    reports=replay_reports(detail,contract,source_artifact,target_artifact)
-    if any(report['reasonCodes'] for report in reports.values()) or reports['source']['events']!=reports['target']['events']:
+def verify_detail(detail, contract, source_artifact, target_artifact, *, scoped=False):
+    reports=replay_reports(detail,contract,source_artifact,target_artifact,scoped=scoped)
+    if (any(report['reasonCodes'] for report in reports.values())
+            or not scoped and reports['source']['events'] != reports['target']['events']):
         raise ValueError('L3_TRACE_SUCCESS_CONTAINS_COUNTEREXAMPLE')
     expected=None
     if contract.payload['cacheModel'] is not None:
         expected={side:cache_evaluate([{k:e[k] for k in ('offset','size','access')} for e in report['events']],contract.payload['cacheModel']) for side,report in reports.items()}
+    if expected is not None and expected['source'] != expected['target']:
+        raise ValueError('L3_CACHE_MODEL_RELATION_MISMATCH')
     require_json_match(expected,detail.get('cacheModelResults'),'L3_CACHE_MODEL_REPLAY_MISMATCH')
     fragment=detail['fragmentResult']
     bindings=detail['executionBindings']
     expected_execution=identity({'context':bindings['source']['contextIdentity'],'reports':reports,
                                  'deployment':detail['traceDeployment']['deploymentIdentity']})
     for prop in contract.payload['requiredProperties']:
+        if scoped and prop['dimension'] != 'cache_model':
+            continue
         dimension=fragment['dimensionResults'][prop['propertyId']]
         comparison=expected if prop['dimension']=='cache_model' else {s:reports[s]['events'] for s in reports}
         if (dimension['executionIdentity']!=expected_execution or

@@ -837,6 +837,12 @@ def run_evaluation(
                        target_program=programs[1] if len(programs) > 1 else None)
     source_program, target_program = programs
     assert source_program is not None and target_program is not None
+    from .l3_scoped_policy import POLICY as L3_SCOPED_POLICY, select as select_l3
+    l3_descriptor = request.runtime_registry_template.get("validators", {}).get("L3", {})
+    scoped_l3 = l3_descriptor.get("config", {}).get("scopePolicy") == L3_SCOPED_POLICY
+    l3_project_manifest = _native_l3_requirements(request, report) if scoped_l3 else None
+    l3_decisions = {row["findingId"]: select_l3(row)
+                    for row in (l3_project_manifest or {}).get("requirements", [])}
     per_attempt = []
     for attempt in archive.attempts:
         if (request.selected_attempt_ids
@@ -881,12 +887,27 @@ def run_evaluation(
                 _effective_validation_contract(
                     plan, translation, request.comparison_policy,
                 )
+            l3_decision = l3_decisions.get(attempt.finding_id)
+            if scoped_l3 and l3_decision is None:
+                raise ValueError("l3.scope.finding-decision-missing")
+            if scoped_l3 and plan.profile is ValidationProfile.MICROARCH:
+                if l3_decision["status"] in {"not_applicable", "outside_scope"}:
+                    effective_plan = replace(effective_plan, experiment_contract_id="",
+                                             profile=(ValidationProfile.ARCHITECTURAL
+                                                      if effective_plan.profile is ValidationProfile.MICROARCH
+                                                      else effective_plan.profile))
+                    profile_reason = "l3.scope." + l3_decision["status"]
+                elif effective_plan.profile is ValidationProfile.FUNCTIONAL_RELATION:
+                    effective_plan = replace(plan, profile=ValidationProfile.MICROARCH_DIAGNOSTIC)
+                    profile_reason = "l3.scope.functional-candidate-bounded-experiment"
             l3_manifest = None
             l3_profile = None
+            l3_intent_issue = ""
             if effective_plan.profile in {ValidationProfile.MICROARCH, ValidationProfile.MICROARCH_DIAGNOSTIC}:
                 from .l3_intent_requirements import parse_l3_requirement_manifest
                 sidecar = report.with_name(report.name + ".l3-requirements.json")
-                l3_manifest = _native_l3_requirements(request, report)
+                l3_manifest = (l3_project_manifest if scoped_l3
+                               else _native_l3_requirements(request, report))
                 if l3_manifest is None and sidecar.is_file():
                     l3_manifest = parse_l3_requirement_manifest(
                         json.loads(sidecar.read_text(encoding="utf-8"))
@@ -903,7 +924,12 @@ def run_evaluation(
                         finding = next(item for item in findings if isinstance(item, Mapping)
                                        and isinstance(item.get("fragment"), Mapping)
                                        and item["fragment"].get("id") == attempt.fragment_id)
-                        validate_receipt(finding, translation, source_path, report)
+                        try:
+                            validate_receipt(finding, translation, source_path, report)
+                        except (OSError, ValueError, KeyError, TypeError) as exc:
+                            if not scoped_l3:
+                                raise
+                            l3_intent_issue = str(exc)
 
             from .l3_execution_context import L3ExecutionContext
             l3_context = (L3ExecutionContext.create(source_program, target_program)
@@ -915,10 +941,12 @@ def run_evaluation(
                 l3_execution_context=l3_context,
                 l3_requirement_manifest=l3_manifest,
                 l3_intent_profile=l3_profile,
+                l3_attempt_binding=(attempt.artifact_id, candidate_manifest.manifest_id) if scoped_l3 else None,
+                l3_intent_issue=l3_intent_issue,
                 l3_plan_directory=str(replay) if effective_plan.profile in {
                     ValidationProfile.MICROARCH, ValidationProfile.MICROARCH_DIAGNOSTIC} else None,
             )
-            per_attempt.append(_attempt_result(attempt, validation, validation.status,
+            attempt_result = _attempt_result(attempt, validation, validation.status,
                                                validation.reason_codes,
                                                (str(registry_replay.relative_to(work)),),
                                                translation,
@@ -926,7 +954,10 @@ def run_evaluation(
                                                effective_profile=effective_plan.profile.value,
                                                profile_selection_reason=profile_reason,
                                                requested_comparison_policy=request.comparison_policy,
-                                               effective_comparison_policy=effective_policy))
+                                               effective_comparison_policy=effective_policy)
+            if scoped_l3:
+                attempt_result["l3ScopeDecision"] = l3_decision
+            per_attempt.append(attempt_result)
         except Exception as exc:
             failure = replay / (attempt.artifact_id.replace(":", "-") + "-failure.json")
             failure.write_text(json.dumps({

@@ -10,11 +10,12 @@ from pathlib import Path
 from . import native_captured_deployment as d
 from .l3_intent_requirements import classify_l3_requirements
 from .l3_provider_resolution import REGISTRY_SCHEMA
+from .l3_scoped_policy import POLICY, select
 from .validation_runtime_registry import (
     validation_runtime_registry_from_dict, VALIDATION_RUNTIME_REGISTRY_SCHEMA)
 
 
-def contracts(report, environment_id, registry_path=None):
+def contracts(report, environment_id, registry_path=None, *, scoped=False):
     manifest = classify_l3_requirements(report).to_dict()
     rows = manifest['requirements']
     missing = [r['findingId'] for r in rows if r['intentKind'] == 'unknown']
@@ -23,6 +24,12 @@ def contracts(report, environment_id, registry_path=None):
     # declared profiles still require the original L3 refusal, never a pass.
     requested = (registry_path is not None or
                  (declared and any(r['intentKind'] != 'none' for r in rows)))
+    decisions = [select(row) for row in rows] if scoped else []
+    if scoped:
+        requested = any(row['status'] in {'required', 'needs_route'}
+                        or (row['status'] == 'inconclusive'
+                            and (finding.get('l3IntentProfile') is not None or registry_path is not None))
+                        for row, finding in zip(decisions, report['findings']))
     descriptor = None; ref = None
     if registry_path is not None:
         if not Path(registry_path).is_absolute():
@@ -45,6 +52,9 @@ def contracts(report, environment_id, registry_path=None):
             'executionProfile': 'rv64gc-user-to-x86_64-user',
             'sourceCapabilities': [], 'targetCapabilities': [],
             'environmentId': environment_id}}
+    if scoped and descriptor is not None:
+        descriptor = deepcopy(descriptor)
+        descriptor['config']['scopePolicy'] = POLICY
     body = {'schemaVersion': 'riscv2x86.project-intent-routing.v1',
             'reportIdentity': d.identity(report), 'requirementManifestIdentity': manifest['manifestIdentity'],
             'policy': 'seed-declared-intent-only', 'L3Requested': requested,
@@ -53,4 +63,9 @@ def contracts(report, environment_id, registry_path=None):
                        'intent-missing' if missing else 'explicit-no-L3-intent'),
             'registry': ref, 'semanticApproval': False,
             'scope': 'intent-routing-not-intent-proof-or-program-acceptance'}
+    if scoped:
+        body['policy'] = POLICY
+        body['fragmentDecisions'] = decisions
+        if not requested and any(row['status'] == 'outside_scope' for row in decisions):
+            body['status'] = 'no-in-scope-L3-property' if not missing else 'intent-missing'
     return manifest, d.seal(body, 'intentRoutingIdentity'), deepcopy(descriptor)

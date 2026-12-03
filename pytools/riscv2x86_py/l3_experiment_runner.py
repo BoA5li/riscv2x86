@@ -205,8 +205,11 @@ class ExperimentRunnerConfig:
     specialized_capabilities: Mapping[str, object] | None = None
 
     def __post_init__(self) -> None:
-        if self.schema_version not in {EXPERIMENT_RUNNER_SCHEMA, EXPERIMENT_RUNNER_SPECIALIZED_SCHEMA} or self.comparison_policy not in {
-                ARCHITECTURAL_COMPARISON_POLICY, L1_COMPARISON_POLICY}:
+        from .native_project_comparison import PROCESS_POLICY
+        policies = ({PROCESS_POLICY} if self.base_l2_kind == "compiler-interface"
+                    else {ARCHITECTURAL_COMPARISON_POLICY, L1_COMPARISON_POLICY})
+        if (self.schema_version not in {EXPERIMENT_RUNNER_SCHEMA, EXPERIMENT_RUNNER_SPECIALIZED_SCHEMA}
+                or self.comparison_policy not in policies):
             raise ValueError("L3 runner schema/policy is invalid")
         if self.schema_version == EXPERIMENT_RUNNER_SCHEMA and (self.specialized_mechanism_registry is not None or
                                                                    self.specialized_capabilities is not None):
@@ -215,7 +218,7 @@ class ExperimentRunnerConfig:
                 not isinstance(self.specialized_mechanism_registry, Mapping) or
                 not isinstance(self.specialized_capabilities, Mapping)):
             raise ValueError("specialized L3 runner requires explicit mechanism registry and capabilities")
-        if self.base_l2_kind not in {"concurrency", "effect"}:
+        if self.base_l2_kind not in {"concurrency", "effect", "compiler-interface"}:
             raise ValueError("L3 base L2 kind is invalid")
         if (self.base_l2_kind == "concurrency") != (self.base_concurrency_config is not None):
             raise ValueError("L3 concurrency base configuration is inconsistent")
@@ -482,7 +485,10 @@ def load_l3_experiment_runner_config(value: Mapping[str, object]) -> ExperimentR
                                        if schema == EXPERIMENT_RUNNER_SPECIALIZED_SCHEMA else set()), "L3 runner")
     base_kind = _string(value, "baseL2Kind", "runner")
     base = value.get("baseL2Runner")
-    if not isinstance(base, Mapping):
+    if base_kind == "compiler-interface":
+        if base is not None:
+            raise ValueError("compiler-interface L3 consumes prior L2 evidence")
+    elif not isinstance(base, Mapping):
         raise ValueError("baseL2Runner must be an object")
     return ExperimentRunnerConfig(
         base_kind,
@@ -499,15 +505,18 @@ def load_l3_experiment_runner_config(value: Mapping[str, object]) -> ExperimentR
 
 
 def parse_platform_report(value: Mapping[str, object], *, side: str, runner_id: str,
-                          contract: ExperimentContract) -> PlatformReport:
+                          contract: ExperimentContract, measurement_only=False) -> PlatformReport:
     trace_enabled = contract.payload.get("baseSchemaVersion", contract.payload["schemaVersion"]) == EXPERIMENT_CONTRACT_TRACE_SCHEMA
     campaign_enabled = contract.payload.get("baseSchemaVersion", contract.payload["schemaVersion"]) == EXPERIMENT_CONTRACT_CAMPAIGN_SCHEMA
     statistical_enabled = contract.payload.get("baseSchemaVersion", contract.payload["schemaVersion"]) == EXPERIMENT_CONTRACT_STATISTICAL_SCHEMA
     specialized_enabled = contract.payload.get("baseSchemaVersion", contract.payload["schemaVersion"]) == EXPERIMENT_CONTRACT_SPECIALIZED_SCHEMA
+    functional_fields = {"logicalAccesses", "controlFlow", "syncObservations"}
+    if measurement_only:
+        value = {key: item for key, item in value.items() if key not in functional_fields}
     _fields(value, {"schemaVersion", "side", "runnerId", "contractIdentity", "calibrationProtocol",
                     "randomSeed", "affinityPolicy", "noisePolicy",
-                    "warmupsCompleted", "environment", "logicalAccesses", "controlFlow",
-                    "syncObservations", "metricSamples"} |
+                    "warmupsCompleted", "environment", "metricSamples"} |
+            (set() if measurement_only else functional_fields) |
             ({"logicalTrace", "machineTrace"} if trace_enabled else set()) |
             ({"campaignObservation"} if campaign_enabled else set()) |
             ({"statisticalObservation"} if statistical_enabled else set()) |
@@ -549,9 +558,9 @@ def parse_platform_report(value: Mapping[str, object], *, side: str, runner_id: 
         _integer(value, "randomSeed", "report"), _string(value, "affinityPolicy", "report"),
         _string(value, "noisePolicy", "report"),
         _integer(value, "warmupsCompleted", "report"), dict(environment),
-        _parse_array(value.get("logicalAccesses"), _parse_access, "logicalAccesses"),
-        _parse_array(value.get("controlFlow"), _parse_control, "controlFlow"),
-        _strings(value.get("syncObservations"), "syncObservations"), samples,
+        () if measurement_only else _parse_array(value.get("logicalAccesses"), _parse_access, "logicalAccesses"),
+        () if measurement_only else _parse_array(value.get("controlFlow"), _parse_control, "controlFlow"),
+        () if measurement_only else _strings(value.get("syncObservations"), "syncObservations"), samples,
         value["logicalTrace"] if trace_enabled else None,
         value["machineTrace"] if trace_enabled else None,
         value["campaignObservation"] if campaign_enabled else None,
@@ -564,13 +573,15 @@ def _environment_matches(actual: Mapping[str, object], required: Mapping[str, ob
     return set(required) <= _ENV_FIELDS and all(actual.get(key) == expected for key, expected in required.items())
 
 
-def _logical_checks(report: PlatformReport, contract: ExperimentContract) -> tuple[str, ...]:
+def _logical_checks(report: PlatformReport, contract: ExperimentContract, *, calibration_only=False) -> tuple[str, ...]:
     reasons = []
     if (report.calibration_protocol != contract.calibration_protocol or
             report.random_seed != contract.random_seed or
             report.affinity_policy != contract.affinity_policy or report.noise_policy != contract.noise_policy or
             report.warmups_completed < contract.warmup_count):
         reasons.append("calibration-or-warmup-mismatch")
+    if calibration_only:
+        return tuple(reasons)
     required_access = {item.event_id: item for item in contract.required_access_pattern}
     actual_access = {item.event_id: item for item in report.logical_accesses}
     if not set(required_access) <= set(actual_access):
@@ -641,7 +652,17 @@ def _run_command(command: Sequence[str], stdin: str, timeout: int) -> CommandRes
 
 
 def run_l3_experiment_validation(config: ExperimentRunnerConfig, **kwargs: object) -> ValidationLayerResult:
+    from .l3_scoped_policy import CLAIM_SCOPE, POLICY, interface_prerequisites, scoped_properties
+    scoped = kwargs.get("l3_scope_policy") == POLICY
     prior_layers = kwargs.get("prior_layer_results")
+    if scoped != (config.base_l2_kind == "compiler-interface"):
+        return ValidationLayerResult(ValidationLevel.L3, ValidationStatus.INCONCLUSIVE,
+                                     detail="l3.scope.runner-prerequisite-policy-mismatch")
+    if scoped and (not isinstance(prior_layers, tuple) or len(prior_layers) != 3
+                   or not isinstance(prior_layers[2], ValidationLayerResult)
+                   or prior_layers[2].level is not ValidationLevel.L2):
+        return ValidationLayerResult(ValidationLevel.L3, ValidationStatus.INCONCLUSIVE,
+                                     detail="l3.scope.prerequisite-evidence-missing")
     base = (prior_layers[2] if isinstance(prior_layers, tuple) and len(prior_layers) == 3
             and isinstance(prior_layers[2], ValidationLayerResult) and prior_layers[2].level is ValidationLevel.L2
             else run_l2_concurrency_differential(config.base_concurrency_config, **kwargs)
@@ -652,9 +673,11 @@ def run_l3_experiment_validation(config: ExperimentRunnerConfig, **kwargs: objec
     plan = kwargs.get("validation_plan")
     if getattr(plan, "profile", None) not in {ValidationProfile.MICROARCH, ValidationProfile.MICROARCH_DIAGNOSTIC}:
         return ValidationLayerResult(ValidationLevel.L3, ValidationStatus.INCONCLUSIVE, detail="L3 requires microarch validation profile")
-    if kwargs.get("comparison_policy") != config.comparison_policy:
+    from .native_project_comparison import PROCESS_POLICY
+    expected_policy = PROCESS_POLICY if scoped else config.comparison_policy
+    if kwargs.get("comparison_policy") != expected_policy:
         return ValidationLayerResult(ValidationLevel.L3, ValidationStatus.INCONCLUSIVE, detail="L3 comparison policy mismatch")
-    if ((getattr(plan, "profile", None) is ValidationProfile.MICROARCH_DIAGNOSTIC) !=
+    if (not scoped and (getattr(plan, "profile", None) is ValidationProfile.MICROARCH_DIAGNOSTIC) !=
             (config.comparison_policy == L1_COMPARISON_POLICY)):
         return ValidationLayerResult(ValidationLevel.L3, ValidationStatus.INCONCLUSIVE,
                                      detail="L3 diagnostic comparison policy/profile mismatch")
@@ -672,6 +695,12 @@ def run_l3_experiment_validation(config: ExperimentRunnerConfig, **kwargs: objec
             contract.translation_plan_id != getattr(artifact, "translation_plan_id", "") or
             contract.proof_identity != getattr(artifact, "proof_identity", "")):
         return ValidationLayerResult(ValidationLevel.L3, ValidationStatus.INCONCLUSIVE, detail="experiment/plan/proof binding mismatch")
+    if scoped and (not contract.requirement_identity or kwargs.get("l3_execution_context") is None
+                   or "cross-ISA-absolute-cycle-equality-not-claimed" not in contract.known_non_equivalences
+                   or any(key in contract.payload for key in (
+                       "specializedExperiment", "campaignContract", "traceContract"))):
+        return ValidationLayerResult(ValidationLevel.L3, ValidationStatus.INCONCLUSIVE,
+                                     detail="l3.scope.performance-contract-or-binding-invalid")
     campaign_contract = contract.payload.get("campaignContract")
     statistical_contract = contract.payload.get("statisticalExperiment")
     specialized_contract = contract.payload.get("specializedExperiment")
@@ -782,7 +811,8 @@ def run_l3_experiment_validation(config: ExperimentRunnerConfig, **kwargs: objec
                 raise ValueError("L3 contract/profile/requirement binding mismatch")
             requirement = matches[0]
             from .l3_property_bindings import validate_property_bindings
-            validate_property_bindings(contract, requirement["requiredProperties"])
+            properties = scoped_properties(requirement) if scoped else requirement["requiredProperties"]
+            validate_property_bindings(contract, properties)
         except ValueError as exc:
             return ValidationLayerResult(ValidationLevel.L3, ValidationStatus.INCONCLUSIVE,
                                          detail="L3 requirement unavailable or stale: " + str(exc))
@@ -797,8 +827,9 @@ def run_l3_experiment_validation(config: ExperimentRunnerConfig, **kwargs: objec
                                          detail="l3.closure.prerequisite-evidence-missing")
         try:
             l2_detail = json.loads(prior[2].detail)
-            l2_scope = l2_detail["claimScope"]
-            if l2_scope not in {"architectural", "approved_functional_relation"}:
+            l2_scope = (interface_prerequisites(prior, artifact, requirement, kwargs.get("l3_attempt_binding"))
+                        if scoped else l2_detail["claimScope"])
+            if not scoped and l2_scope not in {"architectural", "approved_functional_relation"}:
                 raise ValueError("L2 claim scope is not approved")
             from .l2_results import L2_FRAGMENT_RESULT_SCHEMAS, L2FragmentResult
             if l2_detail.get("schemaVersion") in L2_FRAGMENT_RESULT_SCHEMAS:
@@ -811,7 +842,7 @@ def run_l3_experiment_validation(config: ExperimentRunnerConfig, **kwargs: objec
             return ValidationLayerResult(ValidationLevel.L3, ValidationStatus.INCONCLUSIVE,
                                          detail="l3.closure.l2-claim-scope-unavailable")
         diagnostic = getattr(plan, "profile", None) is ValidationProfile.MICROARCH_DIAGNOSTIC
-        if (diagnostic != (l2_scope == "approved_functional_relation") or
+        if not scoped and (diagnostic != (l2_scope == "approved_functional_relation") or
                 diagnostic != (getattr(artifact, "preservation_mode", None) is PreservationMode.FUNCTIONAL_EQUIVALENCE_ONLY)):
             return ValidationLayerResult(ValidationLevel.L3, ValidationStatus.INCONCLUSIVE,
                                          detail="l3.closure.l2-claim-scope-mismatch")
@@ -875,7 +906,8 @@ def run_l3_experiment_validation(config: ExperimentRunnerConfig, **kwargs: objec
                 # The versioned envelope is independent of the existing metric schema.
                 raw = dict(raw)
                 raw.pop("executionBinding")
-            report = parse_platform_report(raw, side=side, runner_id=runner_id, contract=contract)
+            report = parse_platform_report(raw, side=side, runner_id=runner_id, contract=contract,
+                                           measurement_only=scoped)
         except (OSError, ValueError, TypeError) as exc:
             return ValidationLayerResult(ValidationLevel.L3, ValidationStatus.INCONCLUSIVE,
                                          detail=side + " report invalid: " + str(exc))
@@ -917,16 +949,16 @@ def run_l3_experiment_validation(config: ExperimentRunnerConfig, **kwargs: objec
             except ValueError as exc:
                 return ValidationLayerResult(ValidationLevel.L3, ValidationStatus.INCONCLUSIVE,
                                              detail=side + " specialized observation invalid: " + str(exc))
-        reasons = _logical_checks(report, contract)
+        reasons = _logical_checks(report, contract, calibration_only=scoped)
         if reasons:
-            if (statistical_contract is not None or specialized_contract is not None) and "calibration-or-warmup-mismatch" in reasons:
+            if (scoped or statistical_contract is not None or specialized_contract is not None) and "calibration-or-warmup-mismatch" in reasons:
                 return ValidationLayerResult(ValidationLevel.L3, ValidationStatus.INCONCLUSIVE,
                                              detail=side + " experiment calibration/warmup protocol mismatch")
             return ValidationLayerResult(ValidationLevel.L3, ValidationStatus.FAILED, report.identity,
                                          side + ": " + json.dumps(reasons, separators=(",", ":")))
         platform_summaries = [_metric_summary(report, metric, contract) for metric in contract.metrics]
         summaries.extend(platform_summaries)
-        if any(not item["accepted"] for item in platform_summaries):
+        if not scoped and any(not item["accepted"] for item in platform_summaries):
             status = (ValidationStatus.FAILED if any(item["contradicted"] for item in platform_summaries)
                       else ValidationStatus.INCONCLUSIVE)
             return ValidationLayerResult(ValidationLevel.L3, status,
@@ -939,6 +971,16 @@ def run_l3_experiment_validation(config: ExperimentRunnerConfig, **kwargs: objec
         reports.append({"side": side, "report": report.identity, "runnerId": runner_id,
                         "environment": report.environment,
                         "runnerCommand": _digest(list(command)), "runnerBinary": _file_digest(binary)})
+    if scoped and any(not item["accepted"] for item in summaries):
+        status = (ValidationStatus.FAILED if any(item["contradicted"] for item in summaries)
+                  else ValidationStatus.INCONCLUSIVE)
+        detail = {"reasonCodes": ["l3.performance.trend-contradicted" if status is ValidationStatus.FAILED
+                                  else "l3.performance.trend-unresolved"],
+                  "rawSampleSummary": summaries, "executionBindings": execution_bindings,
+                  "platformReports": report_bodies}
+        return ValidationLayerResult(ValidationLevel.L3, status,
+                                     _digest(detail) if status is ValidationStatus.FAILED else "",
+                                     json.dumps(detail, sort_keys=True))
     trace_identities = {}
     campaign_result = None
     statistical_result = None
@@ -997,8 +1039,8 @@ def run_l3_experiment_validation(config: ExperimentRunnerConfig, **kwargs: objec
                                 ("target artifact", target_artifact_id)):
                 if not isinstance(value, str) or not _SHA256.fullmatch(value):
                     raise ValueError(name + " identity unavailable")
-            l2_scope = json.loads(prior[2].detail)["claimScope"]
-            scope = ("target_experiment_diagnostic" if l2_scope == "approved_functional_relation"
+            scope = (CLAIM_SCOPE if scoped else
+                     "target_experiment_diagnostic" if l2_scope == "approved_functional_relation"
                      else "architectural_intent")
             report_ids = {x["side"]: x["report"] for x in reports}
             environment_ids = {x["side"]: closure_identity(x["environment"]) for x in reports}
@@ -1017,7 +1059,7 @@ def run_l3_experiment_validation(config: ExperimentRunnerConfig, **kwargs: objec
                 "side_channel_speculation": specialized_result,
             }
             dimensions = []
-            for prop in requirement["requiredProperties"]:
+            for prop in properties:
                 evidence = comparison.get(prop["dimension"])
                 if evidence is None:
                     continue  # Missing required property closes as inconclusive.
@@ -1066,7 +1108,8 @@ def run_l3_experiment_validation(config: ExperimentRunnerConfig, **kwargs: objec
                         "knownNonEquivalences": contract.known_non_equivalences,
                         "fragmentResultIdentity": fragment_closure["resultIdentity"] if fragment_closure else ""})
     detail = json.dumps({
-        "conclusion": "logical access/control-flow intent and per-platform statistical conclusions satisfy the experiment contract",
+        "conclusion": ("declared per-platform performance trends satisfy the experiment contract" if scoped else
+                       "logical access/control-flow intent and per-platform statistical conclusions satisfy the experiment contract"),
         "executionBindings": execution_bindings,
         "statisticalSummary": summaries, "traceIdentities": trace_identities,
         "campaignResult": campaign_result,

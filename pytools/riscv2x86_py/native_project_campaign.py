@@ -289,10 +289,13 @@ def facts(state):
     if 'evaluation' in state['checkpoints']:
         ref = state['checkpoints']['evaluation']; d.verify_snapshot(ref)
         original_facts = d.read(ref['path'])['facts']
+    request = state['checkpoints'].get('request')
+    intent = Path(request['path']).with_name('intent-routing.json') if request else None
     return {'status': state['status'], 'completedStages': [s for s in STAGES if s in state['checkpoints']],
             'evaluationStatus': state['evaluationStatus'], 'primaryFailure': state['primaryFailure'],
             'resultPaths': {s: r['path'] for s, r in state['checkpoints'].items()},
             'originalEvaluation': original_facts,
+            'intentRouting': d.read(intent) if intent is not None and intent.is_file() else None,
             'operationTimings': [{k: a[k] for k in ('index', 'stage', 'status', 'operationElapsedSeconds')}
                                  for a in state['attempts']],
             'applicability': d.read(state['checkpoints']['applicability']['path'])['facts']

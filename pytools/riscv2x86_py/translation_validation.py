@@ -469,6 +469,8 @@ def run_translation_validation(
     l3_intent_profile: Mapping[str, object] | None = None,
     l3_plan_directory: str | None = None,
     l3_execution_context: L3ExecutionContext | None = None,
+    l3_attempt_binding: tuple[str, str] | None = None,
+    l3_intent_issue: str = "",
 ) -> TranslationValidationResult:
     """Run registered validation layers in mandatory L0 → L3 order.
 
@@ -550,6 +552,8 @@ def run_translation_validation(
                 "l3_plan_directory": l3_plan_directory,
                 "l3_execution_context": l3_execution_context}
                if level is ValidationLevel.L3 else {}),
+            **({"l3_attempt_binding": l3_attempt_binding, "l3_intent_issue": l3_intent_issue}
+               if level is ValidationLevel.L3 and l3_attempt_binding is not None else {}),
         )
         if not isinstance(layer, ValidationLayerResult) or layer.level is not level:
             layers.append(ValidationLayerResult(level, ValidationStatus.FAILED, detail="invalid layer runner result"))
