@@ -354,6 +354,8 @@ def test_request_companion_is_checked_without_rewriting_it(toy_project, monkeypa
     monkeypatch.setattr(p.route, 'check_run', lambda path: run)
     request = p.request(specfile, root / 'request-contracts')
     files = p.check_request(request, specfile)
+    from riscv2x86_py.l1_process_assessment import POLICY
+    assert d.read(request)['runtimeRegistryTemplate']['validators']['L1']['config']['l1Policy']==POLICY
     assert len(files) == 6
     companion = request.parent / 'environment.json'
     companion.write_bytes(companion.read_bytes() + b' ')

@@ -186,7 +186,8 @@ def context_view(root, plan, index, diagnostic_ref, formal_ref):
         if formal is not None: raise ValueError('PROJECT_CORPUS_FORMAL_PREFIX_REQUIRED')
         return view
     diag_plan = d.read(diag['plan']['path'])
-    expected = diagnostic.make_plan(row['campaignPlan'], list(range(len(row['campaignPlan']['cases']))))
+    expected = diagnostic.make_plan(row['campaignPlan'], list(range(len(row['campaignPlan']['cases']))),
+                                    machine_inventory=diag_plan.get('machineInventory',True))
     if diag_plan != expected: raise ValueError('PROJECT_CORPUS_DIAGNOSTIC_PLAN_MISMATCH')
     facts = diagnostic.facts(diag)
     view['diagnostic'] = {k: facts[k] for k in (
@@ -261,7 +262,7 @@ def acquire_context(root, plan_path, plan, index):
             checker(path)
             refs[stage] = d.snapshot(path)
     base = plan['contexts'][index]['campaignPlan']
-    diag_plan = diagnostic.make_plan(base, list(range(len(base['cases']))))
+    diag_plan = diagnostic.make_plan(base, list(range(len(base['cases']))),machine_inventory=False)
     try:
         diagnostic.execute(diag_plan, root / 'diagnostic')
     except Exception as exc:

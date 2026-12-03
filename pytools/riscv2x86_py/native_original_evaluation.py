@@ -352,8 +352,9 @@ def check_project_machine_inventory(result, request, work):
     from .program_validation_obligations import project_assessment
     from .translation_validation import ProgramArtifact
     config = descriptor['config']; spec = project.check(config['specPath'])
+    from .l1_process_assessment import POLICY as finite_policy
     app = None
-    if config.get('applicabilityPath'):
+    if config.get('applicabilityPath') and config.get('l1Policy')!=finite_policy:
         from .native_original_applicability import check as check_applicability
         app = check_applicability(config['applicabilityPath'])
         if app['project'] != d.snapshot(config['specPath']):
@@ -376,6 +377,26 @@ def check_project_machine_inventory(result, request, work):
                 '${ATTEMPT_ID}', attempt['attemptArtifactId'])).resolve()
             if not directory.is_relative_to(Path(work).resolve()):
                 raise ValueError('ORIGINAL_OBSERVATION_DIRECTORY_INVALID')
+            from .l1_process_assessment import POLICY as finite_policy, assess as finite_assess
+            if config.get('l1Policy') == finite_policy:
+                if (set(refs)!={'project','builds','machineInventory','l1Execution'}
+                        or refs['machineInventory'] is not None or detail.get('machineInventory') is not None):
+                    raise ValueError('ORIGINAL_FINITE_L1_UNEXPECTED_PROOF_DEPENDENCY')
+                from .program_l1_execution import check as check_execution
+                ref=refs['l1Execution']
+                if ref.get('path')!=str(directory/'l1-execution.json'):
+                    raise ValueError('ORIGINAL_L1_EXECUTION_REFERENCE_REQUIRED')
+                d.verify_snapshot(ref);execution=check_execution(ref['path'])
+                if execution['project']!=refs['project'] or execution['builds']!=refs['builds']:
+                    raise ValueError('ORIGINAL_L1_EXECUTION_BINDING_MISMATCH')
+                if detail['observations']!=execution['observation']:
+                    raise ValueError('ORIGINAL_L1_EXECUTION_OBSERVATION_MISMATCH')
+                expected=finite_assess(execution);file=directory/'process-assessment.json'
+                if (detail['obligationAssessment']!=expected or d.read(file)!=expected
+                        or detail['reasonCodes']!=expected['l1ReasonCodes']
+                        or layer['status']!=expected['l1Status'] or d.digest(file)!=layer['evidenceIdentity']):
+                    raise ValueError('ORIGINAL_FINITE_L1_ASSESSMENT_REDERIVATION_MISMATCH')
+                continue
             machine = refs.get('machineInventory')
             if detail.get('machineInventory') != machine or bool(machine) != bool(app):
                 raise ValueError('ORIGINAL_MACHINE_INVENTORY_REQUIRED')

@@ -100,12 +100,13 @@ def test_all_declared_cases_run_even_when_configuration_was_diagnostic(roster):
     assert 'case-000001' in calls
 
 
-def test_machine_inventory_failure_does_not_hide_cases_or_formal_attempt(roster):
+def test_unused_machine_inventory_does_not_block_finite_execution_corpus(roster):
     root, _, manifest, calls, fail, _ = roster
     fail['machine-inventory'] = 1
     value = batch.execute(manifest, root / 'batch')
-    assert value['contextStatuses'] == ['blocked']
-    assert value['workflowAccounted'] and not value['allConfiguredStagesCompleted']
+    assert value['contextStatuses'] == ['evaluated-inconclusive']
+    assert value['workflowAccounted'] and value['allConfiguredStagesCompleted']
+    assert 'machine-inventory' not in calls
     view = value['contexts'][0]
     assert view['diagnostic']['observedCaseCount'] == 1
     assert view['formal']['evaluationStatus'] == 'inconclusive'

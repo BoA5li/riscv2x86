@@ -1,6 +1,6 @@
 """Resumable diagnostic scheduling over ORIGINAL translation/project producers.
 
-No matrix subset is called L0 and no finite process agreement is called L1.
+Diagnostic jobs are separate from the finite execution L1 acceptance policy.
 Independent acquisition branches continue after a failure, preserving every
 planned obligation and every selected case. Formal evaluation remains original.
 """
@@ -24,27 +24,29 @@ NODE = 'riscv2x86.original-project-diagnostic-node.v1'
 PREFIX = ('original', 'project', 'applicability')
 
 
-def make_plan(base, case_indices=None):
+def make_plan(base, case_indices=None, *, machine_inventory=True):
     campaign.validate_plan(base)
     indices = [0] if case_indices is None else case_indices
     if (not isinstance(indices, list) or not indices or indices != sorted(set(indices))
             or any(type(i) is not int or not 0 <= i < len(base['cases']) for i in indices)):
         raise ValueError('DIAGNOSTIC_EXPLICIT_CASE_SELECTION_INVALID')
-    return d.seal({'schemaVersion': PLAN, 'basePlan': base, 'caseIndices': indices,
+    if type(machine_inventory) is not bool:raise ValueError('DIAGNOSTIC_MACHINE_POLICY_INVALID')
+    return d.seal({**({'machineInventory':False} if not machine_inventory else {}),
+                   'schemaVersion': PLAN, 'basePlan': base, 'caseIndices': indices,
                    'scope': 'diagnostic-acquisition-not-formal-validation',
                    'semanticApproval': False, 'productionAcceptanceComplete': False}, 'diagnosticPlanIdentity')
 
 
 def validate_plan(plan):
     checked(plan, 'diagnosticPlanIdentity')
-    if plan != make_plan(plan['basePlan'], plan['caseIndices']): raise ValueError('DIAGNOSTIC_PLAN_CHANGED')
+    if plan != make_plan(plan['basePlan'], plan['caseIndices'],machine_inventory=plan.get('machineInventory',True)): raise ValueError('DIAGNOSTIC_PLAN_CHANGED')
     return plan
 
 
 def graph(plan):
     pair = ['source-build', 'target-build']
     return {'preparation': [], 'source-build': ['preparation'], 'target-build': ['preparation'],
-            'machine-inventory': pair,
+            **({'machine-inventory': pair} if plan.get('machineInventory',True) else {}),
             **{'case-%06d' % i: pair for i in plan['caseIndices']}}
 
 
