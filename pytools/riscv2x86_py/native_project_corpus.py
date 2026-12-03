@@ -391,7 +391,7 @@ def execute(manifest, output, *, max_contexts=None, resume=False):
         plan_ref = d.snapshot(root / 'plan.json')
         def save():
             # Producer checkpoint only. Children are checked at acquisition;
-            # resume and final check reconstruct everything independently.
+            # resume and explicit audit reconstruct everything independently.
             publish(progress, _shape(plan_ref, plan, records, statuses, views, api_ref, api_value))
         save(); budget = len(records) if max_contexts is None else max_contexts
         for i, row in enumerate(records):
@@ -424,8 +424,12 @@ def execute(manifest, output, *, max_contexts=None, resume=False):
                 evaluate=True)
             api_ref = d.snapshot(child / 'progress.json')
             save()
-        return check(progress)
+        refs=[plan_ref,*[r[k] for r in records for k in ('result','failure') if r[k] is not None]]
+        if api_ref is not None:refs.append(api_ref)
+        return _read_published(progress,_shape(plan_ref,plan,records,statuses,views,api_ref,api_value),refs)
 
 # Public readback owns a fresh, bounded verifier-source check.
 from .verification_boundary import readonly_check as _readonly_check
 check = _readonly_check(check)
+
+from .project_acquisition import read_published as _read_published

@@ -114,6 +114,7 @@ class VerificationSession:
         self.peak_cache_bytes = 0
         self.timings = {}
         self.memo = {}
+        self.input_nodes = {}
         self.file_reads = {}; self.file_read_overflow = 0
         self.file_read_totals = {'reads': 0, 'bytes': 0, 'seconds': 0.0, 'failedReads': 0}
         self.started = time.monotonic()
@@ -127,6 +128,7 @@ class VerificationSession:
             'peakCacheBytes': self.peak_cache_bytes,
             'retainedCacheBytes': self.cache_bytes,
             'memoization': deepcopy(self.memo),
+            'inputNodeReuse': deepcopy(self.input_nodes),
             'timings': deepcopy(self.timings),
             'fileReads': {'scope': 'project_compile_context.content-reads-not-all-IO',
                 'totals': dict(self.file_read_totals),
@@ -287,3 +289,10 @@ def pure(namespace, inputs, produce, *, readonly=False):
     current.cache_bytes += size
     current.peak_cache_bytes = max(current.peak_cache_bytes, current.cache_bytes)
     return value
+
+
+def record_input_node(namespace,event):
+    current=_ACTIVE.get()
+    if current is not None:
+        row=current.input_nodes.setdefault(namespace,{'hits':0,'misses':0,'budgetSkips':0})
+        row[event]+=1

@@ -237,10 +237,10 @@ def execute(plan, output, *, resume=False, stop_after=None):
                      'formalValidationPerformed': False, 'semanticApproval': False, 'productionAcceptanceComplete': False}
             publish(progress, state)
             ctx = Context(root, plan, state['checkpoints'])
-        if state['status'] == 'complete' or stop_after in state['checkpoints']: return check_progress(progress)
+        if state['status'] == 'complete' or stop_after in state['checkpoints']: return _read_published(progress,state,[state['plan'],*state['checkpoints'].values()])
         state['status'] = 'running'; cp = state['checkpoints']
         # Resume verified all prior receipts once above. New receipts are
-        # individually checked before publication, then fully checked at exit.
+        # individually checked before publication; exit checks the published references.
         for stage, deps in stages.items():
             if stage in cp or any(dep not in cp for dep in deps): continue
             index = len(state['attempts']); folder = root / 'attempts' / ('%06d-%s' % (index, stage)); folder.mkdir()
@@ -255,9 +255,9 @@ def execute(plan, output, *, resume=False, stop_after=None):
             state['blocked'] = blocked(plan, cp); publish(progress, state)
             if stage == stop_after:
                 state['status'] = 'paused' if row['status'] == 'complete' else 'failed'
-                publish(progress, state); return check_progress(progress)
+                publish(progress, state); return _read_published(progress,state,[state['plan'],*state['checkpoints'].values()])
         state['status'] = 'complete' if set(cp) == set(stages) else 'failed'
-        state['blocked'] = blocked(plan, cp); publish(progress, state); return check_progress(progress)
+        state['blocked'] = blocked(plan, cp); publish(progress, state); return _read_published(progress,state,[state['plan'],*state['checkpoints'].values()])
 
 
 def resume_campaign(output):
@@ -308,3 +308,5 @@ def continue_formal(output):
 # Public readback owns a fresh, bounded verifier-source check.
 from .verification_boundary import readonly_check as _readonly_check
 check_progress = _readonly_check(check_progress)
+
+from .project_acquisition import read_published as _read_published

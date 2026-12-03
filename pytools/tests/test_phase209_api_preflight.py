@@ -198,10 +198,12 @@ def test_checkpoints_do_not_recursively_recheck_prior_tasks(preflight_fixture, m
         return original(root, index, task, row)
     monkeypatch.setattr(batch, 'row_facts', record)
     value = batch.execute(path, root / 'batch', max_tasks=2)
-    # Every final child is checked; intermediate checkpoint writes do not
-    # multiply deep checks by the number of state transitions.
-    assert calls == [0, 1]
+    # Producers checked their children; returning the published checkpoint
+    # does not replay them. Explicit historical audit still visits both.
+    assert calls == []
     assert value['taskStatuses'] == ['source-excluded', 'source-excluded']
+    assert batch.check_progress(root / 'batch/progress.json') == value
+    assert calls == [0, 1]
 
 
 def test_cached_and_uncached_preflight_checks_agree(preflight_fixture):

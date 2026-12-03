@@ -82,11 +82,19 @@ def frontend_projection(raw_report, bindings, source, prepared_path, artifacts, 
     from .automatic_translation_command import compiler_authority_report
     projected = project(raw_report, bindings, source, prepared_path)
     from .automatic_batch_cli import entry_points_from_ast
-    from .compiler_native_instance_binding import _nodes
-    ast = compiler_ast_with_operands(artifacts['canonicalAst'], bindings)
-    nodes = {tuple(path): node for node, path, _ in _nodes(ast)}
+    ast_identity = receipt.get('canonicalAstIdentity') or d.identity(artifacts['canonicalAst'])
+    ast = pure('original-compiler-bound-ast.v1',(ast_identity,d.identity(bindings)),
+        lambda:compiler_ast_with_operands(artifacts['canonicalAst'],bindings),readonly=True)
     paths = sorted({tuple(row['functionAstPath']) for row in bindings['records'] if row['functionAstPath'] is not None})
-    raw = source.read_bytes()
+    # Binding paths are compiler-produced and already structurally checked.
+    # Resolve the selected owners directly instead of walking the whole TU.
+    nodes={}
+    for path in paths:
+        node=ast
+        for index in path:node=node['inner'][index]
+        nodes[path]=node
+    from .project_compile_context import read_content
+    raw = read_content(source)
     if raw != artifacts['inputBytes']:
         raise ValueError('ORIGINAL_COMPILER_FUNCTION_INPUT_CHANGED')
     ast_identity = receipt.get('canonicalAstIdentity') or d.identity(artifacts['canonicalAst'])

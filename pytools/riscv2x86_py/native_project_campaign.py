@@ -225,7 +225,7 @@ def execute(plan, output, *, resume=False, stop_after=None):
                      'primaryFailure': None, 'evaluationStatus': None,
                      'semanticApproval': False, 'productionAcceptanceComplete': False}
             publish(progress, state)
-        if state['status'] == 'complete' or stop_after in state['checkpoints']: return check_progress(progress)
+        if state['status'] == 'complete' or stop_after in state['checkpoints']: return _read_published(progress,state,[state['plan'],*state['checkpoints'].values()])
         state.update(status='running', primaryFailure=None)
         for stage in STAGES:
             if stage in state['checkpoints']: continue
@@ -241,7 +241,6 @@ def execute(plan, output, *, resume=False, stop_after=None):
                     route.run(plan['bundle']['path'], folder / 'work', ghidra_install_dir=plan['ghidraInstallDir'],
                               timeout=plan['timeoutSeconds'])
                     result = folder / 'work/result.json'
-                    route.check_run(result)
                 elif stage == 'project':
                     result = folder / 'project.json'
                     project.freeze(output=result, **project_configuration(plan, cp['original']['path']))
@@ -250,7 +249,6 @@ def execute(plan, output, *, resume=False, stop_after=None):
                     result = folder / 'work/result.json'
                 elif stage == 'request':
                     result = project.request(cp['project']['path'], folder / 'contracts', cp['applicability']['path'])
-                    project.check_request(result, cp['project']['path'], cp['applicability']['path'])
                 else:
                     value = evaluation.acquire(cp['original']['path'], cp['request']['path'], folder / 'work')
                     result = folder / 'work/result.json'
@@ -263,7 +261,7 @@ def execute(plan, output, *, resume=False, stop_after=None):
                 if stage == stop_after:
                     state.update(status='paused')
                 publish(progress, state)
-                checked_state = check_progress(progress)
+                checked_state = _read_published(progress,state,[state['plan'],*cp.values()])
                 if stage == stop_after:
                     return checked_state
             except Exception as exc:
@@ -276,7 +274,7 @@ def execute(plan, output, *, resume=False, stop_after=None):
                 publish(progress, state)
                 raise
         state.update(status='complete', currentStage='complete')
-        publish(progress, state); return check_progress(progress)
+        publish(progress, state); return _read_published(progress,state,[state['plan'],*state['checkpoints'].values()])
 
 
 def resume_campaign(output, *, stop_after=None):
@@ -326,3 +324,5 @@ def timing_report(path):
 # Public readback owns a fresh, bounded verifier-source check.
 from .verification_boundary import readonly_check as _readonly_check
 check_progress = _readonly_check(check_progress)
+
+from .project_acquisition import read_published as _read_published

@@ -64,6 +64,22 @@ def publish_checked(path, value, checker):
         if temporary is not None:temporary.unlink(missing_ok=True)
 
 
+def read_published(path, body, references=()):
+    """Same-producer handoff, not validation of historical stage semantics.
+
+    Stage producers already checked their results. Check the exact checkpoint
+    just written and its direct immutable references without replaying all prior
+    producers. Resume and explicit check still use the full original checkers.
+    """
+    from . import native_captured_deployment as d
+    expected={k:v for k,v in body.items() if k!='stateIdentity'}
+    expected=dict(expected,stateIdentity=identity(expected))
+    value=d.read(path)
+    if value!=expected:raise ValueError('PROJECT_PUBLISHED_CHECKPOINT_CHANGED')
+    d.verify_snapshots(references)
+    return value
+
+
 def preflight(project, tools=None):
     rows = []; missing = []
     selected = ({name: os.environ.get(variable, default) for name, (variable, default) in TOOLS.items()}

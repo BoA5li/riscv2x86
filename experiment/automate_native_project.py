@@ -103,6 +103,7 @@ def main(argv=None):
     project_manifest.add_argument('--api-manifest')
     project_manifest.add_argument('--output', required=True)
     project_batch = sub.add_parser('project-corpus', help='run original discovery, all declared project cases, formal evaluation and optional typed API tasks')
+    project_batch.add_argument('--audit-results',action='store_true',help='optionally replay the full published result after acquisition')
     project_batch.add_argument('--manifest', required=True)
     project_batch.add_argument('--output', required=True)
     project_batch.add_argument('--max-contexts', type=int)
@@ -155,6 +156,8 @@ def execute(args):
         if args.operation == 'project-corpus':
             value = project_corpus.execute(args.manifest, args.output,
                 max_contexts=args.max_contexts, resume=args.resume)
+            if args.audit_results:
+                value=project_corpus.check(Path(args.output)/'progress.json')
             print(json.dumps(value))
             # Completion/accounting is not semantic acceptance.
             return 1 if value['workflowAccounted'] else 3

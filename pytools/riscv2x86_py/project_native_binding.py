@@ -54,7 +54,8 @@ def _contexts_checked(artifacts, bindings, analysis_identity, schema, *, readonl
 
 
 def read(path):
-    return json.loads(Path(path).read_text())
+    from .project_compile_context import read_content
+    return json.loads(read_content(path))
 
 
 def export_command(receipt, binary, input_path, report_path, output):
