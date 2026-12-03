@@ -13,7 +13,8 @@ from . import native_project_diagnostic as diagnostic
 from . import native_api_corpus as api_corpus
 from .native_external_providers import checked
 from .native_original_corpus import lock
-from .project_acquisition import publish, publish_checked
+from .project_acquisition import publish, publish_checked, read_published as _read_published
+from .verification_boundary import readonly_check as _readonly_check
 
 INPUT = 'riscv2x86.project-corpus-input.v1'
 PLAN = 'riscv2x86.project-corpus-plan.v1'
@@ -175,10 +176,20 @@ def report_findings(reference):
     return rows
 
 
+@_readonly_check
 def context_view(root, plan, index, diagnostic_ref, formal_ref):
     row = plan['contexts'][index]
-    diag = _child(diagnostic_ref, root / 'diagnostic/progress.json', diagnostic.check_progress)
-    formal = _child(formal_ref, root / 'diagnostic/preparation/progress.json', campaign.check_progress)
+    diagnostic_check = _child(diagnostic_ref, root / 'diagnostic/progress.json',
+                              diagnostic._checked_progress)
+    diag = diagnostic_check[0] if diagnostic_check is not None else None
+    formal = None
+    if formal_ref is not None:
+        # The diagnostic checker already verified its preparation campaign,
+        # including any formal continuation, inside this same byte boundary.
+        if diagnostic_check is None or diagnostic_check[1].prefix is None:
+            raise ValueError('PROJECT_CORPUS_FORMAL_PREFIX_REQUIRED')
+        formal = _child(formal_ref, root / 'diagnostic/preparation/progress.json',
+                        lambda _: diagnostic_check[1].prefix)
     view = {'contextId': row['contextId'], 'discoveryStatus': 'not_completed',
             'findings': [], 'projectCaseCount': len(row['campaignPlan']['cases']),
             'diagnostic': None, 'formal': None}
@@ -206,15 +217,16 @@ def context_view(root, plan, index, diagnostic_ref, formal_ref):
         return view
     node = d.read(diag['checkpoints']['preparation']['path'])
     prefix = node['facts']['prefixCheckpoints']
-    run = campaign.route.check_run(prefix['original']['path'])
+    d.verify_snapshot(prefix['original'])
+    run = d.read(prefix['original']['path'])
     translation_ref = run['translation']; d.verify_snapshot(translation_ref)
     translation = d.read(translation_ref['path'])
     report_ref = translation['report']; d.verify_snapshot(report_ref)
     view['discoveryStatus'] = 'checked-original-report'
     view['report'] = report_ref
     view['findings'] = report_findings(report_ref)
-    app = campaign.applicability.check(prefix['applicability']['path'])
-    view['applicability'] = app['facts']
+    d.verify_snapshot(prefix['applicability'])
+    view['applicability'] = d.read(prefix['applicability']['path'])['facts']
     if formal is not None:
         if d.read(formal['plan']['path']) != row['campaignPlan']:
             raise ValueError('PROJECT_CORPUS_FORMAL_PLAN_MISMATCH')
@@ -222,7 +234,9 @@ def context_view(root, plan, index, diagnostic_ref, formal_ref):
             raise ValueError('PROJECT_CORPUS_FORMAL_PREFIX_MISMATCH')
         view['formal'] = campaign.facts(formal)
         if 'evaluation' in formal['checkpoints']:
-            value = campaign.evaluation.check(formal['checkpoints']['evaluation']['path'])
+            reference = formal['checkpoints']['evaluation']
+            d.verify_snapshot(reference)
+            value = d.read(reference['path'])
             view['formal']['scopedL2Acquisition'] = value.get('scopedL2Acquisition')
             view['formal']['readiness'] = value.get('readiness')
             view['formal']['independentProgramAuditPerformed'] = value.get('independentProgramAuditPerformed')
@@ -257,31 +271,44 @@ def check_context(path, plan, index):
 def acquire_context(root, plan_path, plan, index):
     root.mkdir()
     refs = {'diagnostic': None, 'formal': None}; failures = []
-    def retain(stage, path, checker):
-        if path.is_file():
-            checker(path)
-            refs[stage] = d.snapshot(path)
     base = plan['contexts'][index]['campaignPlan']
     diag_plan = diagnostic.make_plan(base, list(range(len(base['cases']))),machine_inventory=False)
+    diagnostic_root = root / 'diagnostic'
+    diagnostic_path = diagnostic_root / 'progress.json'
+    produced = None
     try:
-        diagnostic.execute(diag_plan, root / 'diagnostic')
+        produced = diagnostic.execute(diag_plan, diagnostic_root)
     except Exception as exc:
         failures.append({'stage': 'diagnostic', 'errorType': type(exc).__name__, 'detail': str(exc)})
-    retain('diagnostic', root / 'diagnostic/progress.json', diagnostic.check_progress)
-    if refs['diagnostic'] is not None:
-        state = d.read(refs['diagnostic']['path'])
+    if diagnostic_path.is_file():
+        refs['diagnostic'] = d.snapshot(diagnostic_path)
+        state = produced if produced is not None else diagnostic.check_progress(diagnostic_path)
         if 'preparation' in state['checkpoints']:
             try:
-                diagnostic.continue_formal(root / 'diagnostic')
+                diagnostic._continue_formal(diagnostic_root, produced)
             except Exception as exc:
                 failures.append({'stage': 'formal', 'errorType': type(exc).__name__, 'detail': str(exc)})
-            retain('formal', root / 'diagnostic/preparation/progress.json', campaign.check_progress)
+            formal_path = diagnostic_root / 'preparation/progress.json'
+            if formal_path.is_file():
+                refs['formal'] = d.snapshot(formal_path)
+
+    # Validate the complete view once, after the final external command. A
+    # new independent audit still rederives it from the original artifacts.
+    plan_ref = d.snapshot(plan_path)
     view = context_view(root, plan, index, refs['diagnostic'], refs['formal'])
-    value = d.seal({'schemaVersion': CONTEXT, 'plan': d.snapshot(plan_path),
+    value = d.seal({'schemaVersion': CONTEXT, 'plan': plan_ref,
                    'contextIndex': index, **refs, 'failures': failures, 'view': view},
                   'contextResultIdentity')
     path = root / 'context-result.json'
-    publish_checked(path, value, lambda p: check_context(p, plan, index))
+
+    def check_publication(pending):
+        if d.read(pending) != value:
+            raise ValueError('PROJECT_CORPUS_CONTEXT_PUBLICATION_CHANGED')
+        d.verify_snapshots([plan_ref, *(ref for ref in refs.values() if ref is not None)])
+        if d.read(plan_path) != plan:
+            raise ValueError('PROJECT_CORPUS_CONTEXT_PLAN_MISMATCH')
+
+    publish_checked(path, value, check_publication)
     return d.snapshot(path)
 
 
@@ -406,7 +433,10 @@ def execute(manifest, output, *, max_contexts=None, resume=False):
             folder = parent / ('%06d' % row['attempt'])
             try:
                 row['result'] = acquire_context(folder, root / 'plan.json', plan, i)
-                value = d.read(row['result']['path'])  # Already published by check_context.
+                ref, content = d.snapshot_content(row['result']['path'])
+                if ref != row['result']:
+                    raise ValueError('PROJECT_CORPUS_CONTEXT_PUBLICATION_CHANGED')
+                value = d.strict_json(content.raw)
                 statuses[i] = _context_status(value); views.append(value['view'])
             except Exception as exc:
                 folder.mkdir(exist_ok=True)
@@ -429,7 +459,4 @@ def execute(manifest, output, *, max_contexts=None, resume=False):
         return _read_published(progress,_shape(plan_ref,plan,records,statuses,views,api_ref,api_value),refs)
 
 # Public readback owns a fresh, bounded verifier-source check.
-from .verification_boundary import readonly_check as _readonly_check
 check = _readonly_check(check)
-
-from .project_acquisition import read_published as _read_published

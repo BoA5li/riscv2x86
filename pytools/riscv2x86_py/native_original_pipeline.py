@@ -16,7 +16,7 @@ from . import project_native_input as native
 from .native_context_bridge import validated_input
 from .native_external_providers import checked
 from .project_acquisition import Runner, StageFailure, publish_checked
-from .project_compile_context import digest
+from .project_compile_context import digest, read_content
 from .project_build_records import identity
 from .candidate_materialization import (materialize_candidate_tree,
     load_candidate_artifact_manifest, verify_candidate_artifact_manifest)
@@ -191,7 +191,10 @@ def check_input(path):
     if digest(bundle['frontend'])!=bundle['frontendDigest']:raise ValueError('ORIGINAL_INPUT_FRONTEND_CHANGED')
     receipt=d.read(bundle['nativeInputReceiptPath']);artifacts=validated_input(receipt)
     source=Path(value['source']['path']);root=Path(path).resolve().parent
-    if source!=root/'source/input.i' or source.read_bytes()!=artifacts['inputBytes']:
+    if source!=root/'source/input.i':
+        raise ValueError('ORIGINAL_INPUT_BYTES_OR_DOMAIN_MISMATCH')
+    source_bytes = read_content(source)
+    if source_bytes != artifacts['inputBytes']:
         raise ValueError('ORIGINAL_INPUT_BYTES_OR_DOMAIN_MISMATCH')
     if receipt['target']!='riscv64' or value['frontend']!=d.snapshot(bundle['frontend']):
         raise ValueError('ORIGINAL_INPUT_FRONTEND_OR_TARGET_MISMATCH')
@@ -203,7 +206,7 @@ def check_input(path):
             or row['environment']!=environment(receipt['context'])):
         raise ValueError('ORIGINAL_INPUT_EXPORT_RECIPE_MISMATCH')
     bindings=binding._derive_checked(artifacts,d.read(value['rawFrontendReport']['path']),
-                            source.read_bytes(),receipt['analysisInputIdentity'])
+                            source_bytes,receipt['analysisInputIdentity'])
     if (d.read(value['bindings']['path'])!=bindings or type(value['expandedInstanceCount']) is not int
             or value['expandedInstanceCount']<1 or value['expandedInstanceCount']!=bindings['occurrenceCount']):
         raise ValueError('ORIGINAL_INPUT_BINDING_REDERIVATION_MISMATCH')

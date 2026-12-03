@@ -279,8 +279,9 @@ def execute(plan, output, *, resume=False, stop_after=None):
 
 def resume_campaign(output, *, stop_after=None):
     """Resume the pinned configuration; no hand reconstruction of CLI flags."""
-    state = check_progress(Path(output).resolve() / 'progress.json')
-    return execute(d.read(state['plan']['path']), output, resume=True, stop_after=stop_after)
+    root = Path(output).resolve(strict=True)
+    # execute rechecks the published plan and history under the scheduler lock.
+    return execute(d.read(root / 'campaign-plan.json'), output, resume=True, stop_after=stop_after)
 
 
 def facts(state):

@@ -5,6 +5,7 @@ at their recorded object positions. Process equality remains a bounded diagnosti
 until ABI, input relation, object legality and canonical coverage are discharged.
 """
 import base64
+from copy import deepcopy
 import json
 import math
 import time
@@ -12,13 +13,13 @@ from pathlib import Path
 import shutil
 import sys
 
-from .verification_session import measured, pure, ContentBytes
+from .verification_session import measured, pure
 from . import native_captured_deployment as d
 from . import native_original_pipeline as route
 from .native_external_providers import checked
 from .native_verifier_manifest import current, compare
 from .project_acquisition import StageFailure, publish_checked
-from .project_compile_context import derive
+from .project_compile_context import derive, read_content
 from .project_build_contract import source_arguments
 from .project_native_input import analysis_arguments, execution_environment
 from .translation_validation import ValidationLayerResult, ValidationLevel
@@ -110,15 +111,17 @@ def gmp_cases(seeds, repetitions):
                                                     'GMP_CHECK_REPFACTOR': '1', 'LC_ALL': 'C'}} for s in seeds])
 
 
-@measured('native-project.source-action-identities')
-def checked_source_actions(path):
-    """Reuse only canonical hash calculations keyed by freshly read bytes.
+def _build_records(path):
+    _, content = d.snapshot_content(path)
+    record = pure('project-build-record-json.v1', (content,),
+                  lambda: d.strict_json(content.raw), readonly=True)
+    return content, record
 
-    File availability, schema, claimed identities and all live compiler/link
-    inputs are checked again. No receipt validity or file digest is cached.
-    """
-    raw = ContentBytes(Path(path).read_bytes())
-    record = d.strict_json(raw.raw)
+
+@measured('native-project.source-action-identities')
+def checked_source_actions(path, *, readonly=False):
+    """Reuse JSON and hash derivations from the current byte snapshot."""
+    raw, record = _build_records(path)
     if record.get('schemaVersion') != 'riscv2x86.project-build-records.v1':
         raise ValueError('PROJECT_SOURCE_RECORD_SCHEMA_INVALID')
     actions = record['actions']
@@ -129,7 +132,7 @@ def checked_source_actions(path):
     for action, computed in zip(actions, hashes):
         if action.get('actionIdentity') != computed:
             raise ValueError('EXTERNAL_EVIDENCE_IDENTITY_INVALID:actionIdentity')
-    return actions
+    return actions if readonly else deepcopy(actions)
 
 
 def freeze(run_path, target_plan_path, source_records, output, *, qemu,
@@ -141,7 +144,7 @@ def freeze(run_path, target_plan_path, source_records, output, *, qemu,
     actions = {}
     records = list(dict.fromkeys(str(Path(p).resolve(strict=True)) for p in source_records))
     for path in records:
-        for action in checked_source_actions(path):
+        for action in checked_source_actions(path, readonly=True):
             actions[action['actionIdentity']] = action
     actions = list(actions.values())
     entries = []
@@ -149,7 +152,7 @@ def freeze(run_path, target_plan_path, source_records, output, *, qemu,
         header = (a.get('observedOutput') or {}).get('elfHeader') or {}
         if (a.get('kind') == 'link' and header.get('machine') == 243
                 and (source_entry_action is None or a['actionIdentity'] == source_entry_action)):
-            link = d.captured_link(a); elf = d.parse(Path(link['originalOutput']['path']).read_bytes())
+            link = d.captured_link(a); elf = d.parse(read_content(link['originalOutput']['path']), readonly=True)
             if elf['machine'] == 243 and elf['elfType'] in (2, 3) and elf['interpreter'] and not elf['soname']:
                 entries.append(link)
     entry = unique(entries, 'PROJECT_SOURCE_ENTRY_AMBIGUOUS')
@@ -158,7 +161,7 @@ def freeze(run_path, target_plan_path, source_records, output, *, qemu,
         observed = a.get('observedOutput') or {}
         if a.get('kind') == 'link' and any(inputs_equal(i, observed) for i in entry['inputs']
                                                        if all(k in observed for k in ('resolvedPath', 'digest'))):
-            link = d.captured_link(a); elf = d.parse(Path(link['originalOutput']['path']).read_bytes())
+            link = d.captured_link(a); elf = d.parse(read_content(link['originalOutput']['path']), readonly=True)
             if elf['machine'] == 243 and elf['soname'] == target_plan['soname']:
                 libraries.append(link)
     library = unique(libraries, 'PROJECT_SOURCE_LIBRARY_AMBIGUOUS')
@@ -166,7 +169,7 @@ def freeze(run_path, target_plan_path, source_records, output, *, qemu,
     target_records = [target_plan['libraryRecords']['path'], target_plan['testRecords']['path']]
     target_actions = {}
     for path in target_records:
-        for a in d.read(path)['actions']:
+        for a in _build_records(path)[1]['actions']:
             target_actions[a['actionIdentity']] = a
     target_library = d.captured_link(target_plan['library']['action'])
     target_entry = d.captured_link(target_plan['entry']['action'])
@@ -176,20 +179,20 @@ def freeze(run_path, target_plan_path, source_records, output, *, qemu,
     if target_object != target_plan['originalObject']:
         raise ValueError('PROJECT_TARGET_OBJECT_POSITION_MISMATCH')
     for obj, machine in ((source_object, 243), (target_object, 62)):
-        elf = d.parse(Path(obj['path']).read_bytes())
+        elf = d.parse(read_content(obj['path']), readonly=True)
         if elf['machine'] != machine or elf['elfType'] != 1:
             raise ValueError('PROJECT_BASELINE_OBJECT_ARCHITECTURE_MISMATCH')
     source_env = execution_environment(receipt['context'])
     qemu = str(Path(qemu).resolve(strict=True)); prefix = Path(runtime_prefix).resolve(strict=True)
-    source_elf = d.parse(Path(entry['originalOutput']['path']).read_bytes())
+    source_elf = d.parse(read_content(entry['originalOutput']['path']), readonly=True)
     interpreter = source_elf['interpreter']
     if not Path(interpreter).is_absolute():
         raise ValueError('PROJECT_ABSOLUTE_INTERPRETER_REQUIRED')
     loader = prefix / interpreter.lstrip('/')
-    if d.parse(loader.read_bytes())['machine'] != 243:
+    if d.parse(read_content(loader), readonly=True)['machine'] != 243:
         raise ValueError('PROJECT_RV64_LOADER_REQUIRED')
-    target_loader = Path(d.parse(Path(target_entry['originalOutput']['path']).read_bytes())['interpreter'])
-    if not target_loader.is_absolute() or d.parse(target_loader.read_bytes())['machine'] != 62:
+    target_loader = Path(d.parse(read_content(target_entry['originalOutput']['path']), readonly=True)['interpreter'])
+    if not target_loader.is_absolute() or d.parse(read_content(target_loader), readonly=True)['machine'] != 62:
         raise ValueError('PROJECT_AMD64_LOADER_REQUIRED')
     if type(timeout) is not int or not 1 <= timeout <= 86400:
         raise ValueError('PROJECT_TIMEOUT_INVALID')
@@ -211,7 +214,7 @@ def freeze(run_path, target_plan_path, source_records, output, *, qemu,
     refs = [d.snapshot(p) for p in [run_path, target_plan_path, bundle['nativeInputReceiptPath'],
                                    *records, *target_records, *matrix_tools, qemu, loader, target_loader, sys.executable, cli]]
     value = d.seal({'schemaVersion': SCHEMA, 'run': d.snapshot(run_path), 'verifier': current(),
-                    'references': refs, 'profiles': profiles, 'qemu': d.snapshot(qemu),
+                    'references': refs, 'profiles': deepcopy(profiles), 'qemu': d.snapshot(qemu),
                     'runtimePrefix': str(prefix), 'sourceLoader': d.snapshot(loader),
                     'targetLoader': d.snapshot(target_loader),
                     'python': d.snapshot(sys.executable), 'cases': validate_cases(cases),
@@ -239,7 +242,7 @@ def check(path):
     if freeze(output=None, **value['configuration']) != value:
         raise ValueError('PROJECT_EVALUATION_REDERIVATION_MISMATCH')
     validate_cases(value['cases'])
-    for ref in value['references']: d.verify_snapshot(ref)
+    d.verify_snapshots(value['references'])
     # freeze(output=None) above already checks the original run, captures all
     # ordered link inputs/compile profiles and rederives library positions.
     # Equality with the entire stored value closes those same obligations;

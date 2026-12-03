@@ -298,12 +298,25 @@ def facts(state):
             'scope': 'selected-real-project-diagnostics-not-L0-L1-L2-L3-acceptance'}
 
 
-def continue_formal(output):
+def _continue_formal(output, produced):
+    """Accept producer state only for the immediate in-process corpus handoff."""
     root = Path(output).resolve(strict=True)
     with lock(root):
-        state = check_progress(root / 'progress.json')
-        if 'preparation' not in state['checkpoints']: raise ValueError('DIAGNOSTIC_PREPARATION_REQUIRED_FOR_FORMAL')
+        progress = root / 'progress.json'
+        if produced is None:
+            state = check_progress(progress)
+        else:
+            refs = [produced['plan'], *produced['checkpoints'].values()]
+            state = _read_published(progress, produced, refs)
+        if 'preparation' not in state['checkpoints']:
+            raise ValueError('DIAGNOSTIC_PREPARATION_REQUIRED_FOR_FORMAL')
+        # Campaign resume still validates the actual compilation/translation
+        # prefix under its lock before it can start another external command.
         return campaign.resume_campaign(root / 'preparation')
+
+
+def continue_formal(output):
+    return _continue_formal(output, None)
 
 # Public readback owns a fresh, bounded verifier-source check.
 from .verification_boundary import readonly_check as _readonly_check
