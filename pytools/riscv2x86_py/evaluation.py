@@ -841,6 +841,9 @@ def run_evaluation(
     l3_descriptor = request.runtime_registry_template.get("validators", {}).get("L3", {})
     scoped_l3 = l3_descriptor.get("config", {}).get("scopePolicy") == L3_SCOPED_POLICY
     l3_project_manifest = _native_l3_requirements(request, report) if scoped_l3 else None
+    if scoped_l3 and l3_project_manifest is None and report.with_name(report.name + ".l3-requirements.json").is_file():
+        from .requirement_staging import read_staged_requirements
+        l3_project_manifest = read_staged_requirements(report)["l3"]
     l3_decisions = {row["findingId"]: select_l3(row)
                     for row in (l3_project_manifest or {}).get("requirements", [])}
     per_attempt = []

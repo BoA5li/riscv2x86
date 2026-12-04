@@ -76,18 +76,29 @@ def _audit_evaluation(evaluation):
         if audited['status']!='verified':raise ValueError('l3.acceptance.atomic-result-not-verified')
         return {'status':'verified','requirementManifestIdentity':evaluation['translationEvaluationLink']['l3Requirements']['manifestIdentity'],
                 'fragments':[audited],'physicalMicroarchitectureEquivalenceClaimed':False}
-    fence=[]
-    for attempt in evaluation.get('attempts',[]):
-        for layer in (attempt.get('validation') or {}).get('layers',[]):
-            if layer.get('level')=='L3' and _detail(layer).get('fenceDeployment') is not None:
-                fence.append(layer)
+    fence = [(attempt.get('fragmentId'), _detail(layer))
+             for attempt in evaluation.get('attempts', [])
+             for layer in (attempt.get('validation') or {}).get('layers', [])
+             if layer.get('level') == 'L3' and _detail(layer).get('fenceDeployment') is not None]
     if fence:
-        if len(fence)!=1:raise ValueError('l3.acceptance.fence-fragment-ambiguous')
         from .l3_fence_route import audit_result
-        audited=audit_result(evaluation)
-        if audited['status']!='verified':raise ValueError('l3.acceptance.fence-result-not-verified')
-        return {'status':'verified','requirementManifestIdentity':evaluation['translationEvaluationLink']['l3Requirements']['manifestIdentity'],
-                'fragments':[audited],'physicalMicroarchitectureEquivalenceClaimed':False}
+        from .l3_scoped_policy import CLAIM_SCOPE, scoped_properties
+        scoped = all(detail.get('fragmentResult', {}).get('claimScope') == CLAIM_SCOPE for _, detail in fence)
+        if scoped:
+            manifest = parse_l3_requirement_manifest(evaluation['translationEvaluationLink']['l3Requirements'])
+            required = {row['fragmentId'] for row in manifest.requirements if scoped_properties(row)}
+            if len(fence) != len(required) or {fragment for fragment, _ in fence} != required:
+                raise ValueError('l3.acceptance.mechanism-coverage-incomplete')
+            audited = [audit_result(evaluation, scoped=True, fragment_id=fragment) for fragment, _ in fence]
+        else:
+            if len(fence) != 1:
+                raise ValueError('l3.acceptance.fence-fragment-ambiguous')
+            audited = [audit_result(evaluation)]
+        if any(row['status'] != 'verified' for row in audited):
+            raise ValueError('l3.acceptance.fence-result-not-verified')
+        return {'status': 'verified',
+                'requirementManifestIdentity': evaluation['translationEvaluationLink']['l3Requirements']['manifestIdentity'],
+                'fragments': audited, 'physicalMicroarchitectureEquivalenceClaimed': False}
     control=[]
     for attempt in evaluation.get('attempts',[]):
         for layer in (attempt.get('validation') or {}).get('layers',[]):

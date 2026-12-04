@@ -9,7 +9,7 @@ from riscv2x86_py.l3_status import write_status_atomic, record_failure
 
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--input',required=True);p.add_argument('--frontend',required=True);p.add_argument('--backend',required=True);p.add_argument('--output',required=True);p.add_argument('--timeout-seconds',type=int,default=240);p.add_argument('--l3-producer-timeout-seconds',type=int,default=120);a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('--input',required=True);p.add_argument('--frontend',required=True);p.add_argument('--backend',required=True);p.add_argument('--output',required=True);p.add_argument('--timeout-seconds',type=int,default=240);p.add_argument('--l3-producer-timeout-seconds',type=int,default=120);p.add_argument('--scoped',action='store_true');a=p.parse_args()
     out=Path(a.output).resolve()
     if out.exists():print(json.dumps({'reasonCode':'L3_FENCE_OUTPUT_EXISTS','output':str(out)}));return 2
     out.mkdir(parents=True)
@@ -25,6 +25,8 @@ def main():
         if a.timeout_seconds<=0:raise ValueError('L3_FENCE_TIMEOUT_INVALID')
         status.update(currentStage='normal_production',backendDigest=digest(a.backend),frontendDigest=digest(a.frontend));write()
         cmd=[sys.executable,'-m','riscv2x86_py.automatic_batch_cli','--input',str(Path(a.input).resolve()),'--frontend',str(Path(a.frontend).resolve()),'--output-directory',str(out/'batch'),'--jobs','1','--timeout-seconds',str(a.timeout_seconds),'--l3-producer-timeout-seconds',str(a.l3_producer_timeout_seconds),'--l3-fence-backend',str(Path(a.backend).resolve()),'--require-l3']
+        if a.scoped:
+            cmd.append('--l3-scoped-fence')
         with (out/'batch.log').open('w') as log:r=subprocess.run(cmd,stdout=log,stderr=subprocess.STDOUT,check=False)
         status['steps'].append({'stage':'normal_production','command':cmd,'returnCode':r.returncode});write()
         if not (out/'batch/batch-evaluation.json').is_file():
@@ -36,11 +38,17 @@ def main():
         from riscv2x86_py.l3_fence_route import audit_result
         from riscv2x86_py.l3_audit_prerequisites import batch as prepare_audit
         reports=[json.loads(Path(case['reportPath']).read_text()) for case in cases]
-        prepare_audit(status,cases,reports,'L3_FENCE')
+        if not a.scoped:
+            prepare_audit(status,cases,reports,'L3_FENCE')
         status['currentStage']='independent_result_audit';write()
         audits=[]
         for case,report in zip(cases,reports):
-            audits.append(dict(audit_result(report),caseId=case['caseId'],reportPath=case['reportPath']))
+            if a.scoped:
+                from riscv2x86_py.l3_production_acceptance import audit_evaluation
+                members = audit_evaluation(report)['fragments']
+            else:
+                members = [audit_result(report)]
+            audits.extend(dict(item,caseId=case['caseId'],reportPath=case['reportPath']) for item in members)
         complete=bool(audits) and all(x['independentResultAuditComplete'] for x in audits)
         accepted=complete and all(x['status']=='verified' for x in audits)
         if (accepted and r.returncode!=0) or (not accepted and r.returncode==0):raise ValueError('L3_FENCE_BATCH_EXIT_STATUS_MISMATCH')

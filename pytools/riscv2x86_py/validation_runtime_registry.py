@@ -228,6 +228,8 @@ _BUILTIN_FACTORIES: Mapping[str, ValidatorFactory] = {
     "l3-experiment-contract": _l3_experiment_contract_factory,
     "l3-memory-trace-route": lambda config: __import__(
         "riscv2x86_py.l3_qemu_memory_route",fromlist=["build_route"]).build_route(config),
+    "l3-executed-mechanism": lambda config: __import__(
+        "riscv2x86_py.l3_fence_route", fromlist=["build_scoped"]).build_scoped(config),
     "l3-fence-trace-route": lambda config: __import__(
         "riscv2x86_py.l3_fence_route",fromlist=["build_route"]).build_route(config),
     "l3-atomic-trace-route": lambda config: __import__(

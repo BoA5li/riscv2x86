@@ -4,6 +4,7 @@ from .project_validation_operation import report_operation, flags as operation_f
 import json
 from pathlib import Path
 import tempfile
+import re
 from .l3_trace_support import Elf,digest,identity,run,save
 from .l3_fence_spec import spec,samples,harness
 from .l3_fence_machine import region_mechanism
@@ -20,15 +21,48 @@ def bound_inputs(source,target,report,finding,clang):
     from .approved_replacement import approved_replacement
     from .automatic_batch_cli import inspect_entry_points
     bound,snapshot=compiler_bound_finding(source,report,finding['fragment']['id'])
-    if bound!=finding or len(snapshot['functions'])!=1:raise ValueError('L3_FENCE_COMPILER_FINDING_MISMATCH')
-    function=snapshot['functions'][0];fence=spec(finding,snapshot['functions'])
+    if bound != finding:
+        raise ValueError('L3_FENCE_COMPILER_FINDING_MISMATCH')
+    fence = spec(finding, snapshot['functions'])
+    function, = [row for row in snapshot['functions'] if row['functionId'] == fence['functionId']]
     _,fresh=inspect_entry_points(Path(source),clang=clang)
     used=('functionId','sourceDigest','parameterTypes','returnType','l2OperandBoundary','compilerAtomicFunctionScope')
-    if len(fresh)!=1 or any(fresh[0].get(k)!=function.get(k) for k in used):raise ValueError('L3_FENCE_COMPILER_REBUILD_MISMATCH')
-    data=Path(source).read_bytes();a=finding['rewriteBeginOffset'];b=finding['rewriteEndOffset']
-    if data[a:b].decode()!=finding['rawSourceText'] or data[:a]+approved_replacement(finding).encode()+data[b:]!=Path(target).read_bytes():
-        raise ValueError('L3_FENCE_TARGET_MATERIALIZATION_MISMATCH')
+    matching = [row for row in fresh if row['functionId'] == function['functionId']]
+    if len(matching) != 1 or any(matching[0].get(key) != function.get(key) for key in used):
+        raise ValueError('L3_FENCE_COMPILER_REBUILD_MISMATCH')
+    data = Path(source).read_bytes()
+    actual = Path(target).read_bytes()
+    a, b = finding['rewriteBeginOffset'], finding['rewriteEndOffset']
+    if data[a:b].decode() != finding['rawSourceText']:
+        raise ValueError('L3_FENCE_SOURCE_MATERIALIZATION_MISMATCH')
+    if data[:a] + approved_replacement(finding).encode() + data[b:] != actual:
+        from .candidate_materialization import load_candidate_artifact_manifest
+        from .native_instance_erasure import materialized_ranges
+        from .translation_attempt import load_translation_attempt_archive
+        staging = next((parent for parent in Path(target).parents if parent.name == 'candidate-staging'), None)
+        if staging is None:
+            raise ValueError('L3_FENCE_TARGET_MATERIALIZATION_MISMATCH')
+        manifest = load_candidate_artifact_manifest(staging.parent / 'candidate-artifact-manifest.json')
+        archive = load_translation_attempt_archive(str(report) + '.attempts.json')
+        if manifest.translated_report_digest != digest(report) or manifest.attempt_archive_id != archive.archive_id:
+            raise ValueError('L3_FENCE_TARGET_MANIFEST_MISMATCH')
+        rel = Path(target).relative_to(staging).as_posix()
+        ranges = materialized_ranges(data, actual, [e.to_dict() for e in manifest.edits if e.relative_path == rel],
+                                     {attempt.artifact_id: attempt for attempt in archive.attempts})
+        if sum(span['source'] == [a, b] for span in ranges.values()) != 1:
+            raise ValueError('L3_FENCE_TARGET_MATERIALIZATION_MISMATCH')
     return fence,samples(fence),function
+
+
+def label_function(text, name):
+    lines = text.splitlines(keepends=True)
+    entry = [i for i, line in enumerate(lines) if line.strip() == name + ':']
+    end = [i for i, line in enumerate(lines)
+           if re.match(r'^\s*\.size\s+' + re.escape(name) + r'\s*,', line)]
+    if len(entry) != 1 or len(end) != 1 or entry[0] >= end[0]:
+        raise ValueError('L3_FENCE_ASSEMBLY_FUNCTION_BOUNDARY_UNAVAILABLE')
+    start, stop = entry[0], end[0]
+    return ''.join(lines[:start]) + label_assembly(''.join(lines[start:stop]), False) + ''.join(lines[stop:])
 
 
 def build_side(path,side,plan,function,backend,artifact,work):
@@ -38,7 +72,7 @@ def build_side(path,side,plan,function,backend,artifact,work):
     require_compiler(side,cc)
     run([cc,*flags(side),'-S',c,'-o',asm],work,'compile')
     # These metadata labels add no instructions; original APP bytes alone are observed.
-    marked.write_text(label_assembly(asm.read_text(),False))
+    marked.write_text(label_function(asm.read_text(),function['name']))
     run([cc,*flags(side),'-c',marked,'-o',obj],work,'assemble')
     original=Elf(artifact.artifact_path)
     if digest(artifact.artifact_path)!=artifact.artifact_digest or original.machine!=(243 if side=='source' else 62) or Elf(obj).code(function['name'])!=original.code(function['name']):
@@ -79,8 +113,10 @@ def validate(value,backend,source_artifact,target_artifact):
     for p,sha in value['inputDigests'].items():
         if digest(p)!=sha:raise ValueError('L3_FENCE_INPUT_CHANGED')
     if digest(value['clang'])!=value['clangDigest']:raise ValueError('L3_FENCE_COMPILER_CHANGED')
-    paths=value['inputs'];data=json.loads(Path(paths['report']).read_text());findings=data['findings']
-    if len(findings)!=1:raise ValueError('L3_FENCE_SINGLE_FRAGMENT_REQUIRED')
+    paths=value['inputs'];data=json.loads(Path(paths['report']).read_text())
+    findings = [row for row in data['findings'] if row['fragment']['id'] == value['spec']['fragmentId']]
+    if len(findings) != 1:
+        raise ValueError('L3_FENCE_FRAGMENT_BINDING_REQUIRED')
     fence,plan,function=bound_inputs(paths['source'],paths['target'],paths['report'],findings[0],value['clang'])
     require_json_match({'spec':fence,'samplePlan':plan,'functionName':function['name']},
         {key:value[key] for key in ('spec','samplePlan','functionName')},'L3_FENCE_SPEC_REPLAY_MISMATCH')

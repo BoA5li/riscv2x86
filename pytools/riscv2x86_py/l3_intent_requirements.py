@@ -27,6 +27,7 @@ class L3IntentKind(str, Enum):
     CONTROL_FLOW = "control_flow"
     SYNCHRONIZATION = "synchronization"
     PERFORMANCE_TREND = "performance_trend"
+    EXECUTION_MECHANISM = "execution_mechanism"
     SIDE_CHANNEL_SPECULATION = "side_channel_speculation"
     COMPOSITE = "composite"
     NONE = "none"
@@ -40,7 +41,7 @@ class L3EvidenceUnit(str, Enum):
 
 
 _DIMENSIONS = frozenset({"cache_model", "access_pattern", "control_flow", "synchronization",
-                          "performance_trend", "side_channel_speculation"})
+                          "performance_trend", "execution_mechanism", "side_channel_speculation"})
 _CLASSES = frozenset(item.value for item in L3IntentKind if item not in
                      (L3IntentKind.COMPOSITE, L3IntentKind.NONE, L3IntentKind.UNKNOWN))
 _OUTCOMES = frozenset({"emitted", "strengthened", "functional_fallback"})

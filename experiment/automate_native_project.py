@@ -44,6 +44,12 @@ def main(argv=None):
     build = sub.add_parser('build-side'); build.add_argument('--spec', required=True)
     build.add_argument('--side', choices=('source', 'target'), required=True)
     build.add_argument('--input', required=True); build.add_argument('--output', required=True)
+    fragments = sub.add_parser('fragment-l1', help='observe both sides of checked project L1 cases')
+    fragment_input = fragments.add_mutually_exclusive_group(required=True)
+    fragment_input.add_argument('--evaluation')
+    fragment_input.add_argument('--corpus-progress')
+    fragments.add_argument('--output', required=True)
+    fragments.add_argument('--api-result', help='checked original API result with one typed case')
     check = sub.add_parser('check'); check.add_argument('--input', required=True)
     timings = sub.add_parser('timings'); timings.add_argument('--input', required=True)
     evidence = sub.add_parser('ledger'); evidence.add_argument('--input', required=True)
@@ -115,7 +121,7 @@ def main(argv=None):
         origin = command.add_mutually_exclusive_group(required=True)
         origin.add_argument('--spec', help='checked original-project-evaluation contract')
         origin.add_argument('--progress', help='checked diagnostic progress; discover project and reuse existing builds')
-    for command in (run, resume, formal, build, check, timings, evidence, replan, api_inspect, api_run, api_request, api_full, api_replay, api_eval, api_batch, api_assess, api_inventory, api_tasks, project_manifest, project_batch):
+    for command in (run, resume, formal, build, check, timings, evidence, replan, api_inspect, api_run, api_request, api_full, api_replay, api_eval, api_batch, api_assess, api_inventory, api_tasks, project_manifest, project_batch, fragments):
         command.add_argument('--profile-output', help='new diagnostic JSON file outside the evidence output directory')
         command.add_argument('--verification-cache-mib', type=int, default=256,
                              help='operation-local pure-derivation budget; 0 disables reuse')
@@ -281,8 +287,26 @@ def execute(args):
             if project.d.read(args.input).get('schemaVersion') == campaign.PROGRESS:
                 value = campaign.check_progress(args.input)
                 print(json.dumps(campaign.facts(value))); return 0
+            from riscv2x86_py import project_l1_fragments
+            if schema == project_l1_fragments.SCHEMA:
+                print(json.dumps(project_l1_fragments.check(args.input))); return 0
             value = evaluation.check(args.input)
             print(json.dumps(value['facts'])); return 0
+        if args.operation == 'fragment-l1':
+            from riscv2x86_py import project_l1_fragments
+            if args.corpus_progress:
+                if args.api_result:
+                    raise ValueError('FRAGMENT_L1_API_RESULT_REQUIRES_SINGLE_EVALUATION')
+                value = project_l1_fragments.acquire_corpus(args.corpus_progress, args.output)
+                statuses = {status for context in value['contexts']
+                            for status in context.get('instanceStatuses', ['inconclusive'])}
+                if any(not context.get('instanceStatuses') for context in value['contexts']):
+                    statuses.add('inconclusive')
+            else:
+                value = project_l1_fragments.acquire(args.evaluation, args.output, api_result=args.api_result)
+                statuses = {row['status'] for row in value['instances']}
+            print(json.dumps(value))
+            return 1 if 'failed' in statuses else 0 if statuses == {'verified'} else 3
         if args.operation == 'build-side':
             value = project.build_side(args.spec, args.side, args.input, args.output)
             print(json.dumps(value)); return 0

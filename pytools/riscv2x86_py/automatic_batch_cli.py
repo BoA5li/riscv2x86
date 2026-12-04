@@ -1047,6 +1047,7 @@ def prepare_automatic_inventory(
     l3_control_backend: str | Path | None = None,
     l3_program_backend: str | Path | None = None,
     l3_fence_backend: str | Path | None = None,
+    l3_scoped_fence: bool = False,
     l3_atomic_backend: str | Path | None = None,
     l3_lrsc_backend: str | Path | None = None,
     l3_mechanism_selections: str | Path | None = None,
@@ -1092,6 +1093,8 @@ def prepare_automatic_inventory(
             raise ValueError('L3_ATOMIC_BACKEND_SELECTION_CONFLICT')
         l3_memory_backend=l3_atomic_backend
     trace_fence=l3_fence_backend is not None
+    if l3_scoped_fence and not trace_fence:
+        raise ValueError('L3_SCOPED_FENCE_BACKEND_REQUIRED')
     if trace_fence:
         if any(x is not None for x in (l3_memory_backend,l3_control_backend,l3_program_backend,l3_cache_model)):
             raise ValueError('L3_FENCE_BACKEND_SELECTION_CONFLICT')
@@ -1358,6 +1361,8 @@ def prepare_automatic_inventory(
             dependencies=implementation_dependencies()
             for dependency in dependencies:
                 command.extend(('--dependency',str(implementation.parent/dependency)))
+            if l3_scoped_fence:
+                command.append('--scoped')
             if trace_model is not None:
                 model_path=case_dir/'cache-model-selection.json'
                 _write_json(model_path,trace_model)
@@ -1729,6 +1734,14 @@ def prepare_automatic_inventory(
             if trace_fence:
                 validators['L3']['type']='l3-fence-trace-route'
                 validators['L3']['config'].update(schemaVersion='riscv2x86.fence-trace-route.v1',sampleCount=None,clang=str(Path(shutil.which('clang') or 'clang').resolve()))
+                if l3_scoped_fence:
+                    from .l2_compiler_interface import descriptor as compiler_interface
+                    from .l3_mechanism_contract import EXPERIMENT
+                    from .l3_scoped_policy import POLICY
+                    validators['L2'] = compiler_interface()
+                    validators['L3']['type'] = 'l3-executed-mechanism'
+                    validators['L3']['config']['scopePolicy'] = POLICY
+                    plan['experimentContractId'] = EXPERIMENT
             if trace_program:
                 validators['L3']['type']='l3-program-regions-route'
                 validators['L3']['config'].update(schemaVersion='riscv2x86.scalar-program-route.v1',sampleCount=8,
@@ -1943,6 +1956,7 @@ def main() -> int:
                         help="directory containing <source>.c.l3-providers.json bindings")
     parser.add_argument("--l3-memory-backend", help="calibrated QEMU API-v1 compiler-region data-access backend (ordinary read/write or bounded register scalar)")
     parser.add_argument("--l3-control-backend", help="separately calibrated compiler-region control-path backend")
+    parser.add_argument("--l3-scoped-fence", action="store_true")
     parser.add_argument("--l3-fence-backend", help="separately calibrated executed ordinary-memory fence backend")
     parser.add_argument("--l3-atomic-backend", help="separately calibrated executed direct atomic RMW backend")
     parser.add_argument("--l3-lrsc-backend", help="explicit calibrated single LR/SC route; semantic producer replays independently of backend selection")
@@ -1986,6 +2000,7 @@ def main() -> int:
                                     l3_control_backend=args.l3_control_backend,
                                     l3_program_backend=args.l3_program_backend,
                                     l3_fence_backend=args.l3_fence_backend,
+                                    l3_scoped_fence=args.l3_scoped_fence,
                                     l3_atomic_backend=args.l3_atomic_backend,
                                     l3_lrsc_backend=args.l3_lrsc_backend,
                                     l3_mechanism_selections=args.l3_mechanism_selections,

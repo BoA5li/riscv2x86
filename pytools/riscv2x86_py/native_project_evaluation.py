@@ -285,13 +285,13 @@ def expected_input_digest(spec, side):
     return expected
 
 
-def build_side(spec_path, side, input_path, output):
+def build_side(spec_path, side, input_path, output, *, probe_input=None):
     spec = check(spec_path); profile = spec['profiles'][side]
     output = Path(output).absolute()
     if output.exists() or output.is_symlink(): raise FileExistsError(str(output))
     output = output.resolve(); root = output.parent / (output.name + '.project')
     root.mkdir(); inp = d.snapshot(input_path)
-    expected = expected_input_digest(spec, side)
+    expected = expected_input_digest(spec, side) if probe_input is None else probe_input
     if inp['digest'] != expected: raise ValueError('PROJECT_CURRENT_INPUT_BINDING_MISMATCH')
     prof = profile['compile']; obj = root / 'input.o'
     steps = [('compile', [prof['compiler']['path'], *prof['flags'], '-c', inp['path'], '-o', str(obj)],
@@ -321,20 +321,22 @@ def build_side(spec_path, side, input_path, output):
                     'input': inp, 'program': d.snapshot(output), 'library': d.snapshot(lib),
                     'object': d.snapshot(obj), 'side': side,
                     'projectEvaluationIdentity': spec['projectEvaluationIdentity'],
-                    'scope': 'captured-project-rebuild-not-abi-proof'}, 'projectBuildIdentity')
+                    'scope': ('captured-project-rebuild-not-abi-proof' if probe_input is None
+                              else 'instrumented-fragment-probe-variant')}, 'projectBuildIdentity')
     write(root / 'result.json', value)
     return value
 
 
 @measured('native_project_evaluation.build_record')
-def build_record(program, spec, side):
+def build_record(program, spec, side, *, probe_input=None):
     root = Path(program.artifact_path).parent / (Path(program.artifact_path).name + '.project')
     value = d.read(root / 'result.json'); checked(value, 'projectBuildIdentity')
     if (set(value) != {'schemaVersion', 'input', 'program', 'library', 'object', 'side',
                       'projectEvaluationIdentity', 'scope', 'projectBuildIdentity'}
             or value['schemaVersion'] != 'riscv2x86.original-project-build.v1'
-            or value['scope'] != 'captured-project-rebuild-not-abi-proof'
-            or value['input']['digest'] != expected_input_digest(spec, side)
+            or value['scope'] != ('captured-project-rebuild-not-abi-proof' if probe_input is None
+                                  else 'instrumented-fragment-probe-variant')
+            or value['input']['digest'] != (expected_input_digest(spec, side) if probe_input is None else probe_input)
             or value['side'] != side or value['projectEvaluationIdentity'] != spec['projectEvaluationIdentity']
             or value['program']['digest'] != program.artifact_digest
             or value['program']['path'] != program.artifact_path):

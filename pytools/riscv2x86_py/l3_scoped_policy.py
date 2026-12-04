@@ -9,7 +9,7 @@ POLICY = "declared-microarchitecture-properties.v1"
 CLAIM_SCOPE = "declared_microarchitecture_properties"
 INTERFACE_SCOPE = "compiler-and-c-interface"
 CACHE_INPUT = ("memory.fragment-access", "access_pattern", "fragment")
-SUPPORTED = {"cache_model", "performance_trend"}
+SUPPORTED = {"cache_model", "performance_trend", "execution_mechanism"}
 SHA = re.compile(r"sha256:[0-9a-f]{64}")
 
 

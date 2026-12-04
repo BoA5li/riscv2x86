@@ -23,6 +23,8 @@ from .l3_scoped_policy import CLAIM_SCOPE, POLICY, interface_prerequisites, scop
 from .translation_validation import ValidationLayerResult, ValidationLevel
 from .validation_status import ValidationStatus
 
+from .l3_mechanism_contract import FENCE, SCHEMA as MECHANISM_SCHEMA, load as load_mechanism_contract
+
 PROVIDER_SCHEMA = "riscv2x86.l3-validator-provider.v1"
 REGISTRY_SCHEMA = "riscv2x86.l3-capability-provider-registry.v1"
 PLAN_SCHEMA = "riscv2x86.l3-resolved-execution-plan.v1"
@@ -134,6 +136,12 @@ def _provider_inputs(provider: L3ValidatorProvider) -> tuple[Path, str, tuple[st
             or any(not isinstance(x, str) or not x for x in source + target)):
         raise ValueError("L3 provider contract/runner configuration incomplete")
     return Path(path), digest, tuple(source), tuple(target)
+
+
+def _load_provider_contract(provider, path):
+    if provider.validator_type == "l3-executed-mechanism":
+        return load_mechanism_contract(path)
+    return load_experiment_contract(path)
 
 
 def _contract_covers_properties(contract: object, profile: object, properties=None) -> bool:
@@ -271,7 +279,7 @@ def resolve_l3_execution_plan(
                 if provider.binding_kind == "explicit":
                     explicit_contract_errors.add("l3.contract.stale")
                 continue
-            contract = load_experiment_contract(path)
+            contract = _load_provider_contract(provider, path)
         except (OSError, ValueError, TypeError, json.JSONDecodeError):
             reasons.add("l3.contract.unavailable-or-invalid")
             if provider.binding_kind == "explicit":
@@ -287,7 +295,7 @@ def resolve_l3_execution_plan(
                                                        EXPERIMENT_CONTRACT_CAMPAIGN_SCHEMA,
                                                        EXPERIMENT_CONTRACT_STATISTICAL_SCHEMA}
                                                        | {EXPERIMENT_CONTRACT_SPECIALIZED_SCHEMA,
-                                                          "riscv2x86.microarchitecture-experiment-contract.v7",
+                                                          MECHANISM_SCHEMA, "riscv2x86.microarchitecture-experiment-contract.v7",
                                                           "riscv2x86.compiler-region-trace-experiment.v1", "riscv2x86.compiler-region-trace-experiment.v2", "riscv2x86.compiler-region-trace-experiment.v3", "riscv2x86.compiler-region-trace-experiment.v4","riscv2x86.compiler-region-trace-experiment.v5","riscv2x86.compiler-region-trace-experiment.v6"}
                 or contract.intent_profile_identity != profile.profile_identity
                 or contract.requirement_identity != requirement["requirementIdentity"]
@@ -326,6 +334,10 @@ def resolve_l3_execution_plan(
                 allowed = (dimensions == {"cache_model"} and payload.get("cacheModel") is not None
                            and [item for item in payload["requiredProperties"]
                                 if item["dimension"] == "cache_model"] == properties)
+            elif provider.validator_type == "l3-executed-mechanism":
+                allowed = (properties == [FENCE] and payload["schemaVersion"] == MECHANISM_SCHEMA
+                           and contract.fragment_id == profile.fragment_id
+                           and provider.binding_kind == "explicit")
             elif provider.validator_type == "l3-experiment-contract":
                 allowed = (dimensions == {"performance_trend"}
                            and provider.config.get("baseL2Kind") == "compiler-interface"
@@ -341,7 +353,9 @@ def resolve_l3_execution_plan(
                 continue
         contract_properties = (contract.payload["requiredProperties"]
                                if scoped and provider.validator_type == "l3-qemu-memory-trace" else properties)
-        if not _contract_covers_properties(contract, profile, contract_properties):
+        if (contract.payload["schemaVersion"] == MECHANISM_SCHEMA and not scoped
+                or contract.payload["schemaVersion"] != MECHANISM_SCHEMA
+                and not _contract_covers_properties(contract, profile, contract_properties)):
             reasons.add("l3.contract.properties-uncovered")
             if provider.binding_kind == "explicit":
                 explicit_contract_errors.add("l3.contract.properties-uncovered")
@@ -472,8 +486,7 @@ def build_l3_capability_registry_validator(
                     or list(_binary_fingerprints(target_command)) != plan["targetRunnerBinaries"]):
                 return ValidationLayerResult(ValidationLevel.L3, ValidationStatus.INCONCLUSIVE,
                                              detail="l3.runner.stale")
-            from .l3_experiment_runner import load_experiment_contract
-            contract = load_experiment_contract(path)
+            contract = _load_provider_contract(provider, path)
             selected_kwargs = dict(kwargs)
             if scoped:
                 selected_kwargs["l3_scope_policy"] = POLICY
@@ -510,6 +523,10 @@ def build_l3_capability_registry_validator(
                     if contract.payload["schemaVersion"] in {"riscv2x86.compiler-region-trace-experiment.v1","riscv2x86.compiler-region-trace-experiment.v2", "riscv2x86.compiler-region-trace-experiment.v3", "riscv2x86.compiler-region-trace-experiment.v4","riscv2x86.compiler-region-trace-experiment.v5","riscv2x86.compiler-region-trace-experiment.v6"}:
                         from .l3_qemu_memory_route import verify_detail
                         verify_detail(provider_detail, contract, source_artifact, target_artifact, scoped=scoped)
+                    if contract.payload["schemaVersion"] == MECHANISM_SCHEMA:
+                        from .l3_fence_route import verify_scoped
+                        verify_scoped(provider_detail, contract, artifact, source_artifact, target_artifact,
+                                      kwargs["prior_layer_results"])
                     fragment_raw = provider_detail["fragmentResult"]
                     reports = provider_detail["platformReports"]
                     if not isinstance(reports, Mapping) or set(reports) != {"source", "target"}:

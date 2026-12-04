@@ -12,7 +12,7 @@ from .l3_implementation_dependencies import implementation_dependencies,implemen
 DEPENDENCIES=implementation_dependencies()
 
 
-def produce(request):
+def produce(request, *, scoped=False):
     if request.get('schemaVersion')!='riscv2x86.l3-intent-producer-request.v1' or request.get('requestIdentity')!=_hash({k:v for k,v in request.items() if k!='requestIdentity'}):raise ValueError('L3_FENCE_PRODUCER_REQUEST_INVALID')
     profiles=[];dispositions=[]
     for item in request['candidates']:
@@ -33,6 +33,10 @@ def produce(request):
           'sourceCapabilities':[CAPABILITY] if reason is None else [],'targetCapabilities':[CAPABILITY] if reason is None else [],
           'observationBoundary':{'kind':'compiler-fence-region','identity':fence['specIdentity']} if reason is None else {'kind':'','identity':''},
           'notClaimedProperties':sorted(LIMITS),'producer':{'kind':'translation-proof','producerIdentity':request['producerIdentity'],'proofIdentity':artifact['proof_identity']},'complete':reason is None}
+        if scoped and reason is None:
+            from .l3_mechanism_contract import FENCE
+            body.update(intentKind='execution_mechanism', experimentClasses=['execution_mechanism'],
+                        requiredProperties=[FENCE], sourceIntent='executed ordinary-memory fence')
         profile=parse_l3_intent_profile(dict(body,profileIdentity=_hash(body))).to_dict();profiles.append(profile)
         if reason is not None:
             d={'schemaVersion':'riscv2x86.l3-intent-disposition.v1','fragmentId':f['fragment']['id'],
@@ -42,8 +46,8 @@ def produce(request):
 
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--implementation',required=True);p.add_argument('--dependency',action='append',default=[]);a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('--implementation',required=True);p.add_argument('--dependency',action='append',default=[]);p.add_argument('--scoped',action='store_true');a=p.parse_args()
     if Path(a.implementation).resolve()!=Path(__file__).resolve() or {str(Path(x).resolve()) for x in a.dependency}!=set(implementation_paths()):raise ValueError('L3_FENCE_PRODUCER_DEPENDENCIES_UNPINNED')
-    emit_json(lambda: produce(json.load(sys.stdin)))
+    emit_json(lambda: produce(json.load(sys.stdin), scoped=a.scoped))
 
 if __name__=='__main__':main()

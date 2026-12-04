@@ -17,13 +17,21 @@ from .compiler_native_instance_binding import bytes_identity
 
 
 def mapped_ranges(source, target, edits, attempts, finding_id):
+    try:
+        return materialized_ranges(source, target, edits, attempts)[finding_id]
+    except KeyError as exc:
+        raise ValueError('ERASURE_FINDING_EDIT_REQUIRED') from exc
+
+
+def materialized_ranges(source, target, edits, attempts):
     """Recover ranges by replaying checked original edits, never text search.
 
     All edits are replayed to account for length changes before the subject.
     Required headers use the existing materializer's exact insertion policy.
     """
     from .candidate_materialization import _insert_headers
-    selected = []; cursor = 0; parts = []; spans = {}; size = 0
+    cursor = 0; parts = []; spans = {}; size = 0
+    source_digest, target_digest = bytes_identity(source), bytes_identity(target)
     for edit in sorted(edits, key=lambda e: (e['beginOffset'], e['endOffset'])):
         begin, end = edit['beginOffset'], edit['endOffset']
         if (type(begin) is not int or type(end) is not int
@@ -35,25 +43,24 @@ def mapped_ranges(source, target, edits, attempts, finding_id):
         replacement = attempt.candidate_replacement.encode('utf-8')
         if (bytes_identity(source[begin:end]) != edit['sourceSliceDigest']
                 or bytes_identity(replacement) != edit['candidateReplacementDigest']
-                or bytes_identity(source) != edit['beforeFileDigest']
-                or bytes_identity(target) != edit['afterFileDigest']):
+                or source_digest != edit['beforeFileDigest']
+                or target_digest != edit['afterFileDigest']):
             raise ValueError('ERASURE_EDIT_BYTES_CHANGED')
         prefix = source[cursor:begin]; parts.extend((prefix, replacement))
         size += len(prefix)
         if edit['findingId'] in spans:
             raise ValueError('ERASURE_FINDING_EDIT_AMBIGUOUS')
-        spans[edit['findingId']] = [size, size + len(replacement)]
+        spans[edit['findingId']] = {'source': [begin, end], 'target': [size, size + len(replacement)]}
         size += len(replacement); cursor = end
-        if edit['findingId'] == finding_id: selected.append([begin, end])
-    if len(selected) != 1:
-        raise ValueError('ERASURE_FINDING_EDIT_REQUIRED')
     parts.append(source[cursor:]); body = b''.join(parts)
     headers = tuple(sorted({h for e in edits for h in e['requiredHeaders']}))
     materialized = _insert_headers(body, headers)
     if materialized != target:
         raise ValueError('ERASURE_ORIGINAL_MATERIALIZATION_MISMATCH')
     shift = len(materialized) - len(body)
-    return {'source': selected[0], 'target': [p + shift for p in spans[finding_id]]}
+    for ranges in spans.values():
+        ranges['target'] = [position + shift for position in ranges['target']]
+    return spans
 
 
 def empty_statement(raw, span):
