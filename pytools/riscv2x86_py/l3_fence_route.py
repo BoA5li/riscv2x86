@@ -245,7 +245,7 @@ def audit_result(evaluation, *, scoped=False, fragment_id=None):
     if 'providerDetail' in detail:
         outer = detail
         detail = json.loads(outer['providerDetail'])
-        if scoped:
+        if scoped and layers[3]['status'] == 'verified':
             from .l3_intent_requirements import _hash
             evidence_identity = outer['providerEvidenceIdentity']
             expected = _hash({'executionIdentity': outer['executionIdentity'],

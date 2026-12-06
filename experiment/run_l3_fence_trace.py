@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+from time import monotonic
 from riscv2x86_py.l3_status import write_status_atomic, record_failure
 
 
@@ -21,14 +22,17 @@ def main():
         write()
         from riscv2x86_py.l3_fence_backend import validate
         from riscv2x86_py.l3_trace_support import digest
+        started = monotonic()
         validate(a.backend)
+        status['backendValidationSeconds'] = monotonic() - started
         if a.timeout_seconds<=0:raise ValueError('L3_FENCE_TIMEOUT_INVALID')
         status.update(currentStage='normal_production',backendDigest=digest(a.backend),frontendDigest=digest(a.frontend));write()
-        cmd=[sys.executable,'-m','riscv2x86_py.automatic_batch_cli','--input',str(Path(a.input).resolve()),'--frontend',str(Path(a.frontend).resolve()),'--output-directory',str(out/'batch'),'--jobs','1','--timeout-seconds',str(a.timeout_seconds),'--l3-producer-timeout-seconds',str(a.l3_producer_timeout_seconds),'--l3-fence-backend',str(Path(a.backend).resolve()),'--require-l3']
-        if a.scoped:
-            cmd.append('--l3-scoped-fence')
+        cmd=[sys.executable,'-m','riscv2x86_py.automatic_batch_cli','--input',str(Path(a.input).resolve()),'--frontend',str(Path(a.frontend).resolve()),'--output-directory',str(out/'batch'),'--jobs','1','--timeout-seconds',str(a.timeout_seconds),'--l3-producer-timeout-seconds',str(a.l3_producer_timeout_seconds),'--l3-fence-backend',str(Path(a.backend).resolve())]
+        cmd.append('--l3-scoped-fence' if a.scoped else '--require-l3')
+        started = monotonic()
         with (out/'batch.log').open('w') as log:r=subprocess.run(cmd,stdout=log,stderr=subprocess.STDOUT,check=False)
-        status['steps'].append({'stage':'normal_production','command':cmd,'returnCode':r.returncode});write()
+        status['steps'].append({'stage':'normal_production','command':cmd,'returnCode':r.returncode,
+                                'wallSeconds':monotonic() - started});write()
         if not (out/'batch/batch-evaluation.json').is_file():
             status['normalProductionLogTail']=(out/'batch.log').read_text(errors='replace')[-12000:]
             raise ValueError('L3_FENCE_NORMAL_PRODUCTION_REPORT_MISSING:exit='+str(r.returncode))
@@ -41,21 +45,34 @@ def main():
         if not a.scoped:
             prepare_audit(status,cases,reports,'L3_FENCE')
         status['currentStage']='independent_result_audit';write()
-        audits=[]
-        for case,report in zip(cases,reports):
+        audits = []
+        gaps = []
+        started = monotonic()
+        for case, report in zip(cases, reports):
             if a.scoped:
                 from riscv2x86_py.l3_production_acceptance import audit_evaluation
-                members = audit_evaluation(report)['fragments']
+                try:
+                    members = audit_evaluation(report, scoped_fences=True)['fragments']
+                except (OSError, ValueError, KeyError, TypeError) as exc:
+                    gaps.append({'caseId': case['caseId'], 'reason': str(exc)})
+                    continue
             else:
                 members = [audit_result(report)]
             audits.extend(dict(item,caseId=case['caseId'],reportPath=case['reportPath']) for item in members)
-        complete=bool(audits) and all(x['independentResultAuditComplete'] for x in audits)
+        status['auditSeconds'] = monotonic() - started
+        complete=bool(audits) and not gaps and all(x['independentResultAuditComplete'] for x in audits)
         accepted=complete and all(x['status']=='verified' for x in audits)
-        if (accepted and r.returncode!=0) or (not accepted and r.returncode==0):raise ValueError('L3_FENCE_BATCH_EXIT_STATUS_MISMATCH')
+        if not gaps and ((accepted and r.returncode!=0) or (not accepted and r.returncode==0)):
+            raise ValueError('L3_FENCE_BATCH_EXIT_STATUS_MISMATCH')
         status.update(currentStage='complete',executionComplete=complete,independentResultAuditComplete=complete,
             productionAcceptanceComplete=accepted,acceptance=audits)
-        if not accepted:status['blockers']=['L3_FENCE_PROPERTY_COUNTEREXAMPLE']
-        write();print(json.dumps(status,ensure_ascii=False));return 0 if accepted else 1
+        if any(row['status'] == 'failed' for row in audits):
+            status['blockers'].append('L3_FENCE_PROPERTY_COUNTEREXAMPLE')
+        if gaps:
+            status['auditGaps'] = gaps
+            status['blockers'].append('L3_FENCE_AUDIT_INCOMPLETE')
+        write();print(json.dumps(status,ensure_ascii=False))
+        return 0 if accepted else 2 if gaps else 1
     except (OSError,ValueError,KeyError,TypeError) as exc:
         status['blockers'].append(str(exc))
         record_failure(out/'run-status.json',status,exc,stage_key='currentStage',

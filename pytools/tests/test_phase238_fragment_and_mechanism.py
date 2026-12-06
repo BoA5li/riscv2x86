@@ -171,7 +171,8 @@ mfence
     assert '__rv2x86_control_begin:\nmfence' in labeled
 
 
-def test_scoped_production_audit_rederives_mechanism_and_interface(tmp_path, monkeypatch):
+@pytest.mark.parametrize('expected', ['verified', 'failed'])
+def test_scoped_production_audit_rederives_mechanism_and_interface(tmp_path, monkeypatch, expected):
     from dataclasses import asdict, replace
     from riscv2x86_py import l3_fence_route as route
     from riscv2x86_py.l2_compiler_interface import RESULT, identity as interface_digest
@@ -186,6 +187,12 @@ def test_scoped_production_audit_rederives_mechanism_and_interface(tmp_path, mon
     artifact = replace(_translation(), fragment_id=req['fragmentId'], proof_identity=req['proofIdentity'],
                        effect_relation_set_identity=req['approvedTargetRelationIdentity'])
     observed, spec_data, deployment, _ = reports(tmp_path)
+    if expected == 'failed':
+        from riscv2x86_py.l3_fence_machine import mechanism
+        actual = mechanism(bytes.fromhex('0faee8'), 62)
+        observed['target']['mechanism'] = actual
+        for event in observed['target']['fenceEvents']:
+            event.update(kind=actual['kind'], mechanismIdentity=actual['mechanismIdentity'])
     app = {'requirement': req, 'deployment': deployment}
     dispatch = derive(req, artifact)
     context = L3ExecutionContext.create(source, target)
@@ -203,27 +210,34 @@ def test_scoped_production_audit_rederives_mechanism_and_interface(tmp_path, mon
     detail = {'platformReports': observed, 'executionBindings': bindings, 'fragmentResult': fragment,
               'comparison': comparison, 'propertyObligations': spec_data['obligations'],
               'fenceDeployment': deployment, 'physicalMicroarchitectureClaimed': False,
-              'reasonCodes': [], 'providerContractIdentity': dispatch.identity}
+              'reasonCodes': comparison['executionMechanism']['reasonCodes'],
+              'providerContractIdentity': dispatch.identity}
     layers = [{'level': kind, 'status': 'verified', 'evidenceIdentity': value,
                'detail': json.dumps(interface) if kind == 'L2' else '{}'}
               for kind, value in zip(('L0', 'L1', 'L2'), evidence)]
-    layers.append({'level': 'L3', 'status': 'verified', 'evidenceIdentity': identity(detail),
+    layers.append({'level': 'L3', 'status': expected, 'evidenceIdentity': identity(detail),
                    'detail': json.dumps(detail)})
     report = {'findings': [{'fragment': {'id': artifact.fragment_id}, 'translationOutcome': 'emitted',
                             'l3IntentProfile': profile}]}
     raw = dict(asdict(artifact), preservation_mode=artifact.preservation_mode.value,
                ignored_source_state=list(artifact.ignored_source_state))
-    evaluation = {'status': 'verified', 'sourceProgramArtifact': asdict(source),
+    evaluation = {'status': expected, 'sourceProgramArtifact': asdict(source),
                   'targetProgramArtifact': asdict(target), 'candidateManifestId': manifest_id,
                   'translationEvaluationLink': {'l3Requirements': classify_l3_requirements(report).to_dict()},
                   'attempts': [{'fragmentId': artifact.fragment_id, 'attemptArtifactId': attempt_id,
-                                'translationArtifact': raw, 'status': 'verified',
-                                'validation': {'status': 'verified', 'layers': layers}}]}
+                                'translationArtifact': raw, 'status': expected,
+                                'validation': {'status': expected, 'layers': layers}}]}
     monkeypatch.setattr(route, 'replay', lambda *_args, **_kwargs: app)
-    assert audit_evaluation(evaluation)['fragments'][0]['status'] == 'verified'
+    audited = audit_evaluation(evaluation, scoped_fences=True)
+    assert audited['status'] == audited['fragments'][0]['status'] == expected
+    assert audited['fragments'][0]['independentResultAuditComplete']
+    assert audited['fragments'][0]['productionAcceptanceComplete'] == (expected == 'verified')
+    if expected == 'failed':
+        with pytest.raises(ValueError, match='evaluation-not-verified'):
+            audit_evaluation(evaluation)
     layers[2]['evidenceIdentity'] = identity('unrelated L2 result')
     with pytest.raises(ValueError, match='invalid-compiler-interface-evidence'):
-        audit_evaluation(evaluation)
+        audit_evaluation(evaluation, scoped_fences=True)
 
 
 from .test_native_original_api import native_pair
@@ -242,3 +256,50 @@ def test_api_variant_reuses_typed_driver_and_link_attribution(native_pair):
     assert api.compare_runs({name: l1.d.read(variant / name / 'execution.json')
                              for name in ('run-source', 'run-target')},
                             variant, binding, request['domain'])['processObservationStatus'] == 'observed-agreement'
+
+
+@pytest.mark.parametrize('outcome,exit_code', [('verified', 0), ('failed', 1), ('inconclusive', 2)])
+def test_scoped_fence_runner_audits_once_and_keeps_verdict(tmp_path, monkeypatch, outcome, exit_code):
+    import importlib.util
+    from pathlib import Path
+    import sys
+    from riscv2x86_py import l3_fence_backend, l3_production_acceptance
+
+    experiments = Path(__file__).resolve().parents[2] / 'experiment'
+    monkeypatch.syspath_prepend(str(experiments))
+    spec = importlib.util.spec_from_file_location('phase239_runner', experiments / 'run_l3_fence_trace.py')
+    runner = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(runner)
+    source, frontend, backend = (tmp_path / name for name in ('fence.c', 'frontend', 'backend.json'))
+    for path in (source, frontend, backend):
+        path.write_text('{}')
+    output = tmp_path / 'result'
+    monkeypatch.setattr(l3_fence_backend, 'validate', lambda path: None)
+    calls = []
+
+    def evaluate(command, **_):
+        assert '--l3-scoped-fence' in command and '--require-l3' not in command
+        directory = output / 'batch'
+        directory.mkdir()
+        (directory / 'case.json').write_text(json.dumps({'status': outcome}))
+        (directory / 'batch-evaluation.json').write_text(json.dumps({
+            'cases': [{'caseId': 'fence', 'resultPath': 'case.json'}]}))
+        return SimpleNamespace(returncode=0 if outcome == 'verified' else 1)
+
+    def audit(report, *, scoped_fences):
+        calls.append((report['status'], scoped_fences))
+        if outcome == 'inconclusive':
+            raise ValueError('no trace')
+        return {'fragments': [{'status': outcome, 'independentResultAuditComplete': True}]}
+
+    monkeypatch.setattr(runner.subprocess, 'run', evaluate)
+    monkeypatch.setattr(l3_production_acceptance, 'audit_evaluation', audit)
+    monkeypatch.setattr(sys, 'argv', ['run_l3_fence_trace', '--scoped', '--input', str(source),
+                                    '--frontend', str(frontend), '--backend', str(backend),
+                                    '--output', str(output)])
+    assert runner.main() == exit_code
+    assert calls == [(outcome, True)]
+    result = json.loads((output / 'run-status.json').read_text())
+    assert result['productionAcceptanceComplete'] == (outcome == 'verified')
+    assert result['independentResultAuditComplete'] == (outcome != 'inconclusive')
+    assert bool(result.get('auditGaps')) == (outcome == 'inconclusive')
