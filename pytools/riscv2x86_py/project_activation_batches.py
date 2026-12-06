@@ -24,7 +24,7 @@ def write_new(path,value):
     with Path(path).open('x') as stream:json.dump(value,stream,ensure_ascii=False,indent=2)
 
 
-def make_plan(records_path,batch_sources=16,*,clang):
+def make_plan(records_path,batch_sources=16,*,clang,allow_partial=False):
     if type(batch_sources) is not int or batch_sources<1:raise ValueError('ACTIVATION_BATCH_SIZE_INVALID')
     path=Path(records_path).resolve(strict=True);before=digest(path);records=read(path)
     compiler=resolve_executable(clang);compiler_digest=digest(compiler)
@@ -60,6 +60,10 @@ def make_plan(records_path,batch_sources=16,*,clang):
         'planningErrors':errors,'unresolvedBuildRecords':records.get('unresolved',[]),
         'batches':batches,'asmInstanceInventoryComplete':False,
         'semanticApproval':False,'productionAcceptanceComplete':False}
+    if allow_partial:
+        body['allowPartialInspection'] = True
+        for batch in batches:
+            batch['allowPartialInspection'] = True
     return dict(body,planIdentity=identity(body))
 
 
@@ -67,7 +71,8 @@ def validate_plan(path):
     value=read(path)
     if value.get('planIdentity')!=identity({k:v for k,v in value.items() if k!='planIdentity'}):
         raise ValueError('ACTIVATION_PLAN_IDENTITY_INVALID')
-    if identity(make_plan(value['recordsPath'],value['batchSourceLimit'],clang=value['inspectionCompiler']))!=identity(value):
+    if identity(make_plan(value['recordsPath'],value['batchSourceLimit'],clang=value['inspectionCompiler'],
+                          allow_partial=value.get('allowPartialInspection', False)))!=identity(value):
         raise ValueError('ACTIVATION_PLAN_REPLAY_MISMATCH')
     return value
 
@@ -110,15 +115,17 @@ def summarize(plan_path,result_root):
                     if (state.get('inputs',{}).get(str(batch_path.resolve()))!=digest(batch_path)
                             or state['inputs'].get(plan['recordsPath'])!=plan['recordsDigest']):
                         raise ValueError('ACTIVATION_RUN_INPUT_BINDING_MISMATCH')
-                    if (state.get('compilerInspectionComplete') is not True
-                            or state.get('independentContextReplayComplete') is not True
-                            or state.get('acquisitionComplete') is not True
+                    if (state.get('independentContextReplayComplete') is not True
                             or state.get('semanticApproval') is not False
                             or state.get('productionAcceptanceComplete') is not False):
                         raise ValueError('ACTIVATION_RUN_INCOMPLETE')
                     report=read(directory/'contexts.json')
                     if report.get('selection',{}).get('asmInventory') is not True:raise ValueError('ACTIVATION_ASM_SCAN_REQUIRED')
                     summary=verify_members(report,batch)
+                    complete = not summary.get('uninspectedContexts')
+                    if (state.get('compilerInspectionComplete') is not complete
+                            or state.get('acquisitionComplete') is not complete):
+                        raise ValueError('ACTIVATION_RUN_COVERAGE_STATUS_MISMATCH')
                     if identity(summary)!=identity(read(directory/'summary.json')):raise ValueError('ACTIVATION_SUMMARY_CHANGED')
                     replay=read(directory/'replay.log')
                     if (replay.get('contextReplayComplete') is not True
@@ -129,6 +136,8 @@ def summarize(plan_path,result_root):
                         raise ValueError('ACTIVATION_REPLAY_RECORD_INCOMPLETE')
                     batch_occurrences=[]
                     for record in report['records']:
+                        if record['status'] != 'inspected':
+                            continue
                         inventory=record['inspection']['snapshot']['asmActivationInventory']
                         if (inventory['compilerDigest']!=plan['inspectionCompilerDigest']
                                 or inventory['target']!=plan['inspectionTarget']):
@@ -142,7 +151,8 @@ def summarize(plan_path,result_root):
                                 'inventoryIdentity':inventory['inventoryIdentity'],
                                 'batchIndex':index,'instance':instance,
                                 'translationEvaluationStatus':'not_assessed'})
-                    row.update(status='recorded_inspection_replayed',summary=summary)
+                    status = 'recorded_inspection_replayed' if complete else 'recorded_inspection_partial'
+                    row.update(status=status, summary=summary)
                     occurrences.extend(batch_occurrences)
             except (OSError,ValueError,KeyError,TypeError) as exc:
                 row.update(status='invalid',blocker={'type':type(exc).__name__,'detail':str(exc)})

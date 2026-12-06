@@ -41,24 +41,38 @@ def verify_members(report,plan):
     if (len(actual)!=len(set(actual)) or set(actual)!=set(plan['contextIdentities'])
             or {r['context']['sourcePath'] for r in rows}!=set(plan['sourcePaths'])):
         raise ValueError('PROJECT_INSPECTION_PILOT_MEMBER_CLOSURE_MISMATCH')
-    if any(r['status']!='inspected' or not r.get('inspection')
-           or r['inspection'].get('contextAcquisitionConsistent') is not True for r in rows):
+    inspected = [r for r in rows if r['status'] == 'inspected']
+    uninspected = [r for r in rows if r['status'] != 'inspected']
+    allow_partial = plan.get('allowPartialInspection') is True
+    if (any(not r.get('inspection') or r['inspection'].get('contextAcquisitionConsistent') is not True
+            for r in inspected)
+            or any(r.get('inspection') is not None or r['status'] not in (
+                'blocked', 'outside_source_target', 'inspection_failed') for r in uninspected)
+            or (uninspected and not allow_partial)):
         raise ValueError('PROJECT_INSPECTION_PILOT_ACQUISITION_REQUIRED')
     summary={'contextCount':len(rows),'statusCounts':dict(Counter(r['status'] for r in rows)),
-        'primaryFunctionCount':sum(len(r['inspection']['functions']) for r in rows),
+        'primaryFunctionCount':sum(len(r['inspection']['functions']) for r in inspected),
         'primaryFunctionsWithAsmSyntax':sum('GCCAsmStmt' in f.get('effectSyntax',[])
-            for r in rows for f in r['inspection']['functions']),
+            for r in inspected for f in r['inspection']['functions']),
         'asmInstanceInventoryComplete':False,'endToEndEligibilityAssessed':False,
         'semanticApproval':False,'productionAcceptanceComplete':False}
+    if allow_partial:
+        summary['uninspectedContexts'] = [
+            {'contextIdentity': r['context']['contextIdentity'],
+             'sourcePath': r['context']['sourcePath'], 'status': r['status'],
+             'failure': r.get('inspectionFailure'),
+             'reasonCodes': r['context'].get('blockers', []),
+             'translationEvaluationBlockers': r['translationEvaluationBlockers']}
+            for r in uninspected]
     if report.get('selection',{}).get('asmInventory') is True:
         from .compiler_asm_activation import validate as validate_asm
-        inventories=[r['inspection']['snapshot']['asmActivationInventory'] for r in rows]
-        for r,v in zip(rows,inventories):
+        inventories=[r['inspection']['snapshot']['asmActivationInventory'] for r in inspected]
+        for r,v in zip(inspected,inventories):
             snapshot=r['inspection']['snapshot']
             validate_asm(v,r['context'],snapshot['dependencyManifest']['dependencyIdentity'],
                          snapshot['compilerDigest'],report['selection']['target'])
         instances=[i for v in inventories for i in v['instances']]
-        summary.update(inspectionAstTraversalComplete=True,inspectionAstAsmOccurrenceCount=len(instances),
+        summary.update(inspectionAstTraversalComplete=not uninspected,inspectionAstAsmOccurrenceCount=len(instances),
             contextsWithInspectionAsm=sum(bool(v['instances']) for v in inventories),
             macroLocatedOccurrenceCount=sum(i['macroLocationPresent'] for i in instances),
             nativeCompilerActivationConfirmed=False,sourceInstanceBindingComplete=False)
@@ -83,6 +97,8 @@ def execute(tooling,records,plan,clang,output,asm_inventory=False):
         command=[*program,'inspect','--records',str(records),'--clang',clang,'--target','riscv64',
                  '--output',str(runner.output/'contexts.json')]
         if asm_inventory:command.append('--asm-inventory')
+        if value.get('allowPartialInspection') is True:
+            command.append('--retain-blocked-contexts')
         for source in value['sourcePaths']:command+=['--source',source]
         runner.step('inspect',command)
         runner.state['currentStage']='member-closure';runner.save()
@@ -92,7 +108,8 @@ def execute(tooling,records,plan,clang,output,asm_inventory=False):
             raise ValueError('PROJECT_INSPECTION_ASM_MODE_MISMATCH')
         runner.state['inspectionReportDigest']=report_digest
         summary=verify_members(report,value)
-        runner.state['compilerInspectionComplete']=True;runner.save()
+        complete = not summary.get('uninspectedContexts')
+        runner.state['compilerInspectionComplete'] = complete; runner.save()
         log=runner.step('replay',[*program,'replay','--report',str(report_path)])
         replay=json.loads(log.read_text())
         if (replay.get('contextReplayComplete') is not True or type(replay.get('buildVariantCount')) is not int
@@ -104,7 +121,7 @@ def execute(tooling,records,plan,clang,output,asm_inventory=False):
         (runner.output/'summary.json').write_text(json.dumps(summary,indent=2)+'\n')
         runner.state['inspectionSummaryDigest']=digest(runner.output/'summary.json')
         runner.state['replayLogDigest']=digest(log)
-        runner.state.update(currentStage='complete',status='complete',acquisitionComplete=True,
+        runner.state.update(currentStage='complete',status='complete',acquisitionComplete=complete,
                             independentContextReplayComplete=True)
         runner.save();print(json.dumps(summary));return 0
     except StageFailure as exc:

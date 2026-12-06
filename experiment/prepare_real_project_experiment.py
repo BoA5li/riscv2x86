@@ -162,6 +162,7 @@ def main(argv=None):
     scan.add_argument('--source',action='append',default=[]); scan.add_argument('--limit',type=int)
     scan.add_argument('--clang'); scan.add_argument('--target',choices=['riscv64','x86_64'],default='riscv64')
     scan.add_argument('--asm-inventory',action='store_true')
+    scan.add_argument('--retain-blocked-contexts', action='store_true')
     native=sub.add_parser('native-build'); native.add_argument('--report',required=True)
     native.add_argument('--output',required=True); native.add_argument('--timeout-seconds',type=int,default=240)
     audit=sub.add_parser('replay'); audit.add_argument('--report',required=True)
@@ -220,6 +221,8 @@ def main(argv=None):
             result=inventory(args.capture,stage=args.stage)
         elif args.operation=='import-database': result=import_database(args.database)
         elif args.operation=='inspect':
+            if args.retain_blocked_contexts and not args.asm_inventory:
+                raise ValueError('PROJECT_PARTIAL_INSPECTION_REQUIRES_ASM_INVENTORY')
             if args.limit is not None and args.limit<1: raise ValueError('PROJECT_POSITIVE_LIMIT_REQUIRED')
             result=inspect(json.loads(Path(args.records).read_text()),clang=args.clang,
                            target=args.target,sources=args.source,limit=args.limit,asm_inventory=args.asm_inventory)
@@ -230,8 +233,12 @@ def main(argv=None):
             json.dump(result,stream,ensure_ascii=False,indent=2); stream.write('\n')
         print(json.dumps({k:result[k] for k in ('actionCounts','statusCounts','sourceCount','buildVariantCount',
             'importComplete','unresolved','semanticApproval','productionAcceptanceComplete') if k in result},ensure_ascii=False))
-        return 2 if (result.get('unresolved') or result.get('errors') or result.get('buildRecordUnresolvedCount') or not result.get('actions',result.get('records'))
-                     or any(r['status'] in {'blocked','inspection_failed'} for r in result.get('records',[]))) else 0
+        retain_blocked = getattr(args, 'retain_blocked_contexts', False)
+        incomplete = result.get('buildRecordUnresolvedCount') or any(
+            r['status'] in {'blocked', 'inspection_failed'} for r in result.get('records', []))
+        return 2 if (result.get('unresolved') or result.get('errors')
+                     or not result.get('actions', result.get('records'))
+                     or (incomplete and not retain_blocked)) else 0
     except (OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError) as exc:
         error={'error':type(exc).__name__,'detail':str(exc),'semanticApproval':False}
         if hasattr(exc,'replay_difference'):error['replayDifference']=exc.replay_difference

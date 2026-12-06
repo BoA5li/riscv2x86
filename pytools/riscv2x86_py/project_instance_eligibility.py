@@ -43,9 +43,11 @@ def acquire(plan_path,result_root,ledger_path):
     if identity(ledger)!=identity(rebuilt):raise ValueError('PROJECT_ELIGIBILITY_DISCOVERY_REPLAY_MISMATCH')
     plan=validate_plan(plan_path)
     snapshots={}
-    for index,_ in enumerate(plan['batches']):
+    for batch in rebuilt['batches']:
+        if batch['status'] not in {'recorded_inspection_replayed', 'recorded_inspection_partial'}:
+            continue
+        index = batch['batchIndex']
         path=Path(result_root)/f'batch-{index:04d}'/'contexts.json'
-        if not path.is_file():continue
         report_digest=digest(path)
         for row in read(path)['records']:
             if row.get('inspection') is not None:
