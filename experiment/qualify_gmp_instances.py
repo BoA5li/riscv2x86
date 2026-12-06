@@ -1,0 +1,207 @@
+#!/usr/bin/env python3
+"""Run native preprocessing qualification for a Phase240 discovery roster."""
+import argparse
+from collections import Counter, defaultdict
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'pytools'))
+from riscv2x86_py.project_build_records import identity
+from riscv2x86_py.project_compile_context import digest
+
+
+def load(path):
+    return json.loads(path.read_text())
+
+
+def checked_roster(root):
+    discovery = load(root / 'discovery.json')
+    eligibility = load(root / 'eligibility.json')
+    for value, schema, key in (
+        (discovery, 'riscv2x86.gmp-captured-build-discovery.v1', 'discoveryIdentity'),
+        (eligibility, 'riscv2x86.project-instance-eligibility.v1', 'eligibilityInventoryIdentity'),
+    ):
+        if value.get('schemaVersion') != schema or value.get(key) != identity({
+            name: item for name, item in value.items() if name != key
+        }):
+            raise ValueError(f'Invalid roster evidence: {key}')
+    if (discovery['eligibilityInventoryIdentity'] != eligibility['eligibilityInventoryIdentity']
+            or discovery['activationLedgerIdentity'] != eligibility['discoveryLedgerIdentity']):
+        raise ValueError('Discovery and eligibility refer to different captures')
+    records = eligibility['records']
+    instances = discovery['instances']
+    if not records or len(records) != eligibility['occurrenceCount'] or len(instances) != (
+            discovery['inspectionAstOccurrenceCount']):
+        raise ValueError('Inconsistent discovery occurrence counts')
+    record_keys = {(row['occurrenceIdentity'], row['contextIdentity'], row['eligibilityIdentity'])
+                   for row in records}
+    instance_keys = {(row['occurrenceIdentity'], row['contextIdentity'], row['eligibilityIdentity'])
+                     for row in instances}
+    if record_keys != instance_keys or len(records) != len(instances) or len({
+        row['occurrenceIdentity'] for row in records
+    }) != len(records):
+        raise ValueError('Discovery occurrence identities differ from the eligibility roster')
+    groups = defaultdict(list)
+    for row in records:
+        groups[row['contextIdentity']].append(row)
+    return discovery, eligibility, groups
+
+
+def run_stage(root, command):
+    log = root.with_suffix('.log')
+    with log.open('xb') as stream:
+        result = subprocess.run(command, stdout=stream, stderr=subprocess.STDOUT, check=False)
+    return {'exitCode': result.returncode, 'log': str(log)}
+
+
+def checked_receipt(path, *, identity_key, schema):
+    value = load(path)
+    if value.get('schemaVersion') != schema or value.get(identity_key) != identity({
+        key: item for key, item in value.items() if key != identity_key
+    }):
+        raise ValueError(f'Invalid receipt {path}')
+    return value
+
+
+def capture_context(cli, eligibility_path, inventory_id, context_id, output, timeout, frontend):
+    common = [*cli, 'capture', '--eligibility', str(eligibility_path),
+              '--context-identity', context_id, '--timeout-seconds', str(timeout)]
+    output.mkdir()
+    exact_dir = output / 'exact'
+    exact = run_stage(exact_dir, [*common, '--mode', 'exact', '--output', str(exact_dir)])
+    result = {'exact': exact, 'status': 'preprocessing_unresolved'}
+    exact_path = exact_dir / 'preflight.json'
+    if not exact_path.is_file():
+        return result
+    receipt = checked_receipt(exact_path, identity_key='preflightIdentity',
+                              schema='riscv2x86.native-macro-preflight.v1')
+    if (receipt['contextIdentity'] != context_id
+            or receipt['eligibilityInventoryIdentity'] != inventory_id):
+        raise ValueError('Exact receipt does not belong to the selected context and roster')
+    exact['receipt'] = str(exact_path)
+    exact['receiptDigest'] = digest(exact_path)
+    exact['firstDifference'] = receipt.get('firstDifference')
+    matched = (exact['exitCode'] == 0 and receipt['nativePreprocessingComplete'] is True
+               and receipt['sourcePreprocessingMatched'] is True
+               and receipt['firstDifference'] is None)
+    mismatch = (exact['exitCode'] != 0 and receipt['nativePreprocessingComplete'] is True
+                and receipt['sourcePreprocessingMatched'] is False
+                and receipt['firstDifference'] is not None)
+    if matched:
+        result['status'] = 'exact_preprocessing_matched'
+    elif mismatch:
+        result['status'] = 'exact_preprocessing_mismatch'
+    if not mismatch and not (matched and frontend):
+        return result
+
+    native_dir = output / 'native'
+    native = run_stage(native_dir, [*common, '--mode', 'native-input', '--output', str(native_dir)])
+    result['nativeInput'] = native
+    if native['exitCode'] != 0:
+        return result
+    path = native_dir / 'preflight.json'
+    receipt = checked_receipt(path, identity_key='preflightIdentity',
+                              schema='riscv2x86.native-macro-analysis.v1')
+    if (receipt['contextIdentity'] != context_id
+            or receipt['eligibilityInventoryIdentity'] != inventory_id
+            or receipt['nativeInputConsumed'] is not True
+            or receipt['inspectionParsingComplete'] is not True):
+        raise ValueError('Native input receipt does not confirm the selected context and roster')
+    native['receipt'] = str(path)
+    native['receiptDigest'] = digest(path)
+    native_path = Path(receipt['nativeInputReceiptPath'])
+    if digest(native_path) != receipt['nativeInputReceiptDigest']:
+        raise ValueError('Native input receipt changed')
+    result['status'] = 'native_preprocessed_input_checked'
+    if frontend:
+        binding_dir = output / 'binding'
+        binding = run_stage(binding_dir, [*cli, 'bind-native', '--native-input-receipt',
+                            str(native_path), '--frontend', str(frontend), '--timeout-seconds',
+                            str(timeout), '--output', str(binding_dir)])
+        result['binding'] = binding
+        if binding['exitCode'] == 0:
+            bundle_path = binding_dir / 'binding-bundle.json'
+            bundle = checked_receipt(bundle_path, identity_key='bindingBundleIdentity',
+                                     schema='riscv2x86.native-instance-binding-bundle.v1')
+            if (bundle['nativeInputReceiptDigest'] != receipt['nativeInputReceiptDigest']
+                    or bundle['analysisInputIdentity'] != receipt['analysisInputIdentity']
+                    or bundle['derivedInputInstanceBindingComplete'] is not True):
+                raise ValueError('Native binding does not confirm the selected analysis input')
+            binding.update(bundle=str(bundle_path), bundleDigest=digest(bundle_path),
+                           nativeOccurrenceCount=bundle['occurrenceCount'])
+            result['status'] = 'native_derived_input_bound'
+    return result
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--discovery-dir', type=Path, required=True)
+    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--frontend', type=Path)
+    parser.add_argument('--limit-contexts', type=int)
+    parser.add_argument('--timeout-seconds', type=int, default=300)
+    args = parser.parse_args(argv)
+    if args.timeout_seconds < 1 or (args.limit_contexts is not None and args.limit_contexts < 1):
+        parser.error('Timeout and context limit must be positive')
+    try:
+        root = args.discovery_dir.resolve(strict=True)
+        output = args.output.absolute()
+        frontend = args.frontend.resolve(strict=True) if args.frontend else None
+        discovery, eligibility, groups = checked_roster(root)
+        snapshots = {root / name: digest(root / name) for name in ('eligibility.json', 'discovery.json')}
+        output.mkdir()
+        cli = [sys.executable, str(Path(__file__).resolve().with_name('preflight_project_macros.py'))]
+        check = run_stage(output / 'verify-eligibility', [
+            *cli, 'verify-eligibility', '--input', str(root / 'eligibility.json')])
+        if check['exitCode'] != 0:
+            raise ValueError(f"Eligibility replay failed. See {check['log']}")
+        contexts, occurrences = [], []
+        for index, (context_id, rows) in enumerate(sorted(groups.items()), 1):
+            selected = args.limit_contexts is None or index <= args.limit_contexts
+            evidence = {'status': 'not_run'}
+            if selected:
+                print(f'Inspection context {index}/{len(groups)} ({len(rows)} occurrences)', flush=True)
+                try:
+                    evidence = capture_context(cli, root / 'eligibility.json',
+                                               eligibility['eligibilityInventoryIdentity'],
+                                               context_id, output / f'context-{index:03}',
+                                               args.timeout_seconds, frontend)
+                except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+                    evidence = {'status': 'evidence_error', 'detail': str(exc),
+                                'artifactDirectory': str(output / f'context-{index:03}')}
+            contexts.append({'contextIdentity': context_id, 'occurrenceCount': len(rows), **evidence})
+            occurrences.extend({'occurrenceIdentity': row['occurrenceIdentity'],
+                                'contextIdentity': context_id, 'translationUnit': row['translationUnit'],
+                                'contextEvidenceStatus': evidence['status'],
+                                'translationEligibility': 'pending',
+                                'originalSourceInstanceBindingComplete': False}
+                               for row in rows)
+        if any(digest(path) != expected for path, expected in snapshots.items()):
+            raise ValueError('Discovery input changed during qualification')
+        summary = {
+            'schemaVersion': 'riscv2x86.gmp-instance-qualification.v1',
+            'scope': 'native-preprocessing-and-derived-input-qualification',
+            'discoveryIdentity': discovery['discoveryIdentity'],
+            'eligibilityInventoryIdentity': eligibility['eligibilityInventoryIdentity'],
+            'contextCount': len(contexts), 'occurrenceCount': len(occurrences),
+            'contextStatusCounts': dict(Counter(row['status'] for row in contexts)),
+            'occurrenceStatusCounts': dict(Counter(row['contextEvidenceStatus'] for row in occurrences)),
+            'translationQualifiedOccurrenceCount': 0, 'endToEndEligibilityAssessed': False,
+            'contexts': contexts, 'occurrences': occurrences,
+        }
+        with (output / 'qualification.json').open('x', encoding='utf-8') as stream:
+            json.dump(summary, stream, ensure_ascii=False, indent=2)
+        print(json.dumps({key: value for key, value in summary.items()
+                          if key.endswith(('Count', 'Counts'))}, ensure_ascii=False))
+        accepted = {'native_derived_input_bound'} if frontend else {
+            'exact_preprocessing_matched', 'native_preprocessed_input_checked'}
+        return 0 if all(row['status'] in accepted for row in contexts) else 3
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+        print(f'GMP qualification input or execution error: {exc}', file=sys.stderr)
+        return 2
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
