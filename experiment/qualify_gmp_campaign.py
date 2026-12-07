@@ -46,7 +46,7 @@ def before(producer, consumer):
     return type(finish) is int and type(start) is int and finish < start
 
 
-def capture_side(library_paths, test_paths, machine):
+def capture_side(library_paths, test_paths, machine, *, entry_diagnostics=None):
     actions, references, problems = {}, [], []
     library_actions, test_actions = set(), set()
     for paths, selected in ((library_paths, library_actions), (test_paths, test_actions)):
@@ -77,6 +77,7 @@ def capture_side(library_paths, test_paths, machine):
             header = (action.get('observedOutput') or {}).get('elfHeader') or {}
             if action['kind'] != 'link' or header.get('machine') != machine:
                 continue
+            detail = None
             try:
                 # Separate test-support libraries before parsing their driver commands.
                 elf = deployment.parse(read_content(action['observedOutput']['path']), readonly=True)
@@ -85,12 +86,18 @@ def capture_side(library_paths, test_paths, machine):
                 if want_entry:
                     if elf['elfType'] not in (2, 3) or not elf['interpreter'] or elf['soname']:
                         continue
+                    if entry_diagnostics is not None:
+                        detail = {'actionIdentity': key, 'path': action['observedOutput']['path'],
+                                  'needed': elf['needed']}
+                        entry_diagnostics.append(detail)
                 elif elf['elfType'] != 3 or elf['interpreter'] or not elf['soname']:
                     continue
                 link = deployment.captured_link(action)
                 if not want_entry:
                     libraries.append((link, elf['soname']))
                     continue
+                if detail is not None:
+                    detail['linkInputs'] = link['inputs']
                 signature = []
                 for row in link['inputs']:
                     matches = [p for p in producers[output_key(row)] if before(p, action)]
@@ -107,6 +114,8 @@ def capture_side(library_paths, test_paths, machine):
                     entries[output_key(row)].append((link, signature))
             except EVIDENCE_ERRORS as exc:
                 problems.append({'actionIdentity': key, 'detail': str(exc)})
+                if detail is not None:
+                    detail['blocker'] = str(exc)
     return actions, producers, libraries, entries, references, problems
 
 
