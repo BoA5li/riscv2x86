@@ -175,7 +175,7 @@ class Runner:
 
 
 def acquire(tooling, prep, archives, output, project, archive_provenance=False,
-            build_profile=None, test_target=()):
+            build_profile=None, test_target=(), gmp_assembly='enabled'):
     runner = Runner(output, project)
     capture = runner.output/'capture/capture.json'
     native_stage = None
@@ -188,11 +188,15 @@ def acquire(tooling, prep, archives, output, project, archive_provenance=False,
         from .project_build_profile import validate, targets
         profile = None
         goals = targets(test_target)
+        if gmp_assembly not in ('enabled', 'disabled'):
+            raise ValueError('PROJECT_GMP_ASSEMBLY_MODE_INVALID')
         if build_profile is not None:
             if project != 'gmp':
                 raise ValueError('PROJECT_BUILD_PROFILE_GMP_ONLY')
             profile = validate(json.loads(Path(build_profile).read_text()))
             publish(runner.output/'build-profile.json', profile)
+        if gmp_assembly == 'disabled' and (profile is None or profile['side'] != 'target'):
+            raise ValueError('PROJECT_GMP_GENERIC_C_REQUIRES_TARGET_PROFILE')
         check = (preflight(project) if profile is None else
                  preflight(project, {k: v['path'] for k, v in profile['tools'].items()}))
         publish(runner.output/'prerequisites.json', check)
@@ -235,7 +239,8 @@ def acquire(tooling, prep, archives, output, project, archive_provenance=False,
                 'AR='+str(binpath/'ar'), 'RANLIB='+str(binpath/'ranlib'), 'LD='+str(binpath/'ld'),
                 'CFLAGS='+('-O2 -march=rv64gc -mabi=lp64d' if profile is None else profile['cflags']),
                 str(resolve_executable('sh')), str(source/'configure'),
-                '--build='+triple, '--host='+('riscv64-linux-gnu' if profile is None else profile['host']), '--enable-assembly', '--enable-static',
+                '--build='+triple, '--host='+('riscv64-linux-gnu' if profile is None else profile['host']),
+                '--disable-assembly' if gmp_assembly == 'disabled' else '--enable-assembly', '--enable-static',
                 '--enable-shared', '--prefix='+str(runner.output/'install')])
             run('build', [str(resolve_executable('make')), '-j4', 'V=1'],
                 ('config.h', 'gmp.h', 'gmp-mparam.h', 'Makefile', 'config.status', 'libtool'))
@@ -288,6 +293,8 @@ def main(argv=None):
     parser.add_argument('--archive-provenance',action='store_true',
                         help='Observe GNU regular-ar append/index input and output provenance')
     parser.add_argument('--build-profile', help='Explicit identity-bound source or target GMP profile')
+    parser.add_argument('--gmp-assembly', choices=('enabled', 'disabled'), default='enabled',
+                        help='Select the GMP generic C build with disabled and an explicit x86-64 target profile')
     parser.add_argument('--test-target', action='append', default=[], help='Official [build-subdirectory:]make-goal, captured separately in order')
     args = parser.parse_args(argv)
     try:

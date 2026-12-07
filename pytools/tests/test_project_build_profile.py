@@ -30,17 +30,22 @@ def test_no_make_option_or_path_escape(goal):
     with pytest.raises(ValueError):targets([goal])
 
 
-def test_target_profile_and_ordered_official_test_stages(tmp_path, monkeypatch):
+@pytest.mark.parametrize('assembly', ['enabled', 'disabled'])
+def test_target_profile_and_ordered_official_test_stages(tmp_path, monkeypatch, assembly):
     args = fixture(tmp_path, monkeypatch)
     value = profile();profile_path = tmp_path/'profile.json';profile_path.write_text(json.dumps(value))
     monkeypatch.setattr(driver, 'preflight', lambda project, tools=None:
         {'prerequisitesAvailable':True,'missing':[],
          'tools':[{'role':k,'path':v['path']} for k,v in value['tools'].items()]})
     assert driver.acquire(*args, 'gmp', build_profile=profile_path,
-                          test_target=['tests:libtests.la','tests/mpz:t-powm']) == 0
+                          test_target=['tests:libtests.la','tests/mpz:t-powm'],
+                          gmp_assembly=assembly) == 0
     state = json.loads((args[-1]/'run-status.json').read_text())
     configure = next(s['command'] for s in state['stages'] if s['stage']=='configure')
     assert '--host=x86_64-linux-gnu' in configure
+    assert [arg for arg in configure if arg in ('--enable-assembly', '--disable-assembly')] == [
+        '--disable-assembly' if assembly == 'disabled' else '--enable-assembly'
+    ]
     assert 'CFLAGS=-O2 -fstack-protector-strong' in configure
     assert not any('rv64gc' in s for s in configure)
     tests = [s for s in state['stages'] if s['stage'].startswith('test-build-')]
@@ -52,3 +57,11 @@ def test_target_profile_and_ordered_official_test_stages(tmp_path, monkeypatch):
     inspection = next(s['command'] for s in state['stages'] if s['stage']=='inspect')
     assert inspection[inspection.index('--target')+1] == 'x86_64'
     assert (args[-1]/'test-records-0.json').exists() and (args[-1]/'test-records.json').exists()
+
+
+def test_generic_c_mode_requires_explicit_target_profile(tmp_path, monkeypatch):
+    args = fixture(tmp_path, monkeypatch)
+    assert driver.main([*map(str, args), 'gmp', '--gmp-assembly', 'disabled']) == 2
+    state = json.loads((args[-1]/'run-status.json').read_text())
+    assert 'PROJECT_GMP_GENERIC_C_REQUIRES_TARGET_PROFILE' in str(state['primaryFailure'])
+    assert not (args[-1]/'capture').exists()
