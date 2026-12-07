@@ -11,7 +11,8 @@ with patch.object(sys, 'path', [str(EXPERIMENT), *sys.path]):
     module = module_from_spec(spec)
     spec.loader.exec_module(module)
     from refine_gmp_expansion_tokens import resolve, source_coordinate
-    from gmp_asm_context_evidence import fingerprints
+    from gmp_asm_context_evidence import fingerprints, context_components
+    from diagnose_gmp_ambiguity import compare_pair, checked_bytes
 
 
 class ReconciliationTests(TestCase):
@@ -178,3 +179,32 @@ class ReconciliationTests(TestCase):
                         original_contexts=kwargs['original_contexts'], derived_contexts=contexts)
                 self.assertTrue(all(r['mappingStatus'] == 'ambiguous_position_match'
                                     for r in unresolved))
+
+
+    def test_diagnostic_retains_exact_problem_paths_and_independent_pair_comparisons(self):
+        expression = {'kind': 'DeclRefExpr', 'referencedDecl': {'kind': 'BindingDecl', 'name': 'a'}}
+        ast = {'kind': 'TranslationUnitDecl', 'inner': [{'kind': 'FunctionDecl', 'inner': [
+            {'kind': 'CompoundStmt', 'inner': [{'kind': 'GCCAsmStmt', 'inner': [expression]}]}]}]}
+        path, = [(0, 0, 0)]
+        context, = context_components(ast, [path])
+        self.assertEqual(context[1], {})
+        self.assertEqual(context[2][0]['reason'], 'ASM_CONTEXT_REFERENCE_UNSUPPORTED')
+        self.assertEqual(context[2][0]['path'], [0, 0, 0, 'inner', 0, 'referencedDecl'])
+        self.assertEqual(context[2][0]['detail']['kind'], 'BindingDecl')
+
+        raw = b'asm("a")'
+        pair = compare_pair({'instanceBindingIdentity': 'a', 'physicalAstRange': [0, len(raw)]},
+                            {'compound': {'inner': [{'kind': 'first'}]}},
+                            {'compound': {'inner': [{'kind': 'second'}]}},
+                            raw, [('asm', '(', '"a"', ')')])
+        self.assertEqual(pair['tokens']['status'], 'match')
+        self.assertEqual(pair['operands']['status'], 'unavailable')
+        self.assertEqual(pair['compound']['firstDifference']['path'], ['inner', 0, 'kind'])
+        self.assertFalse(pair['compatible'])
+
+    def test_diagnostic_rejects_modified_artifact(self):
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / 'artifact'
+            path.write_bytes(b'changed')
+            with self.assertRaisesRegex(ValueError, 'AMBIGUITY_DIAGNOSTIC_ARTIFACT_CHANGED'):
+                checked_bytes(path, module.native.bytes_identity(b'original'))
