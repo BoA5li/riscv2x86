@@ -16,9 +16,9 @@ class ShapeError(ValueError):
         self.diagnostic = {'reason': reason, 'path': list(path), 'detail': detail}
 
 
-def shape(value, path=()):
+def shape(value, path=(), *, members=None):
     if isinstance(value, list):
-        return [shape(item, (*path, i)) for i, item in enumerate(value)]
+        return [shape(item, (*path, i), members=members) for i, item in enumerate(value)]
     if isinstance(value, dict):
         if 'referencedDecl' in value:
             ref = value['referencedDecl']
@@ -34,11 +34,17 @@ def shape(value, path=()):
                 result[name] = item.get('desugaredQualType') or item.get('qualType')
                 if not result[name]:
                     raise ShapeError('ASM_CONTEXT_TYPE_REQUIRED', (*path, name))
+            elif name == 'referencedMemberDecl' and members is not None:
+                member = members.get(item) if isinstance(item, str) else None
+                if value.get('kind') != 'MemberExpr' or member is None or member['fieldName'] != value.get('name'):
+                    raise ShapeError('ASM_CONTEXT_MEMBER_DECL_UNRESOLVED', (*path, name),
+                                     {'name': value.get('name')})
+                result[name] = member
             elif name.endswith(('DeclId', 'LabelId', 'ContextId')):
                 # These require a separately verified cross-AST declaration relation.
                 raise ShapeError('ASM_CONTEXT_ID_UNSUPPORTED', (*path, name))
             else:
-                result[name] = shape(item, (*path, name))
+                result[name] = shape(item, (*path, name), members=members)
         return result
     if isinstance(value, str) and re.fullmatch(r'(?:0x[0-9a-fA-F]+|node:[0-9]+)', value):
         # A value with ambiguous pointer syntax requires its own projection.
@@ -46,8 +52,57 @@ def shape(value, path=()):
     return value
 
 
+def member_declarations(ast_nodes):
+    """Cross-AST keys for fields in uniquely identified complete records."""
+    aliases = {}
+    alias_owners = {}
+    records = {}
+    for node, _ in ast_nodes.values():
+        if node.get('kind') == 'RecordDecl' and node.get('completeDefinition') is True:
+            records[node.get('id')] = node
+        if node.get('kind') != 'TypedefDecl' or not node.get('name'):
+            continue
+        for type_node, _, _ in _nodes(node):
+            tag = type_node.get('ownedTagDecl')
+            if isinstance(tag, dict) and tag.get('kind') == 'RecordDecl' and tag.get('id'):
+                aliases.setdefault(tag['id'], set()).add(node['name'])
+                alias_owners.setdefault(node['name'], set()).add(tag['id'])
+    by_name = {}
+    for record_id, node in records.items():
+        if node.get('name'):
+            owner = ('tag', node['name'])
+        else:
+            names = tuple(sorted(name for name in aliases.get(record_id, ())
+                                 if alias_owners[name] == {record_id}))
+            if not names:
+                continue
+            owner = ('typedef', *names)
+        by_name.setdefault((node.get('tagUsed'), owner), []).append(node)
+    result = {}
+    for (tag, owner), nodes in by_name.items():
+        if tag not in ('struct', 'union') or len(nodes) != 1:
+            continue
+        record = nodes[0]
+        # Field order, bit-field widths and record/field attributes enter the
+        # record contract. Unsupported nested declaration data stays unresolved.
+        fields = [node for node in record.get('inner', []) if node.get('kind') == 'FieldDecl']
+        try:
+            record_contract = identity(shape(record))
+        except ShapeError:
+            continue
+        for index, field in enumerate(fields):
+            if not field.get('id') or not field.get('name') or not field.get('type'):
+                continue
+            result[field['id']] = {'tag': tag, 'recordOwner': list(owner),
+                                   'recordIdentity': record_contract, 'fieldIndex': index,
+                                   'fieldName': field['name'],
+                                   'fieldType': field['type'].get('desugaredQualType') or field['type'].get('qualType')}
+    return result
+
+
 def context_components(ast, paths):
     nodes = {tuple(path): (node, owner) for node, path, owner in _nodes(ast)}
+    members = member_declarations(nodes)
     for path in paths:
         node, owner = nodes.get(path, ({}, None))
         if node.get('kind') != 'GCCAsmStmt' or owner is None or not node.get('inner'):
@@ -66,7 +121,7 @@ def context_components(ast, paths):
         for name, value, base in (('operands', node['inner'], (*path, 'inner')),
                                   ('compound', compound, path[:depth])):
             try:
-                projected[name] = shape(value, base)
+                projected[name] = shape(value, base, members=members)
             except ShapeError as exc:
                 errors.append({'component': name, **exc.diagnostic})
         yield path, projected, errors
@@ -103,3 +158,45 @@ def derived_fingerprints(ast, derived, rows):
     paths = {tuple(row['astPath']): row['instanceBindingIdentity'] for row in derived
              if row['instanceBindingIdentity'] in wanted}
     return {paths[path]: signature for path, signature in fingerprints(ast, paths).items()}
+
+
+def outer_control_components(ast, paths):
+    """Describe enclosing C conditions and selected branches for diagnostics."""
+    nodes = {tuple(path): (node, owner) for node, path, owner in _nodes(ast)}
+    members = member_declarations(nodes)
+    for path in paths:
+        _, owner = nodes.get(path, ({}, None))
+        frames, problems = [], []
+        for depth in range(len(owner or ()), len(path)):
+            parent, _ = nodes[path[:depth]]
+            children = parent.get('inner', [])
+            kind = parent.get('kind')
+            branch = path[depth]
+            roles = None
+            if kind == 'IfStmt' and not parent.get('hasInit') and not parent.get('hasVar'):
+                if len(children) == 2:
+                    roles = ('condition', 'then')
+                elif len(children) == 3 and parent.get('hasElse') is True:
+                    roles = ('condition', 'then', 'else')
+            elif kind == 'WhileStmt' and not parent.get('hasVar') and len(children) == 2:
+                roles = ('condition', 'body')
+            elif kind == 'DoStmt' and len(children) == 2:
+                roles = ('body', 'condition')
+            elif kind == 'ForStmt' and len(children) == 5:
+                roles = ('initializer', 'conditionVariable', 'condition', 'increment', 'body')
+            if roles is None:
+                if kind in ('IfStmt', 'WhileStmt', 'DoStmt', 'ForStmt', 'SwitchStmt',
+                            'CaseStmt', 'DefaultStmt', 'ConditionalOperator', 'BinaryConditionalOperator'):
+                    problems.append({'kind': kind, 'path': list(path[:depth]),
+                                     'reason': 'OUTER_CONTROL_SHAPE_UNSUPPORTED'})
+                continue
+            frame = {'kind': kind, 'role': roles[branch]}
+            for index, role in enumerate(roles):
+                if role not in ('condition', 'initializer', 'conditionVariable', 'increment') or not children[index]:
+                    continue
+                try:
+                    frame[role] = shape(children[index], (*path[:depth], 'inner', index), members=members)
+                except ShapeError as exc:
+                    problems.append({'kind': kind, **exc.diagnostic})
+            frames.append(frame)
+        yield path, {'frames': frames, 'problems': problems}

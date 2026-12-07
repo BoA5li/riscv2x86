@@ -2,13 +2,14 @@
 """Explain unresolved GMP occurrence pairs using saved Phase246 evidence."""
 import argparse
 from collections import Counter, defaultdict
+from copy import deepcopy
 import json
 from pathlib import Path
 import sys
 
 from qualify_gmp_instances import checked_roster, checked_receipt
-from refine_gmp_expansion_tokens import asm_traces, source_coordinate
-from gmp_asm_context_evidence import checked_original_paths, context_components
+from refine_gmp_expansion_tokens import asm_traces, resolve, source_coordinate
+from gmp_asm_context_evidence import checked_original_paths, context_components, outer_control_components
 
 from riscv2x86_py import project_native_binding as binding
 from riscv2x86_py import project_native_input as native
@@ -89,6 +90,36 @@ def compare_pair(candidate, original, derived, raw, traces):
     return result
 
 
+
+def context_identities(parts):
+    return {key: (identity(value['operands']), identity(value['compound']))
+            for key, (value, errors) in parts.items() if not errors}
+
+
+def compare_outer(original, derived):
+    left, right = original['frames'], derived['frames']
+    result = {'originalFrameRoles': [[r['kind'], r['role']] for r in left],
+              'derivedFrameRoles': [[r['kind'], r['role']] for r in right],
+              'originalProblems': original['problems'], 'derivedProblems': derived['problems']}
+    if original['problems'] or derived['problems'] or not (left and right):
+        result['status'] = 'unavailable'
+        return result
+    difference = first_difference(left, right)
+    result['status'] = 'match' if difference is None else 'mismatch'
+    if difference is not None:
+        result['firstDifference'] = difference
+    return result
+
+
+
+def outer_match_summary(row):
+    statuses = [pair['outerControl']['status'] for pair in row['pairs'] if 'outerControl' in pair]
+    if not statuses or 'unavailable' in statuses:
+        return 'evidence_incomplete'
+    count = statuses.count('match')
+    return 'one_matching_pair' if count == 1 else 'multiple_matching_pairs' if count else 'no_matching_pair'
+
+
 def diagnose_context(item, selected, original_records):
     evidence = item['tokenEvidence']
     receipt = evidence['originalAst']
@@ -122,8 +153,21 @@ def diagnose_context(item, selected, original_records):
             if row['instanceBindingIdentity'] in wanted}
     if set(pool) != wanted:
         raise ValueError('AMBIGUITY_DIAGNOSTIC_CANDIDATE_MISMATCH')
-    derived = component_diagnostics(artifacts['canonicalAst'],
-                                   {tuple(r['astPath']): key for key, r in pool.items()})
+    target_paths = {tuple(r['astPath']): key for key, r in pool.items()}
+    derived = component_diagnostics(artifacts['canonicalAst'], target_paths)
+    if any(row.get('tokenProvenanceBlocker') == 'TOKEN_CONTEXT_MATCH_NOT_BIJECTIVE' for row in selected):
+        source_outer = {original_paths[path]: info for path, info in outer_control_components(ast, original_paths)}
+        target_outer = {target_paths[path]: info for path, info in
+                        outer_control_components(artifacts['canonicalAst'], target_paths)}
+    else:
+        source_outer, target_outer = {}, {}
+    replayed = deepcopy(selected)
+    for row in replayed:
+        row.pop('tokenProvenanceBlocker', None)
+        row.pop('tokenMatchedBindingIdentities', None)
+    resolve(replayed, bindings['records'], artifacts['inputBytes'], trace, Path(context['workingDirectory']),
+            original_contexts=context_identities(source), derived_contexts=context_identities(derived))
+    rechecked = {row['occurrenceIdentity']: row for row in replayed}
     keys = {}
     for row, record in zip(selected, records):
         locations = record['locationEvidence']
@@ -141,10 +185,15 @@ def diagnose_context(item, selected, original_records):
             target, target_errors = derived[key]
             pair = compare_pair(pool[key], original, target, artifacts['inputBytes'], signatures)
             pair['derivedAstProblems'] = target_errors
+            if pair['compatible'] and row.get('tokenProvenanceBlocker') == 'TOKEN_CONTEXT_MATCH_NOT_BIJECTIVE':
+                pair['outerControl'] = compare_outer(source_outer[occurrence], target_outer[key])
             pairs.append(pair)
         results.append({'occurrenceIdentity': occurrence, 'contextIdentity': context['contextIdentity'],
                         'sourceExpansion': row.get('sourceExpansion'),
                         'phase246Blocker': row.get('tokenProvenanceBlocker'),
+                        'recomputedMappingStatus': rechecked[occurrence]['mappingStatus'],
+                        'recomputedBlocker': rechecked[occurrence].get('tokenProvenanceBlocker'),
+                        'recomputedBindingIdentity': rechecked[occurrence].get('derivedStatement', {}).get('bindingIdentity'),
                         'locationTraceCount': len(signatures), 'distinctTraceCount': len(set(signatures)),
                         'originalAstProblems': errors, 'pairs': pairs})
     competing = Counter(pair['bindingIdentity'] for row in results for pair in row['pairs'] if pair['compatible'])
@@ -205,6 +254,13 @@ def main(argv=None):
                 'derivedAstProblemCounts': dict(Counter(reason for _, reason in {
                     (p['bindingIdentity'], problem['reason']) for r in diagnosed for p in r['pairs']
                     for problem in p['derivedAstProblems']})),
+                'recomputedMappingStatusCounts': dict(Counter(
+                    r['recomputedMappingStatus'] for r in diagnosed)),
+                'outerControlPairStatusCounts': dict(Counter(
+                    p['outerControl']['status'] for r in diagnosed for p in r['pairs'] if 'outerControl' in p)),
+                'outerControlOccurrenceStatusCounts': dict(Counter(
+                    outer_match_summary(r) for r in diagnosed
+                    if r['phase246Blocker'] == 'TOKEN_CONTEXT_MATCH_NOT_BIJECTIVE')),
                 'pairStatusCounts': dict(Counter(
                     '/'.join(p[key]['status'] for key in ('tokens', 'operands', 'compound'))
                     for r in diagnosed for p in r['pairs'])),

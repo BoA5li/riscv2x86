@@ -11,8 +11,8 @@ with patch.object(sys, 'path', [str(EXPERIMENT), *sys.path]):
     module = module_from_spec(spec)
     spec.loader.exec_module(module)
     from refine_gmp_expansion_tokens import resolve, source_coordinate
-    from gmp_asm_context_evidence import fingerprints, context_components
-    from diagnose_gmp_ambiguity import compare_pair, checked_bytes
+    from gmp_asm_context_evidence import fingerprints, context_components, outer_control_components
+    from diagnose_gmp_ambiguity import compare_pair, checked_bytes, compare_outer
 
 
 class ReconciliationTests(TestCase):
@@ -208,3 +208,42 @@ class ReconciliationTests(TestCase):
             path.write_bytes(b'changed')
             with self.assertRaisesRegex(ValueError, 'AMBIGUITY_DIAGNOSTIC_ARTIFACT_CHANGED'):
                 checked_bytes(path, module.native.bytes_identity(b'original'))
+
+
+    def test_member_binding_retains_anonymous_record_owner_and_field_contract(self):
+        def ast(record_id, field_id, field_type='long', alias='value_struct', members=True):
+            field = {'kind': 'FieldDecl', 'id': field_id, 'name': 'value',
+                     'type': {'qualType': field_type}}
+            record = {'kind': 'RecordDecl', 'tagUsed': 'struct', 'completeDefinition': True,
+                      'id': record_id, 'inner': [field] if members else []}
+            typedef = {'kind': 'TypedefDecl', 'name': alias, 'inner': [
+                {'kind': 'ElaboratedType', 'ownedTagDecl': {'id': record_id, 'kind': 'RecordDecl'}}]}
+            func = {'kind': 'FunctionDecl', 'inner': [{'kind': 'CompoundStmt', 'inner': [
+                {'kind': 'GCCAsmStmt', 'inner': [{'kind': 'MemberExpr', 'name': 'value',
+                 'type': {'qualType': 'long'}, 'referencedMemberDecl': field_id}]}]}]}
+            return {'kind': 'TranslationUnitDecl', 'inner': [record, typedef, func]}
+
+        path = (2, 0, 0)
+        original = fingerprints(ast('0x1', '0x2'), [path])
+        other = fingerprints(ast('node:3', 'node:4'), [path])
+        self.assertTrue(original)
+        self.assertEqual(original, other)
+        self.assertNotEqual(original, fingerprints(ast('node:3', 'node:4', 'int'), [path]))
+        self.assertNotEqual(original, fingerprints(ast('node:3', 'node:4', alias='other'), [path]))
+        invalid, = context_components(ast('0x1', '0x2', members=False), [path])
+        self.assertEqual(invalid[2][0]['reason'], 'ASM_CONTEXT_MEMBER_DECL_UNRESOLVED')
+
+    def test_outer_branch_diagnostic_distinguishes_identical_local_asm(self):
+        statement = {'kind': 'CompoundStmt', 'inner': [{'kind': 'GCCAsmStmt'}]}
+        condition = {'kind': 'IntegerLiteral', 'value': '1', 'type': {'qualType': 'int'}}
+        tree = {'kind': 'TranslationUnitDecl', 'inner': [{'kind': 'FunctionDecl', 'inner': [
+            {'kind': 'CompoundStmt', 'inner': [{'kind': 'IfStmt', 'hasElse': True,
+                                               'inner': [condition, statement, statement]}]}]}]}
+        paths = [(0, 0, 0, 1, 0), (0, 0, 0, 2, 0)]
+        evidence = dict(outer_control_components(tree, paths))
+        self.assertEqual(compare_outer(evidence[paths[0]], evidence[paths[0]])['status'], 'match')
+        difference = compare_outer(evidence[paths[0]], evidence[paths[1]])
+        self.assertEqual(difference['status'], 'mismatch')
+        self.assertEqual(difference['firstDifference']['path'], [0, 'role'])
+        self.assertEqual(difference['originalFrameRoles'], [['IfStmt', 'then']])
+        self.assertEqual(difference['derivedFrameRoles'], [['IfStmt', 'else']])
