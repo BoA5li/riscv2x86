@@ -64,14 +64,15 @@ def inputs_equal(a, b):
     return all(a[k] == b[k] for k in ('resolvedPath', 'digest'))
 
 
-def producer(link, actions, source_digest):
+def producer(link, actions, source_digest, *, required_action=None):
+    """Find the unique object position, optionally bound by the source context."""
     matches = []
     for item in link['inputs']:
         rows = [a for a in actions if a.get('kind') == 'compile'
                 and (a.get('observedCompileInputs') or {}).get('sourceDigest') == source_digest
                 and all((a.get('observedOutput') or {}).get(k) == item[k]
                         for k in ('resolvedPath', 'digest'))]
-        if rows:
+        if rows and (required_action is None or any(a['actionIdentity'] == required_action for a in rows)):
             matches.append((item, unique(rows, 'PROJECT_OBJECT_PRODUCER_AMBIGUOUS')))
     item, action = unique(matches, 'PROJECT_REPLACEMENT_OBJECT_AMBIGUOUS')
     return item, compile_profile(action)
@@ -165,7 +166,11 @@ def freeze(run_path, target_plan_path, source_records, output, *, qemu,
             if elf['machine'] == 243 and elf['soname'] == target_plan['soname']:
                 libraries.append(link)
     library = unique(libraries, 'PROJECT_SOURCE_LIBRARY_AMBIGUOUS')
-    source_object, source_profile = producer(library, actions, source_digest)
+    source_action = receipt['context']['originalAction']
+    if not any(action == source_action for action in actions):
+        raise ValueError('PROJECT_SOURCE_COMPILE_ACTION_UNCONFIRMED')
+    source_object, source_profile = producer(
+        library, actions, source_digest, required_action=source_action['actionIdentity'])
     target_records = [target_plan['libraryRecords']['path'], target_plan['testRecords']['path']]
     target_actions = {}
     for path in target_records:

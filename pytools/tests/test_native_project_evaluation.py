@@ -200,6 +200,30 @@ def test_compile_producer_ambiguity_does_not_choose_by_source_text(captured):
         p.producer(plan['library'], [action], 'sha256:' + '0' * 64)
 
 
+def test_bound_compile_action_selects_only_its_unique_library_position(captured):
+    _, _, plan = captured
+    action = plan['originalObjectProducer']
+    obj = plan['originalObject']
+    alternative = dict(obj, resolvedPath=obj['resolvedPath'] + '.other',
+                       argumentIndex=obj['argumentIndex'] + 1)
+    other = dict(action, actionIdentity='other', observedOutput=alternative)
+    library = dict(plan['library'], inputs=[alternative, obj])
+    source_digest = action['observedCompileInputs']['sourceDigest']
+    with pytest.raises(ValueError, match='OBJECT_AMBIGUOUS:2'):
+        p.producer(library, [action, other], source_digest)
+    chosen, profile = p.producer(library, [action, other], source_digest,
+                                 required_action=action['actionIdentity'])
+    assert chosen == obj and profile['action'] == action
+    with pytest.raises(ValueError, match='OBJECT_AMBIGUOUS:0'):
+        p.producer(library, [action, other], source_digest, required_action='missing')
+    with pytest.raises(ValueError, match='PRODUCER_AMBIGUOUS:2'):
+        p.producer(library, [action, other, dict(action, actionIdentity='same-output')],
+                   source_digest, required_action=action['actionIdentity'])
+    duplicate = dict(library, inputs=[obj, dict(obj, argumentIndex=obj['argumentIndex'] + 1)])
+    with pytest.raises(ValueError, match='OBJECT_AMBIGUOUS:2'):
+        p.producer(duplicate, [action], source_digest, required_action=action['actionIdentity'])
+
+
 def test_discovery_metadata_cannot_relabel_actual_x86_executable_as_riscv(captured, monkeypatch):
     root, _, plan = captured
     receipt = root / 'receipt.json'
@@ -309,7 +333,12 @@ def test_project_contract_roundtrip_rederives_recipes_and_rejects_resealed_envir
                 record['actions'][i] = d.seal({k: v for k, v in action.items() if k != 'actionIdentity'}, 'actionIdentity')
         path = source_root / (role + '.json'); p.write(path, record); record_paths.append(path)
     receipt = root / 'receipt.json'
+    source_output = source_plan['originalObjectProducer']['observedOutput']['resolvedPath']
+    source_action, = (action for action in d.read(record_paths[0])['actions']
+                      if action['kind'] == 'compile'
+                      and (action.get('observedOutput') or {}).get('resolvedPath') == source_output)
     context = {'sourceDigest': target_plan['originalObjectProducer']['observedCompileInputs']['sourceDigest'],
+               'originalAction': source_action,
                'searchEnvironment': source_plan['originalObjectProducer']['observedCompileInputs']['searchEnvironment']}
     p.write(receipt, {'context': context})
     bundle = root / 'bundle.json'; p.write(bundle, {'nativeInputReceiptPath': str(receipt)})

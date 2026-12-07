@@ -22,9 +22,10 @@ class CampaignQualificationTests(TestCase):
         entry = {'action': action('test', 10, 20), 'originalOutput': output('test.elf')}
         side = ({}, {campaign.output_key(obj): [producer]}, [(library, 'lib.so.1')],
                 {campaign.output_key(library['originalOutput']): [(entry, ['test-source'])]}, [], [])
-        with patch.object(campaign.evaluation, 'producer', return_value=(obj, {'action': producer})):
+        with patch.object(campaign.evaluation, 'producer', return_value=(obj, {'action': producer})) as select:
             self.assertFalse(campaign.routes(side, 'unit', source_action='different-variant'))
             routes = campaign.routes(side, 'unit', source_action='selected')
+            select.assert_called_once_with(library, [producer], 'unit', required_action='selected')
             self.assertEqual(routes[0]['objectArgumentIndex'], 4)
             self.assertEqual(len(campaign.pair_routes(routes, routes)), 1)
             changed_test = dict(routes[0]['tests'][0], orderedTestSourceDigests=['different-test'])

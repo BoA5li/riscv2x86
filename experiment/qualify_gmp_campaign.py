@@ -129,11 +129,11 @@ def routes(side, source_digest, *, source_action=None):
                        and before(p, library['action'])]
             if len(matches) != 1 or (source_action and matches[0]['actionIdentity'] != source_action):
                 continue
-            # The existing project evaluator requires exactly one replaceable
-            # object per library. Preserve its selection rule.
+            # Use the same source-context binding as the project evaluator.
             try:
                 selected, compile_profile = evaluation.producer(
-                    library, [p for group in producers.values() for p in group], source_digest)
+                    library, [p for group in producers.values() for p in group], source_digest,
+                    required_action=source_action)
             except EVIDENCE_ERRORS:
                 continue
             if selected != obj or compile_profile['action'] != matches[0]:
