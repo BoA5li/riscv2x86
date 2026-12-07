@@ -1,10 +1,12 @@
 """Source-bound eligibility ledger; discovery never grants edit/ABI authority."""
 from collections import Counter
+from contextlib import contextmanager
 from pathlib import Path
 
 from .project_activation_batches import read, summarize, validate_plan
 from .project_build_records import identity
-from .project_compile_context import digest
+from .project_compile_context import digest, read_content
+from .verification_inputs import input_boundary
 
 
 def _location(value,cwd,dependencies):
@@ -25,7 +27,7 @@ def bind_slice(begin,end,cwd,dependencies):
     left=_location(begin,cwd,dependencies);right=_location(end,cwd,dependencies)
     if left['file']!=right['file'] or left['offset']>right['offset']:
         raise ValueError('MACRO_LOCATION_CONTIGUOUS_FILE_REQUIRED')
-    raw=Path(left['file']).read_bytes();stop=right['offset']+right['tokLen']
+    raw=read_content(left['file']);stop=right['offset']+right['tokLen']
     from hashlib import sha256
     if 'sha256:'+sha256(raw).hexdigest()!=left['fileDigest']:
         raise ValueError('MACRO_LOCATION_DEPENDENCY_CONTENT_CHANGED')
@@ -115,3 +117,16 @@ def validate(value):
             or identity(acquire(value['planPath'],value['resultRoot'],value['ledgerPath']))!=identity(value)):
         raise ValueError('PROJECT_ELIGIBILITY_REPLAY_MISMATCH')
     return value
+
+
+@contextmanager
+def validated_batch(value):
+    """Verify stored discovery once, then recheck its inputs before publication."""
+    with input_boundary() as inputs:
+        validate(value)
+    from .verification_session import readonly_json
+    checked = readonly_json(value)
+    try:
+        yield checked
+    finally:
+        inputs.finish()

@@ -11,13 +11,13 @@ import subprocess
 import sys
 
 from .project_build_records import identity
-from .project_compile_context import derive, digest
+from .project_compile_context import derive, digest, read_content
 from .project_inspection_pilot import execute, verify_members
 from .project_tool_resolution import resolve_executable
 
 
 def read(path):
-    return json.loads(Path(path).read_text())
+    return json.loads(read_content(path))
 
 
 def write_new(path,value):

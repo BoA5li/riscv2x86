@@ -26,6 +26,7 @@ def main(argv=None):
     capture.add_argument('--mode',choices=('exact','native-input'),default='exact')
     capture.add_argument('--retain-expression-warnings',action='store_true',
         help='Keep the three registered expression diagnostics as warnings in native-input mode')
+    capture.add_argument('--inspection-compiler',help='Alternate Clang for original GCC CPP bytes in native-input mode')
     audit=sub.add_parser('replay')
     for name in ('eligibility','receipt','output'):audit.add_argument('--'+name,required=True)
     audit.add_argument('--timeout-seconds',type=int,default=120)
@@ -58,7 +59,8 @@ def main(argv=None):
                 'occurrenceCount':value['occurrenceCount'],'semanticApproval':False,'productionAcceptanceComplete':False}))
         elif args.operation=='capture':
             result=acquire(read(args.eligibility),args.context_identity,args.output,args.timeout_seconds,
-                mode=args.mode,diagnostic_policy=RETAIN_ANALYSIS_WARNINGS if args.retain_expression_warnings else None)
+                mode=args.mode,diagnostic_policy=RETAIN_ANALYSIS_WARNINGS if args.retain_expression_warnings else None,
+                inspection_compiler=args.inspection_compiler)
             keys=('contextIdentity','sourcePreprocessingMatched','nativePreprocessingComplete','firstDifference',
                 'nativeInputConsumed','inspectionParsingComplete','originalDiscoveryRebound',
                 'semanticApproval','productionAcceptanceComplete')

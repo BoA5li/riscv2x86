@@ -2,13 +2,19 @@
 """Run native preprocessing qualification for a Phase240 discovery roster."""
 import argparse
 from collections import Counter, defaultdict
+from contextlib import nullcontext, redirect_stdout, redirect_stderr
 import json
 from pathlib import Path
 import subprocess
 import sys
+import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'pytools'))
+from riscv2x86_py.project_acquisition import StageFailure
 from riscv2x86_py.project_build_records import identity
+from riscv2x86_py import project_native_macro_preflight as preflight
+from riscv2x86_py.project_native_input import RETAIN_ANALYSIS_WARNINGS
+from riscv2x86_py.project_tool_resolution import resolve_executable
 from riscv2x86_py.project_compile_context import digest
 
 
@@ -51,9 +57,25 @@ def checked_roster(root):
 
 def run_stage(root, command):
     log = root.with_suffix('.log')
+    start = time.monotonic()
     with log.open('xb') as stream:
         result = subprocess.run(command, stdout=stream, stderr=subprocess.STDOUT, check=False)
-    return {'exitCode': result.returncode, 'log': str(log)}
+    return {'exitCode': result.returncode, 'log': str(log), 'wallSeconds': time.monotonic() - start}
+
+
+def capture_stage(output, eligibility, context_id, timeout, **options):
+    log = output.with_suffix('.log')
+    start = time.monotonic()
+    code = 0
+    with log.open('x', encoding='utf-8') as stream, redirect_stdout(stream), redirect_stderr(stream):
+        try:
+            preflight.acquire(eligibility, context_id, output, timeout, **options)
+        except StageFailure as exc:
+            code = exc.code if exc.code >= 0 else 128 - exc.code
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+            print(json.dumps({'error': type(exc).__name__, 'detail': str(exc)}), file=sys.stderr)
+            code = 2
+    return {'exitCode': code, 'log': str(log), 'wallSeconds': time.monotonic() - start}
 
 
 def checked_receipt(path, *, identity_key, schema):
@@ -65,13 +87,12 @@ def checked_receipt(path, *, identity_key, schema):
     return value
 
 
-def capture_context(cli, eligibility_path, inventory_id, context_id, output, timeout, frontend,
-                    *, retain_expression_warnings=False):
-    common = [*cli, 'capture', '--eligibility', str(eligibility_path),
-              '--context-identity', context_id, '--timeout-seconds', str(timeout)]
+def capture_context(cli, eligibility, context_id, output, timeout, frontend,
+                    *, retain_expression_warnings=False, inspection_compiler=None):
+    inventory_id = eligibility['eligibilityInventoryIdentity']
     output.mkdir()
     exact_dir = output / 'exact'
-    exact = run_stage(exact_dir, [*common, '--mode', 'exact', '--output', str(exact_dir)])
+    exact = capture_stage(exact_dir, eligibility, context_id, timeout, mode='exact')
     result = {'exact': exact, 'status': 'preprocessing_unresolved'}
     exact_path = exact_dir / 'preflight.json'
     if not exact_path.is_file():
@@ -94,14 +115,13 @@ def capture_context(cli, eligibility_path, inventory_id, context_id, output, tim
         result['status'] = 'exact_preprocessing_matched'
     elif mismatch:
         result['status'] = 'exact_preprocessing_mismatch'
-    if not mismatch and not (matched and frontend):
+    if not mismatch and not (matched and (frontend or inspection_compiler)):
         return result
 
     native_dir = output / 'native'
-    native_command = [*common, '--mode', 'native-input', '--output', str(native_dir)]
-    if retain_expression_warnings:
-        native_command.append('--retain-expression-warnings')
-    native = run_stage(native_dir, native_command)
+    native = capture_stage(native_dir, eligibility, context_id, timeout, mode='native-input',
+                           diagnostic_policy=RETAIN_ANALYSIS_WARNINGS if retain_expression_warnings else None,
+                           inspection_compiler=inspection_compiler)
     result['nativeInput'] = native
     if native['exitCode'] != 0:
         return result
@@ -115,6 +135,8 @@ def capture_context(cli, eligibility_path, inventory_id, context_id, output, tim
         raise ValueError('Native input receipt does not confirm the selected context and roster')
     native['receipt'] = str(path)
     native['receiptDigest'] = digest(path)
+    if 'inspectionCompilerOverride' in receipt:
+        native['inspectionCompilerOverride'] = receipt['inspectionCompilerOverride']
     native_path = Path(receipt['nativeInputReceiptPath'])
     if digest(native_path) != receipt['nativeInputReceiptDigest']:
         raise ValueError('Native input receipt changed')
@@ -150,49 +172,64 @@ def main(argv=None):
                            help='Run only this captured context. Repeat to select several.')
     parser.add_argument('--retain-expression-warnings', action='store_true',
                         help='Keep the registered expression diagnostics as warnings during native qualification')
+    parser.add_argument('--inspection-compiler',
+                        help='Alternate Clang for native GCC preprocessed input')
+    parser.add_argument('--independent-eligibility-per-stage', action='store_true',
+                        help='Replay the full eligibility roster at every stage for timing comparison')
     parser.add_argument('--timeout-seconds', type=int, default=300)
     args = parser.parse_args(argv)
     if args.timeout_seconds < 1 or (args.limit_contexts is not None and args.limit_contexts < 1):
         parser.error('Timeout and context limit must be positive')
     try:
+        started = time.monotonic()
         root = args.discovery_dir.resolve(strict=True)
         output = args.output.absolute()
         frontend = args.frontend.resolve(strict=True) if args.frontend else None
+        inspector = (str(resolve_executable(args.inspection_compiler))
+                     if args.inspection_compiler else None)
+        snapshots = {root / name: digest(root / name) for name in ('eligibility.json', 'discovery.json')}
+        if inspector:
+            snapshots[Path(inspector)] = digest(inspector)
         discovery, eligibility, groups = checked_roster(root)
         selected_ids = set(args.context_identity or [])
         unknown = selected_ids.difference(groups)
         if unknown:
             raise ValueError('Unknown context identities: ' + ', '.join(sorted(unknown)))
-        snapshots = {root / name: digest(root / name) for name in ('eligibility.json', 'discovery.json')}
         output.mkdir()
         cli = [sys.executable, str(Path(__file__).resolve().with_name('preflight_project_macros.py'))]
-        check = run_stage(output / 'verify-eligibility', [
-            *cli, 'verify-eligibility', '--input', str(root / 'eligibility.json')])
-        if check['exitCode'] != 0:
-            raise ValueError(f"Eligibility replay failed. See {check['log']}")
-        contexts, occurrences = [], []
-        for index, (context_id, rows) in enumerate(sorted(groups.items()), 1):
-            selected = (context_id in selected_ids if selected_ids else
-                        args.limit_contexts is None or index <= args.limit_contexts)
-            evidence = {'status': 'not_run'}
-            if selected:
-                print(f'Inspection context {index}/{len(groups)} ({len(rows)} occurrences)', flush=True)
-                try:
-                    evidence = capture_context(cli, root / 'eligibility.json',
-                                               eligibility['eligibilityInventoryIdentity'],
-                                               context_id, output / f'context-{index:03}',
-                                               args.timeout_seconds, frontend,
-                                               retain_expression_warnings=args.retain_expression_warnings)
-                except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
-                    evidence = {'status': 'evidence_error', 'detail': str(exc),
-                                'artifactDirectory': str(output / f'context-{index:03}')}
-            contexts.append({'contextIdentity': context_id, 'occurrenceCount': len(rows), **evidence})
-            occurrences.extend({'occurrenceIdentity': row['occurrenceIdentity'],
-                                'contextIdentity': context_id, 'translationUnit': row['translationUnit'],
-                                'contextEvidenceStatus': evidence['status'],
-                                'translationEligibility': 'pending',
-                                'originalSourceInstanceBindingComplete': False}
-                               for row in rows)
+        shared = not args.independent_eligibility_per_stage
+        check_started = time.monotonic()
+        if not shared:
+            check = run_stage(output / 'verify-eligibility', [
+                *cli, 'verify-eligibility', '--input', str(root / 'eligibility.json')])
+            if check['exitCode'] != 0:
+                raise ValueError(f"Eligibility replay failed. See {check['log']}")
+        with preflight.qualification_batch(eligibility) if shared else nullcontext(eligibility) as checked:
+            initial_check_seconds = time.monotonic() - check_started
+            contexts, occurrences = [], []
+            for index, (context_id, rows) in enumerate(sorted(groups.items()), 1):
+                selected = (context_id in selected_ids if selected_ids else
+                            args.limit_contexts is None or index <= args.limit_contexts)
+                evidence = {'status': 'not_run'}
+                if selected:
+                    print(f'Inspection context {index}/{len(groups)} ({len(rows)} occurrences)', flush=True)
+                    try:
+                        evidence = capture_context(cli, checked, context_id, output / f'context-{index:03}',
+                                                   args.timeout_seconds, frontend,
+                                                   retain_expression_warnings=args.retain_expression_warnings,
+                                                   inspection_compiler=inspector)
+                    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+                        evidence = {'status': 'evidence_error', 'detail': str(exc),
+                                    'artifactDirectory': str(output / f'context-{index:03}')}
+                contexts.append({'contextIdentity': context_id, 'occurrenceCount': len(rows), **evidence})
+                occurrences.extend({'occurrenceIdentity': row['occurrenceIdentity'],
+                                    'contextIdentity': context_id, 'translationUnit': row['translationUnit'],
+                                    'contextEvidenceStatus': evidence['status'],
+                                    'translationEligibility': 'pending',
+                                    'originalSourceInstanceBindingComplete': False}
+                                   for row in rows)
+            check_end_started = time.monotonic()
+        final_check_seconds = time.monotonic() - check_end_started
         if any(digest(path) != expected for path, expected in snapshots.items()):
             raise ValueError('Discovery input changed during qualification')
         summary = {
@@ -204,12 +241,16 @@ def main(argv=None):
             'contextStatusCounts': dict(Counter(row['status'] for row in contexts)),
             'occurrenceStatusCounts': dict(Counter(row['contextEvidenceStatus'] for row in occurrences)),
             'translationQualifiedOccurrenceCount': 0, 'endToEndEligibilityAssessed': False,
+            'eligibilityReplayMode': 'batch-snapshot' if shared else 'independent-per-stage',
+            'initialEligibilityWallSeconds': initial_check_seconds,
+            'finalEligibilityWallSeconds': final_check_seconds,
+            'totalWallSeconds': time.monotonic() - started,
             'contexts': contexts, 'occurrences': occurrences,
         }
         with (output / 'qualification.json').open('x', encoding='utf-8') as stream:
             json.dump(summary, stream, ensure_ascii=False, indent=2)
         print(json.dumps({key: value for key, value in summary.items()
-                          if key.endswith(('Count', 'Counts'))}, ensure_ascii=False))
+                          if key.endswith(('Count', 'Counts', 'Seconds', 'Mode'))}, ensure_ascii=False))
         accepted = {'native_derived_input_bound'} if frontend else {
             'exact_preprocessing_matched', 'native_preprocessed_input_checked'}
         return 0 if all(row['status'] in accepted for row in contexts) else 3

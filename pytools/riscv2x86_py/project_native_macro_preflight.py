@@ -7,22 +7,43 @@ native instruction attribution or an executable translation candidate.
 from pathlib import Path
 import json
 import subprocess
+from contextlib import contextmanager
+from contextvars import ContextVar
 
 from .c_preprocessing_tokens import tokens, VERSION
 from .compiler_call_dependencies import parse_dependencies, _snapshot, validate as validate_dependencies
 from .project_build_contract import source_arguments
 from .project_build_records import identity
 from .project_compile_context import validate as validate_context, digest
-from .project_instance_eligibility import validate as validate_eligibility
+from .project_instance_eligibility import validate as validate_eligibility, validated_batch
+from .project_tool_resolution import resolve_executable
 from .project_acquisition import Runner, StageFailure
 
 
-def acquire(eligibility,context_identity,output,timeout=120,*,mode='exact',diagnostic_policy=None):
+_BATCH = ContextVar('macro_preflight_checked_batch', default=None)
+
+
+@contextmanager
+def qualification_batch(eligibility):
+    with validated_batch(eligibility) as checked:
+        token = _BATCH.set(checked)
+        try:
+            yield checked
+        finally:
+            _BATCH.reset(token)
+
+
+def _validate_for_capture(eligibility):
+    if eligibility is not _BATCH.get() or eligibility is None:
+        validate_eligibility(eligibility)
+
+
+def acquire(eligibility,context_identity,output,timeout=120,*,mode='exact',diagnostic_policy=None,inspection_compiler=None):
     if mode == 'native-input':
         return acquire_native_input(eligibility,context_identity,output,timeout,
-                                    diagnostic_policy=diagnostic_policy)
-    if diagnostic_policy is not None:
-        raise ValueError('MACRO_PREFLIGHT_DIAGNOSTIC_POLICY_REQUIRES_NATIVE_INPUT')
+                                    diagnostic_policy=diagnostic_policy,inspection_compiler=inspection_compiler)
+    if diagnostic_policy is not None or inspection_compiler is not None:
+        raise ValueError('MACRO_PREFLIGHT_OPTIONS_REQUIRE_NATIVE_INPUT')
     if mode != 'exact':raise ValueError('MACRO_PREFLIGHT_MODE_INVALID')
     if type(timeout) is not int or timeout<1:raise ValueError('MACRO_PREFLIGHT_TIMEOUT_INVALID')
     runner=Runner(output,'native-macro-preflight')
@@ -32,7 +53,7 @@ def acquire(eligibility,context_identity,output,timeout=120,*,mode='exact',diagn
     runner.save()
     try:
         runner.state['currentStage']='eligibility-replay';runner.save()
-        validate_eligibility(eligibility)
+        _validate_for_capture(eligibility)
         runner.state['currentStage']='context-binding';runner.save()
         selected=[r for r in eligibility['records'] if r['contextIdentity']==context_identity]
         if not selected:raise ValueError('MACRO_PREFLIGHT_CONTEXT_NOT_IN_DISCOVERY')
@@ -146,13 +167,13 @@ def replay(value,eligibility,output,timeout=120):
     return dict(body,replayIdentity=identity(body))
 
 
-def acquire_native_input(eligibility,context_identity,output,timeout=120,*,diagnostic_policy=None):
+def acquire_native_input(eligibility,context_identity,output,timeout=120,*,diagnostic_policy=None,inspection_compiler=None):
     """New input route; discovery locations never become native edit authority."""
     from .project_native_input import acquire as acquire_input
     runner=Runner(output,'native-macro-analysis')
     try:
         runner.state['currentStage']='eligibility-replay';runner.save()
-        validate_eligibility(eligibility)
+        _validate_for_capture(eligibility)
         selected=[r for r in eligibility['records'] if r['contextIdentity']==context_identity]
         reports={r['inspectionReportPath']:r['inspectionReportDigest'] for r in selected}
         if not selected or len(reports)!=1:
@@ -166,8 +187,15 @@ def acquire_native_input(eligibility,context_identity,output,timeout=120,*,diagn
         manifest=row['inspection']['snapshot']['dependencyManifest']
         validate_context(context);validate_dependencies(manifest)
         runner.state['currentStage']='native-input-acquisition';runner.save()
-        result=acquire_input(context,manifest['compilerCommand'][0],runner.output/'native-analysis',
+        recorded = str(resolve_executable(manifest['compilerCommand'][0], context['workingDirectory']))
+        compiler = str(resolve_executable(inspection_compiler)) if inspection_compiler else recorded
+        alternate = compiler != recorded
+        compiler_choice = ({'discoveryCompiler': recorded, 'nativeInputCompiler': compiler,
+                            'nativeInputCompilerDigest': digest(compiler)} if alternate else None)
+        result=acquire_input(context,compiler,runner.output/'native-analysis',
                              timeout=timeout,diagnostic_policy=diagnostic_policy)
+        if alternate and compiler_choice['nativeInputCompilerDigest'] != digest(compiler):
+            raise ValueError('MACRO_PREFLIGHT_ALTERNATE_COMPILER_CHANGED')
         runner.state['currentStage']='discovery-binding';runner.save()
         if digest(path)!=expected:raise ValueError('MACRO_PREFLIGHT_REPORT_CHANGED')
         body={'schemaVersion':'riscv2x86.native-macro-analysis.v1',
@@ -184,6 +212,8 @@ def acquire_native_input(eligibility,context_identity,output,timeout=120,*,diagn
             'editAuthorizationComplete':False,'endToEndEligibilityAssessed':False,
             'compilerEquivalenceVerified':False,'semanticApproval':False,
             'productionAcceptanceComplete':False}
+        if alternate:
+            body['inspectionCompilerOverride'] = compiler_choice
         value=dict(body,preflightIdentity=identity(body))
         receipt=runner.output/'preflight.json';receipt.write_text(json.dumps(value,indent=2))
         runner.state.update(status='complete',currentStage='complete',acquisitionComplete=True,
@@ -221,8 +251,15 @@ def replay_native_input(value,eligibility,output,timeout=120):
     validate_context(rows[0]['context'])
     manifest=rows[0]['inspection']['snapshot']['dependencyManifest']
     validate_dependencies(manifest)
-    from .project_tool_resolution import resolve_executable
     compiler=str(resolve_executable(manifest['compilerCommand'][0],rows[0]['context']['workingDirectory']))
+    override = value.get('inspectionCompilerOverride')
+    if override is not None:
+        alternate = str(resolve_executable(receipt['inspectionCompiler']))
+        if alternate == compiler or override != {
+                'discoveryCompiler': compiler, 'nativeInputCompiler': alternate,
+                'nativeInputCompilerDigest': digest(alternate)}:
+            raise ValueError('MACRO_PREFLIGHT_NATIVE_INSPECTOR_MISMATCH')
+        compiler = alternate
     if receipt['inspectionCompiler']!=compiler or receipt['target']!='riscv64':
         raise ValueError('MACRO_PREFLIGHT_NATIVE_INSPECTOR_MISMATCH')
     expected={'schemaVersion':'riscv2x86.native-macro-analysis.v1',
@@ -236,6 +273,8 @@ def replay_native_input(value,eligibility,output,timeout=120):
         'sourceInstanceBindingComplete':False,'editAuthorizationComplete':False,
         'endToEndEligibilityAssessed':False,'compilerEquivalenceVerified':False,
         'semanticApproval':False,'productionAcceptanceComplete':False}
+    if override is not None:
+        expected['inspectionCompilerOverride'] = override
     if identity(expected)!=identity({k:v for k,v in value.items() if k!='preflightIdentity'}):
         raise ValueError('MACRO_PREFLIGHT_NATIVE_RECEIPT_MISMATCH')
     return replay_input(receipt,output,timeout=timeout)

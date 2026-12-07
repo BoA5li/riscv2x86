@@ -63,12 +63,13 @@ def captured(path):
 
 @contextmanager
 def input_boundary():
-    if _ACTIVE.get() is not None:
-        yield
+    active = _ACTIVE.get()
+    if active is not None:
+        yield active
         return
     state=Inputs();token=_ACTIVE.set(state)
     try:
-        try: yield
+        try: yield state
         finally: state.finish()
     finally:
         _ACTIVE.reset(token)
