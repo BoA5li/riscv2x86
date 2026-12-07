@@ -6,6 +6,8 @@ from pathlib import Path
 import re
 import subprocess
 
+from gmp_asm_context_evidence import checked_original_fingerprints, derived_fingerprints
+
 from riscv2x86_py.c_preprocessing_tokens import tokens
 from riscv2x86_py.compiler_call_dependencies import validate as validate_dependencies
 from riscv2x86_py.project_compile_context import digest, read_content, validate as validate_context
@@ -69,7 +71,7 @@ def asm_traces(text, cwd, wanted):
     return result
 
 
-def resolve(rows, derived, raw, trace, cwd):
+def resolve(rows, derived, raw, trace, cwd, *, original_contexts=None, derived_contexts=None):
     ambiguous = [row for row in rows if row['mappingStatus'] == 'ambiguous_position_match']
     keys = {}
     for row in ambiguous:
@@ -83,26 +85,49 @@ def resolve(rows, derived, raw, trace, cwd):
     possible = {}
     reverse = defaultdict(set)
     unknown = set()
+    refined = set()
     for row in ambiguous:
         occurrence = row['occurrenceIdentity']
         signatures = traces.get(keys.get(occurrence), ())
         identities = row['candidateBindingIdentities']
-        if len(signatures) != 1:
+        contextual = len(signatures) > 1
+        row['locationTraceCount'] = len(signatures)
+        source = (original_contexts or {}).get(occurrence)
+        if not signatures or (contextual and source is None):
+            row['tokenProvenanceBlocker'] = ('NO_LOCATION_TRACE' if not signatures else
+                                             'ORIGINAL_AST_CONTEXT_UNAVAILABLE')
             unknown.update(identities)
             continue
         matches = []
+        missing_candidate_evidence = False
+        trace_tokens = set(signatures)
         for key in identities:
             candidate = pool[key]
             begin, end = candidate['physicalAstRange']
             try:
                 signature = tuple(tokens(raw[begin:end].decode('utf-8')))
             except (ValueError, UnicodeError):
-                unknown.add(key)
+                missing_candidate_evidence = True
                 continue
-            if signature == signatures[0]:
-                matches.append(key)
-                reverse[key].add(occurrence)
-        if not matches:
+            if signature not in trace_tokens:
+                continue
+            if contextual:
+                target = (derived_contexts or {}).get(key)
+                if target is None:
+                    missing_candidate_evidence = True
+                    continue
+                if target != source:
+                    continue
+            matches.append(key)
+            reverse[key].add(occurrence)
+        if contextual and matches:
+            refined.add(occurrence)
+        if missing_candidate_evidence:
+            row['tokenProvenanceBlocker'] = 'DERIVED_CANDIDATE_EVIDENCE_UNAVAILABLE'
+            unknown.update(identities)
+        elif not matches:
+            row['tokenProvenanceBlocker'] = ('NO_ASM_TOKEN_AND_CONTEXT_MATCH'
+                                             if contextual else 'NO_EXACT_ASM_TOKEN_MATCH')
             unknown.update(identities)
         possible[occurrence] = matches
     for row in ambiguous:
@@ -110,6 +135,8 @@ def resolve(rows, derived, raw, trace, cwd):
         matches = possible.get(occurrence, ())
         row['tokenMatchedBindingIdentities'] = list(matches)
         if len(matches) != 1 or matches[0] in unknown or len(reverse[matches[0]]) != 1:
+            if matches and 'tokenProvenanceBlocker' not in row:
+                row['tokenProvenanceBlocker'] = 'TOKEN_CONTEXT_MATCH_NOT_BIJECTIVE'
             continue
         selected = pool[matches[0]]
         start, stop = selected['physicalStatementRange']
@@ -117,16 +144,21 @@ def resolve(rows, derived, raw, trace, cwd):
             raise ValueError('DERIVED_STATEMENT_BYTES_CHANGED')
         row.update(mappingStatus='unique_token_provenance_match', tokenProvenance={
             'expansion': list(keys[occurrence][0]), 'spelling': list(keys[occurrence][1]),
-            'scope': 'clang-provenance-and-exact-gcc-derived-asm-token-match',
+            'scope': ('clang-provenance-and-exact-gcc-derived-asm-token-and-ast-context-match'
+                      if occurrence in refined else 'clang-provenance-and-exact-gcc-derived-asm-token-match'),
         }, derivedStatement={
             'bindingIdentity': selected['instanceBindingIdentity'], 'byteRange': [start, stop],
             'statementDigest': selected['statementDigest'], 'scope': 'frozen-preprocessed-translation-unit',
             'typedOperandContractsComplete': selected['typedOperandContractsComplete'],
             'editApproval': 'requires-formal-translation-proof',
         })
+        if occurrence in refined:
+            operands, compound = original_contexts[occurrence]
+            row['tokenProvenance']['operandContextIdentity'] = operands
+            row['tokenProvenance']['enclosingCompoundIdentity'] = compound
 
 
-def acquire(rows, derived, raw, context, report_path, report_digest, output, timeout):
+def acquire(rows, derived, raw, context, report_path, report_digest, output, timeout, *, derived_ast):
     output.mkdir()
     if digest(report_path) != report_digest:
         raise ValueError('EXPANSION_TOKEN_DISCOVERY_REPORT_CHANGED')
@@ -162,5 +194,27 @@ def acquire(rows, derived, raw, context, report_path, report_digest, output, tim
     elif ERROR.search(text):
         evidence['blocker'] = 'EXPANSION_TOKEN_COMPILER_DIAGNOSTICS'
     else:
-        resolve(rows, derived, raw, text, cwd)
+        ast_path = output / 'original-ast.json'
+        stderr_path = output / 'original-ast.stderr'
+        with ast_path.open('xb') as stdout, stderr_path.open('xb') as stderr:
+            ast_run = subprocess.run(command, cwd=cwd, stdout=stdout, stderr=stderr,
+                                     timeout=timeout, check=False)
+        evidence['originalAst'] = {'command': command, 'returnCode': ast_run.returncode,
+                                   'path': str(ast_path), 'digest': digest(ast_path),
+                                   'diagnosticPath': str(stderr_path), 'diagnosticDigest': digest(stderr_path)}
+        validate_context(context)
+        validate_dependencies(manifest)
+        if digest(report_path) != report_digest or digest(token_path) != evidence['tokenTraceDigest']:
+            raise ValueError('EXPANSION_TOKEN_INPUT_CHANGED')
+        original = {}
+        derived_contexts = {}
+        if ast_run.returncode:
+            evidence['astContextBlocker'] = 'ORIGINAL_AST_COMPILER_FAILED'
+        else:
+            snapshot = inspected['inspection']['snapshot']['asmActivationInventory']
+            original = checked_original_fingerprints(json.loads(read_content(ast_path)),
+                                                      snapshot, context, manifest, rows)
+            derived_contexts = derived_fingerprints(derived_ast, derived, rows)
+        resolve(rows, derived, raw, text, cwd, original_contexts=original,
+                derived_contexts=derived_contexts)
     return evidence

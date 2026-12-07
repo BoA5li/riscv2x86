@@ -238,7 +238,8 @@ def analyze_context(rows, chosen, entries, build_actions):
               'derivedInputOccurrenceCount': len(bindings['records']),
               'analysisInputIdentity': receipt['analysisInputIdentity']}
     return result, results, (bindings['records'], artifacts['inputBytes'], context,
-                             artifacts['stages']['native-expanded']['stdoutPath'])
+                             artifacts['stages']['native-expanded']['stdoutPath'],
+                             artifacts['canonicalAst'])
 
 
 def main(argv=None):
@@ -302,11 +303,12 @@ def main(argv=None):
                         report_path, report_digest = reports.pop()
                         if reports:
                             raise ValueError('EXPANSION_TOKEN_DISCOVERY_REPORT_AMBIGUOUS')
-                        derived, raw, compile_context, raw_path = token_inputs
+                        derived, raw, compile_context, raw_path, derived_ast = token_inputs
                         trial = deepcopy(results)
                         print(f'Collecting token provenance for context {index}', flush=True)
                         evidence = refine_tokens(trial, derived, raw, compile_context, report_path,
-                                                 report_digest, token_output, args.token_timeout_seconds)
+                                                 report_digest, token_output, args.token_timeout_seconds,
+                                                 derived_ast=derived_ast)
                         if (digest(raw_path) != native.bytes_identity(raw)
                                 or digest(selected[context][0]) != selected[context][1]):
                             raise ValueError('EXPANSION_TOKEN_DERIVED_INPUT_CHANGED')

@@ -11,6 +11,7 @@ with patch.object(sys, 'path', [str(EXPERIMENT), *sys.path]):
     module = module_from_spec(spec)
     spec.loader.exec_module(module)
     from refine_gmp_expansion_tokens import resolve, source_coordinate
+    from gmp_asm_context_evidence import fingerprints
 
 
 class ReconciliationTests(TestCase):
@@ -108,3 +109,72 @@ class ReconciliationTests(TestCase):
             self.assertEqual(rows[0]['derivedStatement']['editApproval'], 'requires-formal-translation-proof')
             resolve(same, derived, expanded.replace(b'(y)', b'(x)'), '\n'.join(trace), root)
             self.assertTrue(all(r['mappingStatus'] == 'ambiguous_position_match' for r in same))
+
+    def test_same_macro_location_and_tokens_use_enclosing_ast_evidence(self):
+        from copy import deepcopy
+        from riscv2x86_py.c_preprocessing_tokens import tokens
+
+        type_info = {'qualType': 'word', 'desugaredQualType': 'unsigned long'}
+
+        def compound(value, decl_id):
+            return {'kind': 'CompoundStmt', 'inner': [
+                {'kind': 'VarDecl', 'name': 'tmp', 'id': decl_id, 'type': type_info,
+                 'inner': [{'kind': 'IntegerLiteral', 'type': type_info, 'value': value}]},
+                {'kind': 'GCCAsmStmt', 'inner': [
+                    {'kind': 'DeclRefExpr', 'type': type_info, 'referencedDecl': {
+                        'kind': 'VarDecl', 'name': 'tmp', 'id': decl_id, 'type': type_info}}]}]}
+
+        def ast(first, second):
+            return {'kind': 'TranslationUnitDecl', 'inner': [
+                {'kind': 'FunctionDecl', 'inner': [
+                    {'kind': 'CompoundStmt', 'inner': [first, second]}]}]}
+
+        paths = [(0, 0, 0, 1), (0, 0, 1, 1)]
+        original = fingerprints(ast(compound('1', '0x1'), compound('2', '0x2')), paths)
+        target = fingerprints(ast(compound('2', 'node:3'), compound('1', 'node:4')), paths)
+        self.assertEqual(original[paths[0]], target[paths[1]])
+        self.assertEqual(original[paths[1]], target[paths[0]])
+        self.assertNotEqual(original[paths[0]], original[paths[1]])
+
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = root / 'macro.c'
+            src = b'__asm__\nM(tmp)\n'
+            source.write_bytes(src)
+            sha = module.native.bytes_identity
+
+            def span(begin, end):
+                return {'file': str(source), 'fileDigest': sha(src), 'beginOffset': begin,
+                        'endOffset': end, 'sliceDigest': sha(src[begin:end])}
+
+            statement = b'__asm__("" : "+r"(tmp))'
+            raw = (statement + b';') * 2
+            trace = '\n'.join(
+                f"token '{token}'\t [LeadingSpace]\tLoc=<{source}:2:1 <Spelling={source}:1:1>>"
+                for token in tokens(statement.decode()) * 2)
+            derived = []
+            for i in range(2):
+                start = i * (len(statement) + 1)
+                end = start + len(statement)
+                derived.append({'instanceBindingIdentity': str(i), 'physicalAstRange': [start, end],
+                                'physicalStatementRange': [start, end + 1],
+                                'statementDigest': sha(raw[start:end + 1]),
+                                'typedOperandContractsComplete': True})
+            roster = [{'occurrenceIdentity': key, 'mappingStatus': 'ambiguous_position_match',
+                       'originalLocationEvidence': {'definitionSlice': span(0, 7),
+                                                    'expansionTokenSlice': span(8, 9)},
+                       'candidateBindingIdentities': ['0', '1']} for key in ('left', 'right')]
+            kwargs = {'original_contexts': dict(zip(('left', 'right'), original.values())),
+                      'derived_contexts': dict(zip(('0', '1'), target.values()))}
+            unique = deepcopy(roster)
+            resolve(unique, derived, raw, trace, root, **kwargs)
+            self.assertEqual([r['derivedStatement']['bindingIdentity'] for r in unique], ['1', '0'])
+            self.assertEqual([r['locationTraceCount'] for r in unique], [2, 2])
+
+            for contexts in ({'1': target[paths[1]]},
+                             {'0': target[paths[0]], '1': target[paths[0]]}):
+                unresolved = deepcopy(roster)
+                resolve(unresolved, derived, raw, trace, root,
+                        original_contexts=kwargs['original_contexts'], derived_contexts=contexts)
+                self.assertTrue(all(r['mappingStatus'] == 'ambiguous_position_match'
+                                    for r in unresolved))
