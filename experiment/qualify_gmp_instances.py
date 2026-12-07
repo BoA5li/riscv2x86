@@ -15,11 +15,11 @@ from riscv2x86_py.project_build_records import identity
 from riscv2x86_py import project_native_macro_preflight as preflight
 from riscv2x86_py.project_native_input import RETAIN_ANALYSIS_WARNINGS
 from riscv2x86_py.project_tool_resolution import resolve_executable
-from riscv2x86_py.project_compile_context import digest
+from riscv2x86_py.project_compile_context import digest, read_content
 
 
 def load(path):
-    return json.loads(path.read_text())
+    return json.loads(read_content(path))
 
 
 def checked_roster(root):
