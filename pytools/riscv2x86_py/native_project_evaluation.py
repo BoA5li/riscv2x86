@@ -10,6 +10,7 @@ import json
 import math
 import time
 from pathlib import Path
+import re
 import shutil
 import sys
 
@@ -64,7 +65,37 @@ def inputs_equal(a, b):
     return all(a[k] == b[k] for k in ('resolvedPath', 'digest'))
 
 
-def producer(link, actions, source_digest, *, required_action=None):
+def operation_variant(action):
+    """Read an explicit GMP operation selector from the captured compiler argv."""
+    flags = []
+    arguments = iter(action['arguments'][1:])
+    for arg in arguments:
+        if arg.startswith(('@', '-Wp,')) or arg == '-Xpreprocessor':
+            return None
+        if arg[:2] in ('-D', '-U'):
+            value = arg[2:] or next(arguments, '')
+            if value.startswith('OPERATION_'):
+                flags.append((arg[:2], value))
+    if len(flags) != 1 or flags[0][0] != '-D':
+        return None
+    name, sep, value = flags[0][1].partition('=')
+    if not re.fullmatch(r'OPERATION_[A-Za-z0-9_]+', name):
+        return None
+    return name, value if sep else '1'
+
+
+def variant_functions(obj, machine):
+    reference, content = d.snapshot_content(obj['path'])
+    if not inputs_equal(reference, obj):
+        raise ValueError('PROJECT_VARIANT_OBJECT_CHANGED')
+    elf = d.parse(content, readonly=True)
+    if elf['machine'] != machine or elf['elfType'] != 1:
+        raise ValueError('PROJECT_VARIANT_OBJECT_ARCHITECTURE_MISMATCH')
+    return sorted(s['name'] for s in elf['staticSymbols']
+                  if s['defined'] and s['name'] and s['binding'] in (1, 2) and s['type'] == 2)
+
+
+def producer(link, actions, source_digest, *, required_action=None, variant_of=None):
     """Find the unique object position, optionally bound by the source context."""
     matches = []
     for item in link['inputs']:
@@ -74,6 +105,16 @@ def producer(link, actions, source_digest, *, required_action=None):
                         for k in ('resolvedPath', 'digest'))]
         if rows and (required_action is None or any(a['actionIdentity'] == required_action for a in rows)):
             matches.append((item, unique(rows, 'PROJECT_OBJECT_PRODUCER_AMBIGUOUS')))
+    if len(matches) > 1 and variant_of is not None:
+        source_object, source_action = variant_of
+        variant = operation_variant(source_action)
+        if variant is None:
+            raise ValueError('PROJECT_SOURCE_OPERATION_VARIANT_REQUIRED')
+        functions = variant_functions(source_object, 243)
+        matches = [(item, action) for item, action in matches
+                   if operation_variant(action) == variant and functions
+                   and variant_functions(item, 62) == functions]
+        unique(matches, 'PROJECT_TARGET_OPERATION_VARIANT_AMBIGUOUS')
     item, action = unique(matches, 'PROJECT_REPLACEMENT_OBJECT_AMBIGUOUS')
     return item, compile_profile(action)
 
@@ -180,8 +221,11 @@ def freeze(run_path, target_plan_path, source_records, output, *, qemu,
     target_entry = d.captured_link(target_plan['entry']['action'])
     if target_library != target_plan['library'] or target_entry != target_plan['entry']:
         raise ValueError('PROJECT_TARGET_RECIPE_CHANGED')
-    target_object, target_profile = producer(target_library, list(target_actions.values()), source_digest)
-    if target_object != target_plan['originalObject']:
+    target_object, target_profile = producer(
+        target_library, list(target_actions.values()), source_digest,
+        variant_of=(source_object, source_action))
+    if (target_object != target_plan['originalObject']
+            or target_profile['action'] != target_plan['originalObjectProducer']):
         raise ValueError('PROJECT_TARGET_OBJECT_POSITION_MISMATCH')
     for obj, machine in ((source_object, 243), (target_object, 62)):
         elf = d.parse(read_content(obj['path']), readonly=True)

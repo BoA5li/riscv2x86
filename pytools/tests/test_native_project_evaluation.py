@@ -224,6 +224,37 @@ def test_bound_compile_action_selects_only_its_unique_library_position(captured)
         p.producer(duplicate, [action], source_digest, required_action=action['actionIdentity'])
 
 
+def test_target_variants_require_matching_operation_and_function_symbols(captured, monkeypatch):
+    _, _, plan = captured
+    first = plan['originalObjectProducer']
+    first = d.seal(dict({k: v for k, v in first.items() if k != 'actionIdentity'},
+                        arguments=[*first['arguments'], '-DOPERATION_first']), 'actionIdentity')
+    obj = plan['originalObject']
+    assert p.variant_functions(obj, 62)
+    with pytest.raises(ValueError, match='PROJECT_VARIANT_OBJECT_CHANGED'):
+        p.variant_functions(dict(obj, digest='stale'), 62)
+    other_obj = dict(obj, resolvedPath=obj['resolvedPath'] + '.other',
+                     argumentIndex=obj['argumentIndex'] + 1)
+    second = dict(first, actionIdentity='second', observedOutput=other_obj,
+                  arguments=[*first['arguments'][:-1], '-D', 'OPERATION_second=1'])
+    source = dict(first, arguments=[*first['arguments'][:-1], '-D', 'OPERATION_first=1'])
+    functions = {243: ['first_entry'], 62: ['first_entry']}
+    monkeypatch.setattr(p, 'variant_functions', lambda obj, machine: functions[machine])
+    link = dict(plan['library'], inputs=[other_obj, obj])
+    source_digest = first['observedCompileInputs']['sourceDigest']
+    assert p.producer(link, [first, second], source_digest, variant_of=(obj, source))[0] == obj
+    functions[62] = ['wrong_entry']
+    with pytest.raises(ValueError, match='PROJECT_TARGET_OPERATION_VARIANT_AMBIGUOUS:0'):
+        p.producer(link, [first, second], source_digest, variant_of=(obj, source))
+    with pytest.raises(ValueError, match='PROJECT_SOURCE_OPERATION_VARIANT_REQUIRED'):
+        p.producer(link, [first, second], source_digest,
+                   variant_of=(obj, dict(source, arguments=[*source['arguments'], '-UOPERATION_first'])))
+    functions[62] = ['first_entry']
+    with pytest.raises(ValueError, match='PROJECT_TARGET_OPERATION_VARIANT_AMBIGUOUS:2'):
+        p.producer(link, [first, dict(second, arguments=first['arguments'])],
+                   source_digest, variant_of=(obj, source))
+
+
 def test_discovery_metadata_cannot_relabel_actual_x86_executable_as_riscv(captured, monkeypatch):
     root, _, plan = captured
     receipt = root / 'receipt.json'

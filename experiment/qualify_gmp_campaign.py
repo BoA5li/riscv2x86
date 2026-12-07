@@ -119,7 +119,7 @@ def capture_side(library_paths, test_paths, machine, *, entry_diagnostics=None):
     return actions, producers, libraries, entries, references, problems
 
 
-def routes(side, source_digest, *, source_action=None):
+def routes(side, source_digest, *, source_action=None, variant_of=None, blockers=None):
     _, producers, libraries, entries, _, _ = side
     result = []
     for library, soname in libraries:
@@ -133,8 +133,10 @@ def routes(side, source_digest, *, source_action=None):
             try:
                 selected, compile_profile = evaluation.producer(
                     library, [p for group in producers.values() for p in group], source_digest,
-                    required_action=source_action)
-            except EVIDENCE_ERRORS:
+                    required_action=source_action, variant_of=variant_of)
+            except EVIDENCE_ERRORS as exc:
+                if blockers is not None:
+                    blockers.add(str(exc))
                 continue
             if selected != obj or compile_profile['action'] != matches[0]:
                 continue
@@ -156,7 +158,9 @@ def pair_routes(source, target):
         {'sourceLibraryActionIdentity': src['libraryActionIdentity'],
          'sourceEntryActionIdentity': src_test['entryActionIdentity'],
          'targetLibraryActionIdentity': dst['libraryActionIdentity'],
-         'targetEntryActionIdentity': dst_test['entryActionIdentity']}
+         'targetEntryActionIdentity': dst_test['entryActionIdentity'],
+         'targetObjectProducerActionIdentity': dst['objectProducerActionIdentity'],
+         'targetObjectArgumentIndex': dst['objectArgumentIndex']}
         for src in source for dst in target if src['soname'] == dst['soname']
         for src_test in src['tests'] for dst_test in dst['tests']
         if src_test['orderedTestSourceDigests'] == dst_test['orderedTestSourceDigests']
@@ -224,9 +228,12 @@ def qualify(args):
                             or action.get('observedReturnCode') != 0):
                         raise ValueError('GMP_QUALIFICATION_SOURCE_COMPILE_ACTION_UNCONFIRMED')
                     src = routes(source, context['sourceDigest'], source_action=action['actionIdentity'])
-                    dst = routes(target, context['sourceDigest'])
+                    variant_of = (src[0]['object'], action) if len(src) == 1 else None
+                    target_blockers = set()
+                    dst = routes(target, context['sourceDigest'], variant_of=variant_of, blockers=target_blockers)
                 pairs = pair_routes(src, dst)
-                report.update(sourceRoutes=src, targetRoutes=dst, pairedRouteCandidates=pairs)
+                report.update(sourceRoutes=src, targetRoutes=dst, pairedRouteCandidates=pairs,
+                              targetObjectSelectionBlockers=sorted(target_blockers))
                 if not src:
                     status = 'source_shared_library_object_route_required'
                 elif not any(route['tests'] for route in src):

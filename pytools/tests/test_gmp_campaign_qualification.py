@@ -25,7 +25,7 @@ class CampaignQualificationTests(TestCase):
         with patch.object(campaign.evaluation, 'producer', return_value=(obj, {'action': producer})) as select:
             self.assertFalse(campaign.routes(side, 'unit', source_action='different-variant'))
             routes = campaign.routes(side, 'unit', source_action='selected')
-            select.assert_called_once_with(library, [producer], 'unit', required_action='selected')
+            select.assert_called_once_with(library, [producer], 'unit', required_action='selected', variant_of=None)
             self.assertEqual(routes[0]['objectArgumentIndex'], 4)
             self.assertEqual(len(campaign.pair_routes(routes, routes)), 1)
             changed_test = dict(routes[0]['tests'][0], orderedTestSourceDigests=['different-test'])
@@ -81,7 +81,7 @@ class CampaignQualificationTests(TestCase):
         action = {'actionIdentity': 'compile', 'exitStatusObserved': True, 'observedReturnCode': 0}
         context = {'originalAction': action, 'sourceDigest': 'unit'}
         side = ({'compile': action}, {}, [], {}, [], [])
-        route = [{'tests': ['entry']}]
+        route = [{'tests': ['entry'], 'object': {'path': 'unit.o'}}]
         args = SimpleNamespace(discovery_dir=Path('.'), reconciliation='reconciliation',
                                source_test_records=[], target_library_records=[], target_test_records=[])
         with patch.object(campaign, 'checked_reconciliation', return_value=(base, {})), \
