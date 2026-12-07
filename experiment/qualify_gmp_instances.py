@@ -65,7 +65,8 @@ def checked_receipt(path, *, identity_key, schema):
     return value
 
 
-def capture_context(cli, eligibility_path, inventory_id, context_id, output, timeout, frontend):
+def capture_context(cli, eligibility_path, inventory_id, context_id, output, timeout, frontend,
+                    *, retain_expression_warnings=False):
     common = [*cli, 'capture', '--eligibility', str(eligibility_path),
               '--context-identity', context_id, '--timeout-seconds', str(timeout)]
     output.mkdir()
@@ -97,7 +98,10 @@ def capture_context(cli, eligibility_path, inventory_id, context_id, output, tim
         return result
 
     native_dir = output / 'native'
-    native = run_stage(native_dir, [*common, '--mode', 'native-input', '--output', str(native_dir)])
+    native_command = [*common, '--mode', 'native-input', '--output', str(native_dir)]
+    if retain_expression_warnings:
+        native_command.append('--retain-expression-warnings')
+    native = run_stage(native_dir, native_command)
     result['nativeInput'] = native
     if native['exitCode'] != 0:
         return result
@@ -140,7 +144,12 @@ def main(argv=None):
     parser.add_argument('--discovery-dir', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--frontend', type=Path)
-    parser.add_argument('--limit-contexts', type=int)
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument('--limit-contexts', type=int)
+    selection.add_argument('--context-identity', action='append',
+                           help='Run only this captured context. Repeat to select several.')
+    parser.add_argument('--retain-expression-warnings', action='store_true',
+                        help='Keep the registered expression diagnostics as warnings during native qualification')
     parser.add_argument('--timeout-seconds', type=int, default=300)
     args = parser.parse_args(argv)
     if args.timeout_seconds < 1 or (args.limit_contexts is not None and args.limit_contexts < 1):
@@ -150,6 +159,10 @@ def main(argv=None):
         output = args.output.absolute()
         frontend = args.frontend.resolve(strict=True) if args.frontend else None
         discovery, eligibility, groups = checked_roster(root)
+        selected_ids = set(args.context_identity or [])
+        unknown = selected_ids.difference(groups)
+        if unknown:
+            raise ValueError('Unknown context identities: ' + ', '.join(sorted(unknown)))
         snapshots = {root / name: digest(root / name) for name in ('eligibility.json', 'discovery.json')}
         output.mkdir()
         cli = [sys.executable, str(Path(__file__).resolve().with_name('preflight_project_macros.py'))]
@@ -159,7 +172,8 @@ def main(argv=None):
             raise ValueError(f"Eligibility replay failed. See {check['log']}")
         contexts, occurrences = [], []
         for index, (context_id, rows) in enumerate(sorted(groups.items()), 1):
-            selected = args.limit_contexts is None or index <= args.limit_contexts
+            selected = (context_id in selected_ids if selected_ids else
+                        args.limit_contexts is None or index <= args.limit_contexts)
             evidence = {'status': 'not_run'}
             if selected:
                 print(f'Inspection context {index}/{len(groups)} ({len(rows)} occurrences)', flush=True)
@@ -167,7 +181,8 @@ def main(argv=None):
                     evidence = capture_context(cli, root / 'eligibility.json',
                                                eligibility['eligibilityInventoryIdentity'],
                                                context_id, output / f'context-{index:03}',
-                                               args.timeout_seconds, frontend)
+                                               args.timeout_seconds, frontend,
+                                               retain_expression_warnings=args.retain_expression_warnings)
                 except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
                     evidence = {'status': 'evidence_error', 'detail': str(exc),
                                 'artifactDirectory': str(output / f'context-{index:03}')}

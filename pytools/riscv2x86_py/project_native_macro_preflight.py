@@ -17,9 +17,12 @@ from .project_instance_eligibility import validate as validate_eligibility
 from .project_acquisition import Runner, StageFailure
 
 
-def acquire(eligibility,context_identity,output,timeout=120,*,mode='exact'):
+def acquire(eligibility,context_identity,output,timeout=120,*,mode='exact',diagnostic_policy=None):
     if mode == 'native-input':
-        return acquire_native_input(eligibility,context_identity,output,timeout)
+        return acquire_native_input(eligibility,context_identity,output,timeout,
+                                    diagnostic_policy=diagnostic_policy)
+    if diagnostic_policy is not None:
+        raise ValueError('MACRO_PREFLIGHT_DIAGNOSTIC_POLICY_REQUIRES_NATIVE_INPUT')
     if mode != 'exact':raise ValueError('MACRO_PREFLIGHT_MODE_INVALID')
     if type(timeout) is not int or timeout<1:raise ValueError('MACRO_PREFLIGHT_TIMEOUT_INVALID')
     runner=Runner(output,'native-macro-preflight')
@@ -143,7 +146,7 @@ def replay(value,eligibility,output,timeout=120):
     return dict(body,replayIdentity=identity(body))
 
 
-def acquire_native_input(eligibility,context_identity,output,timeout=120):
+def acquire_native_input(eligibility,context_identity,output,timeout=120,*,diagnostic_policy=None):
     """New input route; discovery locations never become native edit authority."""
     from .project_native_input import acquire as acquire_input
     runner=Runner(output,'native-macro-analysis')
@@ -163,7 +166,8 @@ def acquire_native_input(eligibility,context_identity,output,timeout=120):
         manifest=row['inspection']['snapshot']['dependencyManifest']
         validate_context(context);validate_dependencies(manifest)
         runner.state['currentStage']='native-input-acquisition';runner.save()
-        result=acquire_input(context,manifest['compilerCommand'][0],runner.output/'native-analysis',timeout=timeout)
+        result=acquire_input(context,manifest['compilerCommand'][0],runner.output/'native-analysis',
+                             timeout=timeout,diagnostic_policy=diagnostic_policy)
         runner.state['currentStage']='discovery-binding';runner.save()
         if digest(path)!=expected:raise ValueError('MACRO_PREFLIGHT_REPORT_CHANGED')
         body={'schemaVersion':'riscv2x86.native-macro-analysis.v1',

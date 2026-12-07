@@ -64,8 +64,8 @@ def export_command(receipt, binary, input_path, report_path, output):
         '--report-json', str(report_path), str(input_path), '--',
         '--target=' + receipt['target'] + '-linux-gnu', '-std=gnu11',
         *receipt['analysisInput']['inspectionArguments'],
-        '-Werror', '-Werror=unknown-attributes', '-Werror=ignored-attributes',
-        '-Werror=unknown-warning-option', '-x', 'cpp-output']
+        *native_input.diagnostic_flags(receipt['analysisInput'].get('diagnosticPolicy')),
+        '-x', 'cpp-output']
 
 
 def acquire(receipt_path, frontend, output, *, timeout=300, context_schema=None):

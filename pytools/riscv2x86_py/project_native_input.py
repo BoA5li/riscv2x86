@@ -28,6 +28,26 @@ MODEL_KEYS = ('__CHAR_BIT__', '__SIZEOF_SHORT__', '__SIZEOF_INT__',
     '__STDC_VERSION__', '__BYTE_ORDER__')
 
 
+RETAIN_ANALYSIS_WARNINGS = 'retain-expression-warnings.v1'
+STRICT_DIAGNOSTIC_FLAGS = (
+    '-Werror', '-Werror=unknown-attributes', '-Werror=ignored-attributes',
+    '-Werror=unknown-warning-option',
+)
+EXPRESSION_WARNING_FLAGS = (
+    '-Wno-error=bitwise-conditional-parentheses',
+    '-Wno-error=unused-value',
+    '-Wno-error=tautological-compare',
+)
+
+
+def diagnostic_flags(policy):
+    if policy is None:
+        return STRICT_DIAGNOSTIC_FLAGS
+    if policy == RETAIN_ANALYSIS_WARNINGS:
+        return STRICT_DIAGNOSTIC_FLAGS + EXPRESSION_WARNING_FLAGS
+    raise ValueError('NATIVE_INPUT_DIAGNOSTIC_POLICY_UNSUPPORTED')
+
+
 def analysis_arguments(arguments):
     """Do not apply the original CPP recipe a second time to expanded C.
 
@@ -143,7 +163,8 @@ def execution_environment(context):
     return {k:v for k,v in captured.items() if v is not None and v!=''}
 
 
-def acquire(context, clang, output, *, target='riscv64', timeout=120):
+def acquire(context, clang, output, *, target='riscv64', timeout=120, diagnostic_policy=None):
+    warnings = diagnostic_flags(diagnostic_policy)
     if type(timeout) is not int or timeout < 1:
         raise ValueError('NATIVE_INPUT_TIMEOUT_INVALID')
     if target not in {'riscv64', 'x86_64'}:
@@ -230,9 +251,7 @@ def acquire(context, clang, output, *, target='riscv64', timeout=120):
             raise ValueError('NATIVE_INPUT_DATA_MODEL_MISMATCH')
         # stdin names and physical CPP offsets are stable across independent
         # output directories. Never feed the original source or reapply -D/-I.
-        raw_ast = run('inspection-native-input', [*inspector, '-Werror',
-            '-Werror=unknown-attributes', '-Werror=ignored-attributes',
-            '-Werror=unknown-warning-option', '-x', 'cpp-output',
+        raw_ast = run('inspection-native-input', [*inspector, *warnings, '-x', 'cpp-output',
             '-fsyntax-only', '-Xclang', '-ast-dump=json', '-'], input_bytes=expanded)
         runner.state['currentStage'] = 'ast-binding'; runner.save()
         ast = canonical_ast(json.loads(raw_ast))
@@ -241,6 +260,8 @@ def acquire(context, clang, output, *, target='riscv64', timeout=120):
             'nativeDependencies': before, 'tools': tools,
             'nativeArguments': native_args, 'inspectionArguments': inspected_args,
             'target': target, 'dataModels': {'native': native_model, 'inspection': inspection_model}}
+        if diagnostic_policy is not None:
+            input_body['diagnosticPolicy'] = diagnostic_policy
         input_id = identity(input_body)
         inventory = ast_inventory(ast, input_id)
         inventory_path = runner.output / 'native-ast-inventory.json'
@@ -350,6 +371,14 @@ def validate_artifacts(receipt, *, readonly=False):
     stages = {row['stage']: row for row in receipt['commands']}
     if len(stages) != len(receipt['commands']):
         raise ValueError('NATIVE_INPUT_DUPLICATE_STAGE')
+    policy = receipt['analysisInput'].get('diagnosticPolicy')
+    if policy is not None:
+        expected = [receipt['inspectionCompiler'], '--target=' + receipt['target'] + '-linux-gnu',
+            '-std=gnu11', *receipt['analysisInput']['inspectionArguments'],
+            *diagnostic_flags(policy), '-x', 'cpp-output', '-fsyntax-only',
+            '-Xclang', '-ast-dump=json', '-']
+        if stages['inspection-native-input']['command'] != expected:
+            raise ValueError('NATIVE_INPUT_DIAGNOSTIC_COMMAND_MISMATCH')
     # First evaluation checks every receipt and byte dependency. Within one
     # read-only boundary the audited leaf can be reused; exit rechecks all files.
     ast_bytes = read_checked(stages['inspection-native-input']['stdoutPath'],
@@ -381,7 +410,8 @@ def validate_artifacts(receipt, *, readonly=False):
 def replay(receipt, output, *, timeout=120):
     validate_artifacts(receipt, readonly=True)
     fresh = acquire(receipt['context'], receipt['inspectionCompiler'], output,
-        target=receipt['target'], timeout=timeout)
+        target=receipt['target'], timeout=timeout,
+        diagnostic_policy=receipt['analysisInput'].get('diagnosticPolicy'))
     if identity(replay_projection(receipt)) != identity(replay_projection(fresh)):
         raise ValueError('NATIVE_INPUT_INDEPENDENT_REPLAY_MISMATCH')
     body = {'schemaVersion': 'riscv2x86.native-analysis-input-replay.v1',
