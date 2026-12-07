@@ -25,6 +25,19 @@ def test_profile_replays_and_role_or_rehashed_claim_rejects():
         create('source', 'riscv64-linux-gnu', {k:v['path'] for k,v in value['tools'].items()}, '-O2')
 
 
+def test_profile_saved_by_acquisition_can_be_reused(tmp_path):
+    value = profile()
+    path = tmp_path / 'build-profile.json'
+    driver.publish(path, value)
+    saved = json.loads(path.read_text())
+    assert validate(saved) == value
+    with pytest.raises(ValueError, match='BUILD_PROFILE_STATE_IDENTITY_MISMATCH'):
+        validate(dict(saved, stateIdentity='sha256:invalid'))
+    forged = dict(value, cflags='-O0')
+    with pytest.raises(ValueError, match='BUILD_PROFILE_REPLAY_MISMATCH'):
+        validate(dict(forged, stateIdentity=identity(forged)))
+
+
 @pytest.mark.parametrize('goal', ['../test:x','/tmp:x','tests:VAR=value','tests:-f','tests:x:y','-C','tests:'])
 def test_no_make_option_or_path_escape(goal):
     with pytest.raises(ValueError):targets([goal])
@@ -56,6 +69,7 @@ def test_target_profile_and_ordered_official_test_stages(tmp_path, monkeypatch, 
     assert imported[imported.index('--stage')+1] == 'build'
     inspection = next(s['command'] for s in state['stages'] if s['stage']=='inspect')
     assert inspection[inspection.index('--target')+1] == 'x86_64'
+    assert validate(json.loads((args[-1]/'build-profile.json').read_text())) == value
     assert (args[-1]/'test-records-0.json').exists() and (args[-1]/'test-records.json').exists()
 
 

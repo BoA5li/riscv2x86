@@ -41,6 +41,13 @@ def create(side, host, tools, cflags):
 def validate(value):
     if value.get('schemaVersion') != SCHEMA:
         raise ValueError('BUILD_PROFILE_SCHEMA_INVALID')
+    # Acquisition saves its profile through the checkpoint writer. Verify
+    # that envelope before replaying the underlying compiler profile.
+    if 'stateIdentity' in value:
+        profile = {key: item for key, item in value.items() if key != 'stateIdentity'}
+        if value['stateIdentity'] != identity(profile):
+            raise ValueError('BUILD_PROFILE_STATE_IDENTITY_MISMATCH')
+        value = profile
     fresh = create(value['side'], value['host'],
                    {k: v['path'] for k, v in value['tools'].items()}, value['cflags'])
     if value != fresh:
