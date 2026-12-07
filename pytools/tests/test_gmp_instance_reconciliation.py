@@ -1,4 +1,5 @@
 from importlib.util import module_from_spec, spec_from_file_location
+import json
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -16,6 +17,73 @@ with patch.object(sys, 'path', [str(EXPERIMENT), *sys.path]):
 
 
 class ReconciliationTests(TestCase):
+    @staticmethod
+    def outer_candidate(occurrence, statuses, *, context='ctx'):
+        row = {'occurrenceIdentity': occurrence, 'contextIdentity': context,
+               'mappingStatus': 'ambiguous_position_match', 'candidateBindingIdentities': list(statuses),
+               'tokenProvenanceBlocker': 'TOKEN_CONTEXT_MATCH_NOT_BIJECTIVE',
+               'originalMacroEditAuthorized': False, 'translationEligibility': 'pending'}
+        pairs = [{'bindingIdentity': binding, 'tokens': {'status': 'match'},
+                  'operands': {'status': 'match'}, 'compound': {'status': 'match'}, 'compatible': True,
+                  'outerControl': {'status': status, 'frameIdentity': 'frames', 'originalFrameRoles': []},
+                  'derivedStatement': {'bindingIdentity': binding}}
+                 for binding, status in statuses.items()]
+        return row, {'occurrenceIdentity': occurrence, 'contextIdentity': context, 'pairs': pairs}
+
+    def test_outer_control_requires_complete_evidence_and_reverse_uniqueness(self):
+        assigned = {'contextIdentity': 'ctx', 'occurrenceIdentity': 'original',
+                    'derivedStatement': {'bindingIdentity': 'reserved'}}
+        candidates = [
+            self.outer_candidate('left', {'a': 'match', 'b': 'mismatch'}),
+            self.outer_candidate('right', {'a': 'mismatch', 'b': 'match'}),
+            self.outer_candidate('occupied', {'reserved': 'match'}),
+            self.outer_candidate('contested', {'c': 'match'}),
+            self.outer_candidate('unknown', {'c': 'unavailable', 'd': 'match'}),
+            self.outer_candidate('two', {'e': 'match', 'f': 'match'}),
+            self.outer_candidate('other-context', {'a': 'match'}, context='other'),
+        ]
+        rows = [assigned, *(row for row, _ in candidates)]
+        module.apply_replayed_mappings(rows, {row['occurrenceIdentity']: pair for row, pair in candidates}, {})
+        for index, binding in ((1, 'a'), (2, 'b'), (7, 'a')):
+            self.assertEqual(rows[index]['mappingStatus'], 'unique_outer_control_match')
+            self.assertEqual(rows[index]['derivedStatement']['bindingIdentity'], binding)
+            self.assertFalse(rows[index]['originalMacroEditAuthorized'])
+            self.assertEqual(rows[index]['translationEligibility'], 'pending')
+        self.assertEqual([row['outerControlBlocker'] for row in rows[3:7]], [
+            'OUTER_CONTROL_REVERSE_MATCH_NOT_UNIQUE', 'OUTER_CONTROL_REVERSE_MATCH_NOT_UNIQUE',
+            'COMPETING_EVIDENCE_INCOMPLETE', 'OUTER_CONTROL_MATCH_NOT_UNIQUE'])
+
+    def test_offline_report_preserves_the_full_roster_and_reseals_it(self):
+        outer, evidence = self.outer_candidate('outer', {'new': 'match', 'other': 'mismatch'})
+        token, token_evidence = self.outer_candidate('token', {'token-binding': 'mismatch'})
+        accepted_token = dict(token, mappingStatus='unique_token_provenance_match',
+                              derivedStatement={'bindingIdentity': 'token-binding'})
+        accepted_token.pop('tokenProvenanceBlocker')
+        missing = {'occurrenceIdentity': 'missing', 'contextIdentity': 'blocked',
+                   'mappingStatus': 'derived_evidence_missing'}
+        base = {'schemaVersion': 'riscv2x86.gmp-instance-reconciliation.v1',
+                'occurrenceCount': 3, 'occurrences': [outer, token, missing],
+                'contexts': [{'contextIdentity': 'ctx'}, {'contextIdentity': 'blocked'}],
+                'translationQualifiedOccurrenceCount': 0, 'originalMacroEditAuthorizedCount': 0,
+                'reconciliationIdentity': 'previous'}
+        with TemporaryDirectory() as temp:
+            output = Path(temp) / 'reconciliation.json'
+            with patch.object(module, 'checked_reconciliation', return_value=(base, {'ctx': [outer, token]})), \
+                 patch.object(module, 'replay_context',
+                              return_value=([evidence, token_evidence], {'token': accepted_token})):
+                self.assertEqual(module.main(['--discovery-dir', temp, '--replay-reconciliation',
+                                              'previous.json', '--output', str(output)]), 3)
+            result = json.loads(output.read_text())
+        self.assertEqual(result['replayedFromReconciliationIdentity'], 'previous')
+        self.assertEqual(result.pop('reconciliationIdentity'), module.identity(result))
+        self.assertEqual(result['mappingStatusCounts'], {'unique_outer_control_match': 1,
+                         'unique_token_provenance_match': 1, 'derived_evidence_missing': 1})
+        self.assertEqual(result['occurrences'][-1], missing)
+        self.assertNotIn('tokenProvenanceBlocker', result['occurrences'][1])
+        self.assertEqual(result['contexts'], base['contexts'])
+        self.assertEqual(result['translationQualifiedOccurrenceCount'], 0)
+        self.assertEqual(outer['mappingStatus'], 'ambiguous_position_match')
+
     def test_macro_lines_overloaded_locations_and_physical_edit_boundary(self):
         with TemporaryDirectory() as temp:
             root = Path(temp)

@@ -11,7 +11,8 @@ import subprocess
 import sys
 
 from qualify_gmp_instances import checked_roster, checked_receipt
-from refine_gmp_expansion_tokens import acquire as refine_tokens
+from refine_gmp_expansion_tokens import acquire as refine_tokens, checked_statement
+from diagnose_gmp_ambiguity import checked_reconciliation, replay_context
 
 from riscv2x86_py import native_captured_deployment as deployment
 from riscv2x86_py import native_project_corpus
@@ -104,17 +105,7 @@ def reconcile(rows, derived, functions, raw, directory):
             result['mappingStatus'] = 'ambiguous_position_match'
         elif candidates:
             candidate = candidates[0]
-            start, stop = candidate['physicalStatementRange']
-            if not 0 <= start < stop <= len(raw) or native.bytes_identity(raw[start:stop]) != (
-                    candidate['statementDigest']):
-                raise ValueError('DERIVED_STATEMENT_BYTES_CHANGED')
-            result.update(mappingStatus='unique_position_match', derivedStatement={
-                'bindingIdentity': candidate['instanceBindingIdentity'],
-                'byteRange': [start, stop], 'statementDigest': candidate['statementDigest'],
-                'scope': 'frozen-preprocessed-translation-unit',
-                'typedOperandContractsComplete': candidate['typedOperandContractsComplete'],
-                'editApproval': 'requires-formal-translation-proof',
-            })
+            result.update(mappingStatus='unique_position_match', derivedStatement=checked_statement(candidate, raw))
         results.append(result)
     return results
 
@@ -242,11 +233,130 @@ def analyze_context(rows, chosen, entries, build_actions):
                              artifacts['canonicalAst'])
 
 
+def apply_replayed_mappings(rows, comparisons, replayed):
+    owners = {}
+    for row in rows:
+        statement = row.get('derivedStatement')
+        if statement is None:
+            continue
+        key = (row['contextIdentity'], statement['bindingIdentity'])
+        if key in owners:
+            raise ValueError('GMP_RECONCILIATION_DUPLICATE_BINDING')
+        owners[key] = row['occurrenceIdentity']
+
+    token_proposals = defaultdict(list)
+    for row in rows:
+        occurrence = row['occurrenceIdentity']
+        trial = replayed.get(occurrence)
+        if trial is None or trial['mappingStatus'] != 'unique_token_provenance_match':
+            continue
+        key = (row['contextIdentity'], trial['derivedStatement']['bindingIdentity'])
+        token_proposals[key].append((row, trial))
+    for key, proposals in token_proposals.items():
+        if key in owners or len(proposals) != 1:
+            for row, _ in proposals:
+                row['tokenProvenanceBlocker'] = 'TOKEN_CONTEXT_MATCH_NOT_BIJECTIVE'
+            continue
+        (row, trial), = proposals
+        row.pop('tokenProvenanceBlocker', None)
+        row.pop('outerControlBlocker', None)
+        row.update(trial)
+        owners[key] = row['occurrenceIdentity']
+
+    reverse = defaultdict(set)
+    proposals = []
+    for row in rows:
+        if 'derivedStatement' in row:
+            continue
+        occurrence = row['occurrenceIdentity']
+        context = row['contextIdentity']
+        evidence = comparisons.get(occurrence)
+        if evidence is None:
+            for candidate in row.get('candidateBindingIdentities', ()):
+                reverse[context, candidate].add(occurrence)
+            continue
+
+        pairs = evidence['pairs']
+        identities = row['candidateBindingIdentities']
+        if (evidence['contextIdentity'] != context or len(pairs) != len(identities)
+                or {pair['bindingIdentity'] for pair in pairs} != set(identities)
+                or len(identities) != len(set(identities))):
+            raise ValueError('GMP_RECONCILIATION_PAIR_CLOSURE_MISMATCH')
+        possible = [
+            pair for pair in pairs
+            if all(pair[k]['status'] != 'mismatch' for k in ('tokens', 'operands', 'compound'))
+            and pair.get('outerControl', {}).get('status') != 'mismatch'
+        ]
+        for pair in possible:
+            reverse[context, pair['bindingIdentity']].add(occurrence)
+        if row.get('tokenProvenanceBlocker') != 'TOKEN_CONTEXT_MATCH_NOT_BIJECTIVE':
+            continue
+        if any(not pair['compatible'] or pair.get('outerControl', {}).get('status') != 'match'
+               for pair in possible):
+            row['outerControlBlocker'] = 'COMPETING_EVIDENCE_INCOMPLETE'
+        elif len(possible) == 1:
+            proposals.append((row, possible[0]))
+        else:
+            row['outerControlBlocker'] = 'OUTER_CONTROL_MATCH_NOT_UNIQUE'
+
+    for row, pair in proposals:
+        key = (row['contextIdentity'], pair['bindingIdentity'])
+        if key in owners or len(reverse[key]) != 1:
+            row['outerControlBlocker'] = 'OUTER_CONTROL_REVERSE_MATCH_NOT_UNIQUE'
+            continue
+        row.pop('outerControlBlocker', None)
+        row.pop('tokenProvenanceBlocker', None)
+        row.update(mappingStatus='unique_outer_control_match', derivedStatement=pair['derivedStatement'],
+                   outerControlProvenance={
+                       'frameIdentity': pair['outerControl']['frameIdentity'],
+                       'frameRoles': pair['outerControl']['originalFrameRoles'],
+                       'pairEvidenceIdentity': identity(comparisons[row['occurrenceIdentity']]['pairs']),
+                       'candidateBindingCount': len(row['candidateBindingIdentities']),
+                       'forwardMatchCount': 1, 'reverseMatchCount': 1,
+                   })
+
+
+def reconcile_saved(path, discovery_dir):
+    with input_boundary():
+        base, groups = checked_reconciliation(path, discovery_dir)
+    ambiguous = defaultdict(list)
+    for row in base['occurrences']:
+        if row['mappingStatus'] == 'ambiguous_position_match':
+            ambiguous[row['contextIdentity']].append(row)
+    comparisons, replayed = {}, {}
+    for item in base['contexts']:
+        context = item['contextIdentity']
+        if context not in ambiguous:
+            continue
+        print(f"Replaying context {context}", flush=True)
+        with input_boundary():
+            evidence, trial = replay_context(item, ambiguous[context],
+                                             {row['occurrenceIdentity']: row for row in groups[context]})
+        comparisons.update((row['occurrenceIdentity'], row) for row in evidence)
+        replayed.update(trial)
+    rows = deepcopy(base['occurrences'])
+    apply_replayed_mappings(rows, comparisons, replayed)
+    return dict(base, occurrences=rows, replayedFromReconciliationIdentity=base['reconciliationIdentity'],
+                mappingStatusCounts=dict(Counter(row['mappingStatus'] for row in rows)))
+
+
+def publish_report(output, body):
+    body = {k: v for k, v in body.items() if k != 'reconciliationIdentity'}
+    report = dict(body, reconciliationIdentity=identity(body))
+    publish_checked(output, report, lambda path: checked_receipt(
+        path, identity_key='reconciliationIdentity', schema=body['schemaVersion']))
+    print(json.dumps({k: v for k, v in body.items() if k.endswith(('Count', 'Counts'))}))
+    return 3
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--discovery-dir', type=Path, required=True)
-    parser.add_argument('--qualification', type=Path, action='append', required=True,
+    inputs = parser.add_mutually_exclusive_group(required=True)
+    inputs.add_argument('--qualification', type=Path, action='append',
                         help='Full result followed by optional recovery reports')
+    inputs.add_argument('--replay-reconciliation', type=Path,
+                        help='Refine the checked roster using saved compiler evidence')
     parser.add_argument('--campaign-manifest', type=Path)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--token-evidence-dir', type=Path,
@@ -255,8 +365,12 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.token_timeout_seconds < 1:
         parser.error('Token timeout must be positive')
+    if args.replay_reconciliation and (args.token_evidence_dir or args.campaign_manifest):
+        parser.error('Saved reconciliation already specifies the evidence and campaign')
     try:
         root = args.discovery_dir.resolve(strict=True)
+        if args.replay_reconciliation:
+            return publish_report(args.output, reconcile_saved(args.replay_reconciliation, root))
         with input_boundary():
             discovery, inventory, groups = checked_roster(root)
             selected = select_context_evidence(args.qualification, discovery, inventory, groups)
@@ -332,11 +446,7 @@ def main(argv=None):
             'translationQualifiedOccurrenceCount': 0,
             'contexts': context_results, 'occurrences': occurrence_results,
         }
-        report = dict(body, reconciliationIdentity=identity(body))
-        publish_checked(args.output, report, lambda path: checked_receipt(
-            path, identity_key='reconciliationIdentity', schema=body['schemaVersion']))
-        print(json.dumps({k: v for k, v in body.items() if k.endswith(('Count', 'Counts'))}))
-        return 3
+        return publish_report(args.output, body)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         print(f'GMP reconciliation error: {exc}', file=sys.stderr)
         return 2

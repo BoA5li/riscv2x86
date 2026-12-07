@@ -8,7 +8,7 @@ from pathlib import Path
 import sys
 
 from qualify_gmp_instances import checked_roster, checked_receipt
-from refine_gmp_expansion_tokens import asm_traces, resolve, source_coordinate
+from refine_gmp_expansion_tokens import asm_traces, checked_statement, resolve, source_coordinate
 from gmp_asm_context_evidence import checked_original_paths, context_components, outer_control_components
 
 from riscv2x86_py import project_native_binding as binding
@@ -120,7 +120,7 @@ def outer_match_summary(row):
     return 'one_matching_pair' if count == 1 else 'multiple_matching_pairs' if count else 'no_matching_pair'
 
 
-def diagnose_context(item, selected, original_records):
+def replay_context(item, selected, original_records):
     evidence = item['tokenEvidence']
     receipt = evidence['originalAst']
     if evidence.get('blocker') or evidence['returnCode'] != 0 or receipt['returnCode'] != 0:
@@ -187,6 +187,9 @@ def diagnose_context(item, selected, original_records):
             pair['derivedAstProblems'] = target_errors
             if pair['compatible'] and row.get('tokenProvenanceBlocker') == 'TOKEN_CONTEXT_MATCH_NOT_BIJECTIVE':
                 pair['outerControl'] = compare_outer(source_outer[occurrence], target_outer[key])
+                if pair['outerControl']['status'] == 'match':
+                    pair['outerControl']['frameIdentity'] = identity(source_outer[occurrence]['frames'])
+                    pair['derivedStatement'] = checked_statement(pool[key], artifacts['inputBytes'])
             pairs.append(pair)
         results.append({'occurrenceIdentity': occurrence, 'contextIdentity': context['contextIdentity'],
                         'sourceExpansion': row.get('sourceExpansion'),
@@ -200,7 +203,24 @@ def diagnose_context(item, selected, original_records):
     for row in results:
         for pair in row['pairs']:
             pair['compatibleAmbiguousOccurrenceCount'] = competing[pair['bindingIdentity']]
-    return results
+    return results, rechecked
+
+
+def checked_reconciliation(path, discovery_dir):
+    reconciliation = checked_receipt(path, identity_key='reconciliationIdentity', schema=INPUT)
+    discovery, eligibility, groups = checked_roster(discovery_dir)
+    if (reconciliation['discoveryIdentity'] != discovery['discoveryIdentity']
+            or reconciliation['eligibilityInventoryIdentity'] != eligibility['eligibilityInventoryIdentity']):
+        raise ValueError('AMBIGUITY_DIAGNOSTIC_ROSTER_MISMATCH')
+    expected = {(row['contextIdentity'], row['occurrenceIdentity']) for row in eligibility['records']}
+    rows = reconciliation['occurrences']
+    if len(rows) != len(expected) or {(r['contextIdentity'], r['occurrenceIdentity']) for r in rows} != expected:
+        raise ValueError('AMBIGUITY_DIAGNOSTIC_OCCURRENCE_CLOSURE_MISMATCH')
+    contexts = reconciliation['contexts']
+    if (len(contexts) != len(groups) or {r['contextIdentity']: r['occurrenceCount'] for r in contexts}
+            != {key: len(rows) for key, rows in groups.items()}):
+        raise ValueError('AMBIGUITY_DIAGNOSTIC_CONTEXT_CLOSURE_MISMATCH')
+    return reconciliation, groups
 
 
 def main(argv=None):
@@ -211,23 +231,10 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         with input_boundary():
-            reconciliation = json.loads(read_content(args.reconciliation))
-            sealed = {k: v for k, v in reconciliation.items() if k != 'reconciliationIdentity'}
-            discovery, eligibility, groups = checked_roster(args.discovery_dir)
-            if (reconciliation.get('schemaVersion') != INPUT
-                    or reconciliation.get('reconciliationIdentity') != identity(sealed)
-                    or reconciliation['discoveryIdentity'] != discovery['discoveryIdentity']
-                    or reconciliation['eligibilityInventoryIdentity'] != eligibility['eligibilityInventoryIdentity']):
-                raise ValueError('AMBIGUITY_DIAGNOSTIC_ROSTER_MISMATCH')
-            expected = {(row['contextIdentity'], row['occurrenceIdentity'])
-                        for row in eligibility['records']}
-            rows = reconciliation['occurrences']
-            if len(rows) != len(expected) or {(r['contextIdentity'], r['occurrenceIdentity'])
-                    for r in rows} != expected:
-                raise ValueError('AMBIGUITY_DIAGNOSTIC_OCCURRENCE_CLOSURE_MISMATCH')
+            reconciliation, groups = checked_reconciliation(args.reconciliation, args.discovery_dir)
         blocked = defaultdict(list)
         context_reports = {row['contextIdentity']: row for row in reconciliation['contexts']}
-        for row in rows:
+        for row in reconciliation['occurrences']:
             if row['mappingStatus'] == 'ambiguous_position_match':
                 blocked[row['contextIdentity']].append(row)
         contexts = []
@@ -235,8 +242,8 @@ def main(argv=None):
         for context, selected in sorted(blocked.items()):
             try:
                 with input_boundary():
-                    results = diagnose_context(context_reports[context], selected,
-                                               {r['occurrenceIdentity']: r for r in groups[context]})
+                    results, _ = replay_context(context_reports[context], selected,
+                                                {r['occurrenceIdentity']: r for r in groups[context]})
             except (ValueError, KeyError, OSError, TypeError, UnicodeError) as exc:
                 contexts.append({'contextIdentity': context, 'occurrenceCount': len(selected),
                                  'blocker': str(exc)})

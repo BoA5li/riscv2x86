@@ -71,6 +71,18 @@ def asm_traces(text, cwd, wanted):
     return result
 
 
+def checked_statement(candidate, raw):
+    start, stop = candidate['physicalStatementRange']
+    if not 0 <= start < stop <= len(raw) or bytes_identity(raw[start:stop]) != candidate['statementDigest']:
+        raise ValueError('DERIVED_STATEMENT_BYTES_CHANGED')
+    return {
+        'bindingIdentity': candidate['instanceBindingIdentity'], 'byteRange': [start, stop],
+        'statementDigest': candidate['statementDigest'], 'scope': 'frozen-preprocessed-translation-unit',
+        'typedOperandContractsComplete': candidate['typedOperandContractsComplete'],
+        'editApproval': 'requires-formal-translation-proof',
+    }
+
+
 def resolve(rows, derived, raw, trace, cwd, *, original_contexts=None, derived_contexts=None):
     ambiguous = [row for row in rows if row['mappingStatus'] == 'ambiguous_position_match']
     keys = {}
@@ -138,20 +150,11 @@ def resolve(rows, derived, raw, trace, cwd, *, original_contexts=None, derived_c
             if matches and 'tokenProvenanceBlocker' not in row:
                 row['tokenProvenanceBlocker'] = 'TOKEN_CONTEXT_MATCH_NOT_BIJECTIVE'
             continue
-        selected = pool[matches[0]]
-        start, stop = selected['physicalStatementRange']
-        if not 0 <= start < stop <= len(raw) or bytes_identity(raw[start:stop]) != selected['statementDigest']:
-            raise ValueError('DERIVED_STATEMENT_BYTES_CHANGED')
         row.update(mappingStatus='unique_token_provenance_match', tokenProvenance={
             'expansion': list(keys[occurrence][0]), 'spelling': list(keys[occurrence][1]),
             'scope': ('clang-provenance-and-exact-gcc-derived-asm-token-and-ast-context-match'
                       if occurrence in refined else 'clang-provenance-and-exact-gcc-derived-asm-token-match'),
-        }, derivedStatement={
-            'bindingIdentity': selected['instanceBindingIdentity'], 'byteRange': [start, stop],
-            'statementDigest': selected['statementDigest'], 'scope': 'frozen-preprocessed-translation-unit',
-            'typedOperandContractsComplete': selected['typedOperandContractsComplete'],
-            'editApproval': 'requires-formal-translation-proof',
-        })
+        }, derivedStatement=checked_statement(pool[matches[0]], raw))
         if occurrence in refined:
             operands, compound = original_contexts[occurrence]
             row['tokenProvenance']['operandContextIdentity'] = operands
