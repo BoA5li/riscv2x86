@@ -3,12 +3,15 @@
 import argparse
 from bisect import bisect_right
 from collections import Counter, defaultdict
+from copy import deepcopy
 import json
 from pathlib import Path
 import re
+import subprocess
 import sys
 
 from qualify_gmp_instances import checked_roster, checked_receipt
+from refine_gmp_expansion_tokens import acquire as refine_tokens
 
 from riscv2x86_py import native_captured_deployment as deployment
 from riscv2x86_py import native_project_corpus
@@ -234,7 +237,8 @@ def analyze_context(rows, chosen, entries, build_actions):
               'bindingBundle': str(bundle_path), 'bindingBundleDigest': expected,
               'derivedInputOccurrenceCount': len(bindings['records']),
               'analysisInputIdentity': receipt['analysisInputIdentity']}
-    return result, results
+    return result, results, (bindings['records'], artifacts['inputBytes'], context,
+                             artifacts['stages']['native-expanded']['stdoutPath'])
 
 
 def main(argv=None):
@@ -244,12 +248,19 @@ def main(argv=None):
                         help='Full result followed by optional recovery reports')
     parser.add_argument('--campaign-manifest', type=Path)
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--token-evidence-dir', type=Path,
+                        help='Collect compiler token provenance only for ambiguous contexts')
+    parser.add_argument('--token-timeout-seconds', type=int, default=120)
     args = parser.parse_args(argv)
+    if args.token_timeout_seconds < 1:
+        parser.error('Token timeout must be positive')
     try:
         root = args.discovery_dir.resolve(strict=True)
         with input_boundary():
             discovery, inventory, groups = checked_roster(root)
             selected = select_context_evidence(args.qualification, discovery, inventory, groups)
+        if args.token_evidence_dir:
+            args.token_evidence_dir.mkdir()
         context_results, occurrence_results = [], []
         with validated_batch(inventory):
             with input_boundary():
@@ -268,7 +279,8 @@ def main(argv=None):
                 if context in selected:
                     try:
                         with input_boundary():
-                            evidence, results = analyze_context(rows, selected[context], entries, actions)
+                            evidence, results, token_inputs = analyze_context(
+                                rows, selected[context], entries, actions)
                         summary.update(evidence)
                     except (OSError, ValueError, KeyError, TypeError) as exc:
                         error = str(exc)
@@ -282,6 +294,27 @@ def main(argv=None):
                                 'mappingStatus': status, 'originalMacroEditAuthorized': False,
                                 'translationEligibility': 'pending'}
                                for row in rows]
+                if args.token_evidence_dir and any(
+                        row['mappingStatus'] == 'ambiguous_position_match' for row in results):
+                    token_output = (args.token_evidence_dir / f'context-{index:03}').absolute()
+                    try:
+                        reports = {(r['inspectionReportPath'], r['inspectionReportDigest']) for r in rows}
+                        report_path, report_digest = reports.pop()
+                        if reports:
+                            raise ValueError('EXPANSION_TOKEN_DISCOVERY_REPORT_AMBIGUOUS')
+                        derived, raw, compile_context, raw_path = token_inputs
+                        trial = deepcopy(results)
+                        print(f'Collecting token provenance for context {index}', flush=True)
+                        evidence = refine_tokens(trial, derived, raw, compile_context, report_path,
+                                                 report_digest, token_output, args.token_timeout_seconds)
+                        if (digest(raw_path) != native.bytes_identity(raw)
+                                or digest(selected[context][0]) != selected[context][1]):
+                            raise ValueError('EXPANSION_TOKEN_DERIVED_INPUT_CHANGED')
+                        summary['tokenEvidence'] = evidence
+                        results = trial
+                    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+                        summary['tokenEvidence'] = {'artifactDirectory': str(token_output),
+                                                    'blocker': str(exc)}
                 context_results.append(summary)
                 occurrence_results.extend(results)
         body = {

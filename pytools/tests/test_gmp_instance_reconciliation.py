@@ -10,6 +10,7 @@ with patch.object(sys, 'path', [str(EXPERIMENT), *sys.path]):
     spec = spec_from_file_location('reconcile_gmp_qualification', EXPERIMENT / 'reconcile_gmp_qualification.py')
     module = module_from_spec(spec)
     spec.loader.exec_module(module)
+    from refine_gmp_expansion_tokens import resolve, source_coordinate
 
 
 class ReconciliationTests(TestCase):
@@ -56,3 +57,54 @@ class ReconciliationTests(TestCase):
             original.write_bytes(src + b'\n')
             with self.assertRaisesRegex(ValueError, 'ORIGINAL_EXPANSION_BYTES_CHANGED'):
                 module.reconcile(rows, candidates, functions, body, root)
+
+    def test_exact_tokens_resolve_reversed_sites_but_not_identical_statements(self):
+        from copy import deepcopy
+        from riscv2x86_py.c_preprocessing_tokens import tokens
+
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = root / 'macro.c'
+            raw = b'#define M(x) __asm__("" : "+r"(x))\nvoid f(void) { M(x); M(y); }\n'
+            source.write_bytes(raw)
+            sha = module.native.bytes_identity
+
+            def span(text, start):
+                begin = raw.index(text, start)
+                return {'file': str(source), 'fileDigest': sha(raw), 'beginOffset': begin,
+                        'endOffset': begin + len(text), 'sliceDigest': sha(text)}
+
+            template = span(b'__asm__', 0)
+            rows = []
+            trace = []
+            derived = []
+            expanded = b''
+            for value in ('x', 'y'):
+                invocation = span(('M(' + value + ')').encode(), raw.index(b'void'))
+                a = ':'.join(map(str, source_coordinate(invocation)))
+                b = ':'.join(map(str, source_coordinate(template)))
+                statement = '__asm__("" : "+r"(' + value + '))'
+                rows.append({'occurrenceIdentity': value, 'mappingStatus': 'ambiguous_position_match',
+                             'originalLocationEvidence': {'definitionSlice': template,
+                                                          'expansionTokenSlice': invocation},
+                             'candidateBindingIdentities': ['bound-y', 'bound-x']})
+                trace.extend(f"token '{token}'\tLoc=<{a} <Spelling={b}>>"
+                             for token in tokens(statement))
+            for value in ('y', 'x'):
+                statement = ('__asm__("" : "+r"(' + value + '))').encode()
+                start = len(expanded)
+                expanded += statement + b';'
+                end = start + len(statement)
+                derived.append({
+                    'instanceBindingIdentity': 'bound-' + value, 'physicalAstRange': [start, end],
+                    'physicalStatementRange': [start, end + 1],
+                    'statementDigest': sha(expanded[start:end + 1]),
+                    'typedOperandContractsComplete': True})
+            same = deepcopy(rows)
+            resolve(rows, derived, expanded, '\n'.join(trace), root)
+            self.assertEqual([r['derivedStatement']['bindingIdentity'] for r in rows],
+                             ['bound-x', 'bound-y'])
+            self.assertTrue(all(r['mappingStatus'] == 'unique_token_provenance_match' for r in rows))
+            self.assertEqual(rows[0]['derivedStatement']['editApproval'], 'requires-formal-translation-proof')
+            resolve(same, derived, expanded.replace(b'(y)', b'(x)'), '\n'.join(trace), root)
+            self.assertTrue(all(r['mappingStatus'] == 'ambiguous_position_match' for r in same))
