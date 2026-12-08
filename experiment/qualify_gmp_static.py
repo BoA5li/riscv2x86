@@ -4,6 +4,7 @@ import argparse
 from collections import Counter, defaultdict
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -21,6 +22,8 @@ from riscv2x86_py.project_archive_provenance import acquire_chain, replay_chain
 from riscv2x86_py.project_native_input import execution_environment
 
 SCHEMA = 'riscv2x86.gmp-static-route-qualification.v1'
+BATCH = 'riscv2x86.gmp-static-test-coverage.v1'
+VERIFIED = 'static_paired_link_evidence_verified'
 
 
 def unique(rows, reason):
@@ -170,7 +173,7 @@ def match_context(row, sources, targets, source_functions, target_functions):
             'matchedFunctions': sorted(names.intersection(target_functions[dst['headerOffset']]))}
 
 
-def qualify(args):
+def read_chains(args):
     origins = checked_receipt(args.archive_origins, identity_key='reconciliationIdentity', schema=ORIGINS)
     source = deployment.read(args.archive_chain)
     replay_chain(source)
@@ -179,11 +182,13 @@ def qualify(args):
     target = acquire_chain(args.target_library_records, args.target_archive)
     if not target['selection']['complete']:
         raise ValueError(f"STATIC_TARGET_ARCHIVE_CHAIN_INCOMPLETE:{target['blockers']}")
-    args.output.mkdir()
-    src, src_members, src_functions = relink(source, args.source_test_records, args.test_name, 243,
-                                            args.output / 'rv64')
-    dst, dst_members, dst_functions = relink(target, args.target_test_records, args.test_name, 62,
-                                            args.output / 'x86-64')
+    return origins, source, target
+
+
+def qualify(args, origins, source, target, test_name, output):
+    output.mkdir()
+    src, src_members, src_functions = relink(source, args.source_test_records, test_name, 243, output / 'rv64')
+    dst, dst_members, dst_functions = relink(target, args.target_test_records, test_name, 62, output / 'x86-64')
     if src['testSourceDigests'] != dst['testSourceDigests']:
         raise ValueError('STATIC_SOURCE_TARGET_TEST_SIGNATURE_MISMATCH')
     sources = compile_members(checked_records(source['recordsPath'])['actions'], src_members)
@@ -204,10 +209,47 @@ def qualify(args):
         deployment.verify_snapshots([*side['inputs'], side['executable'], side['map'], side['log']])
     return deployment.seal({
         'schemaVersion': SCHEMA, 'archiveOriginIdentity': origins['reconciliationIdentity'],
+        'testName': test_name,
         'source': src, 'target': dst, 'contexts': rows, 'contextCount': len(rows),
         'occurrenceCount': sum(counts.values()), 'occurrenceStatusCounts': dict(counts),
         'staticEvaluationAdapterImplemented': False, 'semanticApproval': False,
     }, 'qualificationIdentity')
+
+
+def coverage(origins, source, target, previous, current):
+    roster = {row['contextIdentity']: tuple(row['occurrenceIdentities']) for row in origins['contexts']}
+    verified_by = defaultdict(list)
+    prior_contexts = set()
+    reports = [(True, ref, report) for ref, report in previous]
+    reports.extend((False, ref, report) for ref, report in current)
+    for is_prior, ref, report in reports:
+        expected = (origins['reconciliationIdentity'], source['inventoryIdentity'], target['inventoryIdentity'])
+        actual = (report['archiveOriginIdentity'], report['source']['archiveInventoryIdentity'],
+                  report['target']['archiveInventoryIdentity'])
+        rows = report['contexts']
+        if (actual != expected or len(rows) != len(roster)
+                or {r['contextIdentity']: tuple(r['occurrenceIdentities']) for r in rows} != roster):
+            raise ValueError('STATIC_TEST_COVERAGE_ROSTER_OR_ARCHIVES_MISMATCH')
+        for row in rows:
+            key = row['contextIdentity']
+            if row['status'] == VERIFIED:
+                verified_by[key].append(ref)
+                if is_prior:
+                    prior_contexts.add(key)
+    rows = [{'contextIdentity': key, 'occurrenceIdentities': list(ids),
+             'verifiedQualifications': verified_by[key]} for key, ids in roster.items()]
+    return {
+        'contexts': rows, 'occurrenceCount': sum(map(len, roster.values())),
+        'verifiedOccurrenceCount': sum(len(roster[key]) for key, refs in verified_by.items() if refs),
+        'newlyVerifiedOccurrenceCount': sum(len(roster[key]) for key, refs in verified_by.items()
+                                           if refs and key not in prior_contexts),
+    }
+
+
+def save_qualification(path, report):
+    publish_checked(path, report, lambda result: checked_receipt(
+        result, identity_key='qualificationIdentity', schema=SCHEMA))
+    return deployment.snapshot(path), report
 
 
 def main():
@@ -216,16 +258,52 @@ def main():
         parser.add_argument('--' + name, type=Path, required=True)
     for name in ('source-test-records', 'target-test-records'):
         parser.add_argument('--' + name, type=Path, action='append', required=True)
-    parser.add_argument('--test-name', default='t-powm')
+    parser.add_argument('--test-name', action='append', help='Repeat to check several paired test links')
+    parser.add_argument('--prior-qualification', type=Path, action='append', default=[],
+                        help='Include existing compatible per-test reports in coverage accounting')
     args = parser.parse_args()
     try:
-        report = qualify(args)
-        path = args.output / 'qualification.json'
-        publish_checked(path, report, lambda result: checked_receipt(
-            result, identity_key='qualificationIdentity', schema=SCHEMA))
-        print(json.dumps({k: v for k, v in report.items() if k.endswith(('Count', 'Counts'))}))
+        names = list(dict.fromkeys(args.test_name or ['t-powm']))
+        if any(not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.+-]*', name) for name in names):
+            raise ValueError('STATIC_TEST_NAME_INVALID')
+        origins, source, target = read_chains(args)
+        if len(names) == 1 and not args.prior_qualification:
+            report = qualify(args, origins, source, target, names[0], args.output)
+            path = args.output / 'qualification.json'
+            save_qualification(path, report)
+            print(json.dumps({k: v for k, v in report.items() if k.endswith(('Count', 'Counts'))}))
+            print(path)
+            return 0
+
+        previous = []
+        for path in args.prior_qualification:
+            ref = deployment.snapshot(path)
+            report = checked_receipt(path, identity_key='qualificationIdentity', schema=SCHEMA)
+            for side in ('source', 'target'):
+                data = report[side]
+                deployment.verify_snapshots([*data['inputs'], data['executable'], data['map'], data['log']])
+            deployment.verify_snapshot(ref)
+            previous.append((ref, report))
+        coverage(origins, source, target, previous, [])
+        args.output.mkdir()
+        reports, failures = [], {}
+        for name in names:
+            print(f'Static link qualification: {name}', flush=True)
+            output = args.output / name
+            try:
+                report = qualify(args, origins, source, target, name, output)
+                reports.append(save_qualification(output / 'qualification.json', report))
+            except EVIDENCE_ERRORS + (subprocess.SubprocessError,) as exc:
+                failures[name] = str(exc)
+        summary = coverage(origins, source, target, previous, reports)
+        body = {'schemaVersion': BATCH, 'archiveOriginIdentity': origins['reconciliationIdentity'],
+                'testsFailed': failures, 'staticExecutionPerformed': False, 'semanticApproval': False, **summary}
+        path = args.output / 'coverage.json'
+        publish_checked(path, deployment.seal(body, 'coverageIdentity'), lambda result: checked_receipt(
+            result, identity_key='coverageIdentity', schema=BATCH))
+        print(json.dumps({k: v for k, v in body.items() if k.endswith('Count') or k == 'testsFailed'}))
         print(path)
-        return 0
+        return 3 if failures else 0
     except EVIDENCE_ERRORS + (subprocess.SubprocessError,) as exc:
         print(f'GMP static qualification error: {exc}', file=sys.stderr)
         return 2
