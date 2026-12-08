@@ -9,7 +9,7 @@ import sys
 
 from qualify_gmp_campaign import EVIDENCE_ERRORS, SCHEMA as CAMPAIGN, deployment as d
 from qualify_gmp_instances import checked_receipt
-from qualify_gmp_static import SCHEMA as STATIC, compile_members, match_context, unique
+from qualify_gmp_static import SCHEMA as STATIC, compile_members, match_context, staging_bindings, unique
 from reconcile_gmp_archive_members import SCHEMA as ORIGINS
 
 from riscv2x86_py import native_original_pipeline as original
@@ -36,7 +36,7 @@ def run_command(argv, cwd, env, logdir, timeout):
         raise StageFailure(str(logdir), code or 2)
 
 
-def profile(side, machine):
+def profile(side, machine, *, origins=None, staging_evidence=None):
     refs = [*side['inputs'], side['executable'], side['map'], side['log']]
     d.verify_snapshots(refs)
     records_ref = side['inputs'][0]
@@ -84,10 +84,17 @@ def profile(side, machine):
     environment = execution_environment(capture.read(receipt))
     environment['LC_ALL'] = 'C'
     d.verify_snapshots(refs)
+    staging = staging_bindings(origins, chain, actions, pairs, staging_evidence)
+    producers = compile_members(actions, pairs)
+    for pair in staging.values():
+        if pair not in producers:
+            producers.append(pair)
+    if staging_evidence:
+        refs.extend(staging_evidence.values())
     return {'machine': machine, 'archive': archive_ref, 'refs': [*refs, *tools.values()],
             'archiveTools': tools, 'layout': archive_layout(members), 'link': link,
             'positions': positions, 'env': environment, 'functions': functions,
-            'producers': compile_members(actions, pairs)}
+            'producers': producers, 'staging': staging}
 
 
 def rebuild(side, binding, action_id, input_path, expected_symbols, root, timeout):
@@ -151,7 +158,8 @@ def execute_context(row, context, origin, sides, args, root):
     src, dst = sides
     if row['occurrenceIdentities'] != origin['occurrenceIdentities']:
         raise ValueError('STATIC_EXECUTION_OCCURRENCE_ROSTER_MISMATCH')
-    proven = match_context(origin, src['producers'], dst['producers'], src['functions'], dst['functions'])
+    proven = match_context(origin, src['producers'], dst['producers'], src['functions'], dst['functions'],
+                           src.get('staging'))
     if any(row.get(key) != value for key, value in proven.items()) or proven['status'] != 'static_paired_link_evidence_verified':
         raise ValueError('STATIC_EXECUTION_QUALIFICATION_REDERIVATION_MISMATCH')
     root.mkdir()
@@ -240,7 +248,10 @@ def main():
             raise ValueError('STATIC_EXECUTION_QUALIFIED_CONTEXT_REQUIRED')
         output = args.output.absolute()
         output.mkdir()
-        sides = (profile(qualification['source'], 243), profile(qualification['target'], 62))
+        staging = qualification.get('stagingEvidence')
+        src = (profile(qualification['source'], 243, origins=origins, staging_evidence=staging)
+               if staging else profile(qualification['source'], 243))
+        sides = (src, profile(qualification['target'], 62))
         rows = []
         for i, row in enumerate(selected[:args.limit_contexts], 1):
             context_id = row['contextIdentity']

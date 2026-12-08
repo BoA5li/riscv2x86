@@ -1,13 +1,68 @@
+import json
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
 with patch.object(sys, 'path', [str(Path(__file__).resolve().parents[2] / 'experiment'), *sys.path]):
-    from qualify_gmp_static import coverage, match_context
+    from qualify_gmp_static import FOLLOWUP, coverage, deployment, match_context, staging_bindings
 
 
 class StaticQualificationTests(TestCase):
+    def test_replayed_staging_requires_member_binding_and_paired_code_contribution(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ('producer.o', 'lt1-producer.o', 'libgmp.a'):
+                (root / name).write_bytes(b'member' if name.endswith('.o') else b'archive')
+            obj = deployment.snapshot(root / 'producer.o')
+            staged = deployment.snapshot(root / 'lt1-producer.o')
+            archive = deployment.snapshot(root / 'libgmp.a')
+            relation = dict(staged, path='/original/lt1-producer.o', resolvedPath='/original/lt1-producer.o',
+                            archiveActionIdentity='append', archiveStartedMonotonicNs=10)
+            row = {'status': 'libtool_staging_correlated', 'contextIdentity': 'ctx',
+                   'occurrenceIdentities': ['candidate'], 'object': obj,
+                   'archiveInput': relation, 'compileActionIdentity': 'cc'}
+            compile_action = {'kind': 'compile', 'actionIdentity': 'cc', 'observedOutput': obj,
+                              'observedCompileInputs': {'sourceDigest': 'source'}, 'arguments': ['cc'],
+                              'observedInvocationInterval': {'finish': 9},
+                              'exitStatusObserved': True, 'observedReturnCode': 0}
+            append = {'actionIdentity': 'append', 'archiveOperationEvidence': {
+                'after': {'archive': {'digest': archive['digest']}},
+            }}
+            chain = {'inventoryIdentity': 'rv', 'archiveDigest': archive['digest'],
+                     'selection': {'operationIdentities': ['append']}}
+            origins = {'reconciliationIdentity': 'origins', 'contexts': [row]}
+            member = {'name': 'lt1-producer.o', 'digest': obj['digest'], 'headerOffset': 100}
+            stage = {'contextIdentity': 'ctx', 'occurrenceIdentities': ['candidate'],
+                     'archiveActionIdentity': 'append', 'compileActionIdentity': 'cc',
+                     'historicalInputPath': relation['path'], 'object': obj, 'stagedObject': staged}
+            replay = {'reproducedArchiveMatches': True, 'stagedObjects': [stage], 'steps': [{
+                'archiveActionIdentity': 'append', 'returnCode': 0,
+                'expectedDigest': archive['digest'], 'observedDigest': archive['digest'],
+            }]}
+            followup = root / 'followup.json'
+
+            def binding():
+                report = {'schemaVersion': FOLLOWUP, 'archiveOriginIdentity': 'origins',
+                          'archiveInventoryIdentity': 'rv', 'stagingReplay': replay}
+                followup.write_text(json.dumps(deployment.seal(report, 'followupIdentity')))
+                evidence = {'followup': deployment.snapshot(followup), 'reproducedArchive': archive}
+                return staging_bindings(origins, chain, [compile_action, append], [(member, relation)], evidence)
+
+            staged_bindings = binding()
+            target = dict(compile_action, actionIdentity='target')
+            target_member = dict(member, headerOffset=200)
+            targets = [(target_member, target)]
+            result = match_context(row, [], targets, {100: {'fn'}}, {200: {'fn'}}, staged_bindings)
+            self.assertEqual(result['sourceBindingMethod'], 'libtool_staging_archive_reproduced')
+            self.assertEqual(result['status'], 'static_paired_link_evidence_verified')
+            self.assertEqual(match_context(row, [], targets, {}, {200: {'fn'}}, staged_bindings)['status'],
+                             'static_source_code_contribution_unconfirmed')
+            stage['historicalInputPath'] = '/wrong-archive-input.o'
+            with self.assertRaisesRegex(ValueError, 'STAGING_REPLAY_MEMBER_BINDING_MISMATCH'):
+                binding()
+
     def test_tests_count_only_newly_verified_occurrences_and_keep_evidence(self):
         origins = {'reconciliationIdentity': 'origin', 'contexts': [
             {'contextIdentity': 'both', 'occurrenceIdentities': ['1', '2']},
