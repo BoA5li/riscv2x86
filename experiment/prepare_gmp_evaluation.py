@@ -187,12 +187,14 @@ def check_context(path, task):
     return row
 
 
-def translate(roster, output, *, install, timeout, max_contexts, resume):
+def translate(roster, output, *, install, timeout, max_contexts, resume, route=None):
     ref, plan = frozen_input(roster, PLAN, 'rosterIdentity')
     d.verify_snapshots([plan['campaign'], plan['archiveOrigins'], plan['staticCoverage']])
     install = resolve_install_dir(install)
     launcher = d.snapshot(install / 'support/pythonRun')
     config = {'roster': ref, 'launcher': launcher, 'tool': d.snapshot(__file__), 'timeoutSeconds': timeout}
+    if route:
+        config['selectedRoute'] = route
     output.mkdir(exist_ok=resume)
     settings = output / 'settings.json'
     if resume:
@@ -204,6 +206,8 @@ def translate(roster, output, *, install, timeout, max_contexts, resume):
     records = []
     started = 0
     for number, task in enumerate(plan['contexts'], 1):
+        if route and not any(row['route'] == route for row in task['instances']):
+            continue
         folder = output / f'context-{number:04}'
         result = folder / 'result.json'
         if result.is_file():
@@ -229,6 +233,9 @@ def translate(roster, output, *, install, timeout, max_contexts, resume):
 
     body = d.seal({'schemaVersion': RUN, **config, 'readyCandidateCount': expected,
                    'recordedContextCount': len(records), 'plannedContextCount': len(plan['contexts']),
+                   'selectedContextCount': sum(
+                       route is None or any(row['route'] == route for row in task['instances'])
+                       for task in plan['contexts']),
                    'translationOutcomeCounts': dict(counts),
                    'translationOutcomeCountsByRoute': {name: dict(c) for name, c in by_route.items()},
                    'failedContextCount': sum(row['failure'] is not None for row in records),
@@ -254,6 +261,7 @@ def main():
     batch.add_argument('--ghidra-install-dir')
     batch.add_argument('--timeout-seconds', type=int, default=600)
     batch.add_argument('--max-contexts', type=int)
+    batch.add_argument('--route', choices=('shared', 'static'))
     batch.add_argument('--resume', action='store_true')
     args = parser.parse_args()
     try:
@@ -269,7 +277,8 @@ def main():
             if not 1 <= args.timeout_seconds <= 86400 or (args.max_contexts is not None and args.max_contexts < 1):
                 parser.error('invalid timeout or context limit')
             path, result = translate(args.roster, args.output, install=args.ghidra_install_dir,
-                                     timeout=args.timeout_seconds, max_contexts=args.max_contexts, resume=args.resume)
+                                     timeout=args.timeout_seconds, max_contexts=args.max_contexts,
+                                     resume=args.resume, route=args.route)
             print(json.dumps({key: val for key, val in result.items()
                               if key.endswith(('Count', 'Counts', 'CountsByRoute'))}))
         print(path)

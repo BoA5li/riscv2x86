@@ -77,6 +77,8 @@ def results_for(record, result, routing):
             'formalAttempts': [{
                 'attemptArtifactId': a['attemptArtifactId'], 'status': a['status'],
                 'layers': a['layers'], 'l3ScopeDecision': a.get('l3ScopeDecision'),
+                'l1CanonicalInstructionCoverageVerified': (
+                    (a.get('obligationAssessment') or {}).get('canonicalInstructionCoverageVerified')),
             } for a in attempts.get(fragment, [])],
             'l3Routing': scopes.get(fragment),
         })
@@ -89,6 +91,10 @@ def evaluate(args):
     if progress['roster'] != roster_ref:
         raise ValueError('GMP_SHARED_TRANSLATION_ROSTER_MISMATCH')
     record = select(roster, progress, args.context)
+    return evaluate_context(args, roster_ref, roster, progress_ref, record)
+
+
+def evaluate_context(args, roster_ref, roster, progress_ref, record):
     task = record['task']
     # Re-derive the reported outcomes before using any report from a batch.
     if record != context_result(task, record['translatedReport'], record['originalRun'], record['failure']):
