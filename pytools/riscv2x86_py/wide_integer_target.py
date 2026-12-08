@@ -50,10 +50,10 @@ def derive(s,plan,env):
     from .phase6c_constraints import (TargetConstraintModel,TargetConstraintDerivationResult as R,
         TargetConstraintReasonCode as E,TargetOperandConstraint,TargetOperandRole as Role,TargetOperandClass as Class)
     from .c_module.phase6c_x86_gnu_inline_asm import X86GprOperandContract,X86OperandRole,X86GnuInlineAsmContract
-    from .source_model_diagnostics import missing
+    from .source_model_diagnostics import constraint_details
     if not env.supports_gnu_inline_asm or 'x86:gpr_inline_asm' not in env.available_features:
         return R.failure(plan_id=plan.plan_id,reason_codes=(E.X86_INLINE_ASM_FEATURE_UNAVAILABLE,))
-    if not applicable(s):return R.failure(plan_id=plan.plan_id,reason_codes=(E.X86_INLINE_ASM_SOURCE_INCOMPLETE,),details=missing(s))
+    if not applicable(s):return R.failure(plan_id=plan.plan_id,reason_codes=(E.X86_INLINE_ASM_SOURCE_INCOMPLETE,),details=constraint_details(s))
     operands=[];target=[]
     for o in s.operands.operands:
         output=o.source_operand_index==s.value_operation.result_operand_index

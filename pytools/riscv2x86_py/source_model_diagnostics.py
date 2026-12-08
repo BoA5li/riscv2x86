@@ -1,4 +1,7 @@
 """Diagnostic-only projection of the actual Phase-6A models."""
+import json
+
+
 def missing(model):
     reasons=[]
     if not model.operands.complete:
@@ -17,3 +20,10 @@ def missing(model):
         'implicitStateComplete':model.implicit_state.complete,
         'valueOperationPresent':model.value_operation is not None,
         'valueProgramPresent':model.value_program is not None}
+
+
+def constraint_details(model):
+    """Project structured diagnostics into the scalar Phase 6C details schema."""
+    details = missing(model)
+    details['missingSourceFacts'] = json.dumps(details['missingSourceFacts'])
+    return details
