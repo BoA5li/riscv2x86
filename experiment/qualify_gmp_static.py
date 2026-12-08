@@ -10,7 +10,7 @@ import sys
 
 from qualify_gmp_campaign import EVIDENCE_ERRORS, deployment, output_key
 from qualify_gmp_instances import checked_receipt
-from reconcile_gmp_archive_members import SCHEMA as ORIGINS
+from reconcile_gmp_archive_members import SCHEMA as ORIGINS, log_evidence
 
 from riscv2x86_py import project_build_capture as capture
 from riscv2x86_py.native_archive_selection import member_contributions
@@ -206,6 +206,95 @@ def staging_bindings(origins, chain, actions, pairs, evidence):
     return bindings
 
 
+def target_staging_origins(chain, records, pairs):
+    records_path = Path(chain['recordsPath'])
+    build = records_path.parent / 'build'
+    state = deployment.read(records_path.parent / 'run-status.json')
+    deployment.checked(state, 'stateIdentity')
+    run = unique([r for r in records['runRecords'] if r['stage'] == 'build'
+                  and r['returnCode'] == 0], 'STATIC_TARGET_BUILD_RUN_NOT_UNIQUE')
+    step = unique([r for r in state['stages'] if r['stage'] == 'build'
+                   and r['returnCode'] == 0], 'STATIC_TARGET_BUILD_STEP_NOT_UNIQUE')
+    if (records['stageSelection'] != 'build' or Path(run['directory']).resolve() != build
+            or Path(step['logPath']).resolve() != build.parent / 'build.log'
+            or records['captureConfig'] not in step['command'] or str(build) not in step['command']):
+        raise ValueError('STATIC_TARGET_STAGING_BUILD_LOG_CONTEXT_MISMATCH')
+    log_ref, log = deployment.snapshot_content(step['logPath'])
+    actions = {a['actionIdentity']: a for a in records['actions']}
+    selected = [actions[key] for key in chain['selection']['operationIdentities']]
+    stages, appends = log_evidence(log.raw.decode('utf-8', errors='replace'), build, selected)
+    by_object = defaultdict(list)
+    for action in actions.values():
+        obj = action.get('observedOutput')
+        if (action['kind'] == 'compile' and obj and action.get('observedCompileInputs')
+                and action.get('exitStatusObserved') is True and action.get('observedReturnCode') == 0
+                and (obj.get('elfHeader') or {}).get('machine') == 62):
+            by_object[output_key(obj)].append(action)
+    name_counts = Counter(member['name'] for member, _ in pairs)
+    rows = []
+    for member, relation in pairs:
+        hints = stages.get(relation['resolvedPath'], [])
+        append = appends.get(relation['archiveActionIdentity'], [])
+        if (len(hints) != 1 or len(append) != 1 or hints[0]['line'] >= append[0]
+                or name_counts[member['name']] != 1 or by_object.get(output_key(relation))):
+            continue
+        candidates = by_object.get((hints[0]['source'], relation['digest']), [])
+        if len(candidates) != 1:
+            continue
+        action = candidates[0]
+        interval = action.get('observedInvocationInterval', {})
+        start, finish = interval.get('start'), interval.get('finish')
+        if not (type(start) is int and type(finish) is int
+                and start <= finish < relation['archiveStartedMonotonicNs']):
+            continue
+        rows.append({
+            'status': STAGED, 'contextIdentity': str(member['headerOffset']),
+            'occurrenceIdentities': [], 'compileActionIdentity': action['actionIdentity'],
+            'object': action['observedOutput'], 'archiveInput': relation,
+            'stagingLogEntries': hints, 'archiveAppendLogLines': append,
+        })
+    return deployment.seal({
+        'archiveInventoryIdentity': chain['inventoryIdentity'], 'buildLog': log_ref, 'contexts': rows,
+    }, 'reconciliationIdentity')
+
+
+def target_staging_evidence(chain, output):
+    from plan_gmp_static_followup import replay_staging
+
+    records = checked_records(chain['recordsPath'])
+    ref, content = deployment.snapshot_content(chain['archivePath'])
+    if ref['digest'] != chain['archiveDigest']:
+        raise ValueError('STATIC_TARGET_STAGING_ARCHIVE_CHANGED')
+    pairs = archive_pairs(content, chain)
+    origins = target_staging_origins(chain, records, pairs)
+    if not origins['contexts']:
+        raise ValueError('STATIC_TARGET_STAGING_BINDINGS_NOT_FOUND')
+    output.mkdir()
+    entries = [(row, None) for row in origins['contexts']]
+    replay = replay_staging(entries, chain, records, origins, output / 'archive-replay')
+    path = output / 'followup.json'
+    publish_checked(path, deployment.seal({
+        'schemaVersion': FOLLOWUP, 'archiveOriginIdentity': origins['reconciliationIdentity'],
+        'archiveInventoryIdentity': chain['inventoryIdentity'], 'stagingReplay': replay,
+    }, 'followupIdentity'), lambda result: checked_receipt(
+        result, identity_key='followupIdentity', schema=FOLLOWUP))
+    if not replay['reproducedArchiveMatches']:
+        raise ValueError(f'STATIC_TARGET_STAGING_ARCHIVE_REPLAY_FAILED:{path}')
+    return {'followup': deployment.snapshot(path), 'reproducedArchive': deployment.snapshot(
+        output / 'archive-replay' / Path(chain['archivePath']).name)}
+
+
+def target_compile_members(chain, records, pairs, staging_evidence=None):
+    producers = compile_members(records['actions'], pairs)
+    if staging_evidence:
+        origins = target_staging_origins(chain, records, pairs)
+        staged = staging_bindings(origins, chain, records['actions'], pairs, staging_evidence)
+        if staged.keys() != {row['contextIdentity'] for row in origins['contexts']}:
+            raise ValueError('STATIC_TARGET_STAGING_BINDING_CLOSURE_MISMATCH')
+        producers.extend(staged.values())
+    return producers
+
+
 def match_context(row, sources, targets, source_functions, target_functions, staging=None):
     staged = (staging or {}).get(row.get('contextIdentity')) if row['status'] == STAGED else None
     if row['status'] != 'direct_archive_input_confirmed' and staged is None:
@@ -273,7 +362,8 @@ def audit_existing_link(side, chain, machine):
     return side, archive_pairs(content, chain), member_functions(audit)
 
 
-def paired_report(origins, source, target, test_name, src_link, dst_link, staging_evidence=None):
+def paired_report(origins, source, target, test_name, src_link, dst_link, staging_evidence=None,
+                  target_staging=None):
     src, src_members, src_functions = src_link
     dst, dst_members, dst_functions = dst_link
     if src['testSourceDigests'] != dst['testSourceDigests']:
@@ -281,7 +371,7 @@ def paired_report(origins, source, target, test_name, src_link, dst_link, stagin
     actions = checked_records(source['recordsPath'])['actions']
     staging = staging_bindings(origins, source, actions, src_members, staging_evidence)
     sources = compile_members(actions, src_members)
-    targets = compile_members(checked_records(target['recordsPath'])['actions'], dst_members)
+    targets = target_compile_members(target, checked_records(target['recordsPath']), dst_members, target_staging)
     rows, target_users = [], Counter()
     for row in origins['contexts']:
         result = match_context(row, sources, targets, src_functions, dst_functions, staging)
@@ -305,14 +395,16 @@ def paired_report(origins, source, target, test_name, src_link, dst_link, stagin
     }
     if staging_evidence:
         report['stagingEvidence'] = staging_evidence
+    if target_staging:
+        report['targetStagingEvidence'] = target_staging
     return deployment.seal(report, 'qualificationIdentity')
 
 
-def qualify(args, origins, source, target, test_name, output, staging_evidence=None):
+def qualify(args, origins, source, target, test_name, output, staging_evidence=None, target_staging=None):
     output.mkdir()
     src = relink(source, args.source_test_records, test_name, 243, output / 'rv64')
     dst = relink(target, args.target_test_records, test_name, 62, output / 'x86-64')
-    return paired_report(origins, source, target, test_name, src, dst, staging_evidence)
+    return paired_report(origins, source, target, test_name, src, dst, staging_evidence, target_staging)
 
 
 def coverage(origins, source, target, previous, current):
@@ -362,6 +454,8 @@ def main():
                         help='Include existing compatible per-test reports in coverage accounting')
     parser.add_argument('--staging-followup', type=Path)
     parser.add_argument('--staging-archive', type=Path)
+    parser.add_argument('--target-staging-output', type=Path,
+                        help='Reproduce the target archive with verified Libtool staging bindings')
     parser.add_argument('--recheck-prior-links', action='store_true')
     args = parser.parse_args()
     if bool(args.staging_followup) != bool(args.staging_archive):
@@ -378,8 +472,10 @@ def main():
         staging = ({'followup': deployment.snapshot(args.staging_followup),
                     'reproducedArchive': deployment.snapshot(args.staging_archive)}
                    if args.staging_followup else None)
+        target_staging = (target_staging_evidence(target, args.target_staging_output.resolve())
+                          if args.target_staging_output else None)
         if len(names) == 1 and not args.prior_qualification:
-            report = qualify(args, origins, source, target, names[0], args.output, staging)
+            report = qualify(args, origins, source, target, names[0], args.output, staging, target_staging)
             path = args.output / 'qualification.json'
             save_qualification(path, report)
             print(json.dumps({k: v for k, v in report.items() if k.endswith(('Count', 'Counts'))}))
@@ -407,7 +503,7 @@ def main():
                     name = qualification_test_name(old)
                     src = audit_existing_link(old['source'], source, 243)
                     dst = audit_existing_link(old['target'], target, 62)
-                    report = paired_report(origins, source, target, name, src, dst, staging)
+                    report = paired_report(origins, source, target, name, src, dst, staging, target_staging)
                     current = {row['contextIdentity']: row['status'] for row in report['contexts']}
                     if any(row['status'] == VERIFIED and current[row['contextIdentity']] != VERIFIED
                            for row in old['contexts']):
@@ -421,7 +517,7 @@ def main():
             print(f'Static link qualification: {name}', flush=True)
             output = args.output / name
             try:
-                report = qualify(args, origins, source, target, name, output, staging)
+                report = qualify(args, origins, source, target, name, output, staging, target_staging)
                 reports.append(save_qualification(output / 'qualification.json', report))
             except EVIDENCE_ERRORS + (subprocess.SubprocessError,) as exc:
                 failures[name] = str(exc)

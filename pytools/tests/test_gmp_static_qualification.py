@@ -1,15 +1,86 @@
 import json
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
-from unittest import TestCase
+from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 with patch.object(sys, 'path', [str(Path(__file__).resolve().parents[2] / 'experiment'), *sys.path]):
-    from qualify_gmp_static import FOLLOWUP, coverage, deployment, match_context, staging_bindings
+    from qualify_gmp_static import (
+        FOLLOWUP, archive_pairs, coverage, deployment, match_context, staging_bindings,
+        target_compile_members, target_staging_evidence,
+    )
 
 
 class StaticQualificationTests(TestCase):
+    @skipUnless(shutil.which('ar'), 'GNU ar required')
+    def test_target_staging_reproduces_archive_and_uses_logged_producer(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            build = root / 'build'
+            build.mkdir()
+            obj, other, staged, archive = [
+                build / name for name in ('source.o', 'same-bytes.o', 'lt1-source.o', 'libgmp.a')
+            ]
+            for path in (obj, other, staged):
+                path.write_bytes(b'object bytes\n')
+            ar = shutil.which('ar')
+            argv = [ar, 'qDc', str(archive), str(staged)]
+            subprocess.run(argv, check=True)
+            archive_ref = deployment.snapshot(archive)
+            obj_ref = deployment.snapshot(obj)
+            stage_ref = deployment.snapshot(staged)
+            relation = dict(stage_ref, archiveActionIdentity='append', archiveStartedMonotonicNs=10)
+            cfg = root / 'capture.json'
+            cfg.write_text(json.dumps({
+                'tools': {'target-ar': {'path': ar, 'digest': deployment.snapshot(ar)['digest']}},
+                'archiveCapture': {'tools': {'target-ar': {'profile': 'gnu-ar'}}},
+            }))
+            log = root / 'build.log'
+            log.write_text('libtool: link: ln source.o lt1-source.o || cp source.o lt1-source.o\n'
+                           f'libtool: link: {" ".join(argv)}\n')
+            (root / 'run-status.json').write_text(json.dumps(deployment.seal({'stages': [{
+                'stage': 'build', 'returnCode': 0, 'logPath': str(log),
+                'command': ['capture', str(cfg), str(build)],
+            }]}, 'stateIdentity')))
+            compiled = {'kind': 'compile', 'actionIdentity': 'cc', 'arguments': ['cc'],
+                        'observedOutput': dict(obj_ref, elfHeader={'machine': 62}),
+                        'observedCompileInputs': {'sourceDigest': 'same-c'}, 'exitStatusObserved': True,
+                        'observedReturnCode': 0, 'observedInvocationInterval': {'start': 7, 'finish': 9}}
+            unrelated = dict(compiled, actionIdentity='other',
+                             observedOutput=dict(deployment.snapshot(other), elfHeader={'machine': 62}))
+            archive_action = {'kind': 'archive', 'actionIdentity': 'append', 'arguments': argv,
+                              'archiveOperationEvidence': {
+                'before': {'profile': 'gnu-ar', 'arguments': argv[1:], 'inputs': [stage_ref],
+                           'archive': {}, 'plan': {'operation': 'append'}},
+                'after': {'archive': {'digest': archive_ref['digest']}},
+            }}
+            records = {
+                'captureConfig': str(cfg), 'stageSelection': 'build',
+                'runRecords': [{'stage': 'build', 'returnCode': 0, 'directory': str(build)}],
+                'actions': [compiled, unrelated, archive_action],
+            }
+            chain = {'recordsPath': str(root / 'records.json'), 'archivePath': str(archive),
+                     'archiveDigest': archive_ref['digest'], 'inventoryIdentity': 'x86-archive',
+                     'selection': {'operationIdentities': ['append'], 'members': [relation]}}
+            pairs = archive_pairs(archive.read_bytes(), chain)
+            self.assertEqual(target_compile_members(chain, records, pairs), [])
+            with patch('qualify_gmp_static.checked_records', return_value=records):
+                evidence = target_staging_evidence(chain, root / 'proof')
+            member, producer = target_compile_members(chain, records, pairs, evidence)[0]
+            self.assertEqual((member['name'], producer['actionIdentity']), ('lt1-source.o', 'cc'))
+            origin = {'status': 'direct_archive_input_confirmed', 'archiveInput': obj_ref,
+                      'compileActionIdentity': 'cc'}
+            rv64_member = dict(member, headerOffset=0)
+            verified = match_context(origin, [(rv64_member, compiled)], [(member, producer)],
+                                     {0: {'fn'}}, {member['headerOffset']: {'fn'}})
+            self.assertEqual(verified['status'], 'static_paired_link_evidence_verified')
+            log.write_text(log.read_text().replace('ln source.o', 'ln same-bytes.o'))
+            with self.assertRaisesRegex(ValueError, 'STAGING_REPLAY_ARCHIVE_MISMATCH'):
+                target_compile_members(chain, records, pairs, evidence)
+
     def test_replayed_staging_requires_member_binding_and_paired_code_contribution(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

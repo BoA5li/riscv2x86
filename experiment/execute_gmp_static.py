@@ -9,7 +9,9 @@ import sys
 
 from qualify_gmp_campaign import EVIDENCE_ERRORS, SCHEMA as CAMPAIGN, deployment as d
 from qualify_gmp_instances import checked_receipt
-from qualify_gmp_static import SCHEMA as STATIC, compile_members, match_context, staging_bindings, unique
+from qualify_gmp_static import (
+    SCHEMA as STATIC, compile_members, match_context, staging_bindings, target_compile_members, unique,
+)
 from reconcile_gmp_archive_members import SCHEMA as ORIGINS
 
 from riscv2x86_py import native_original_pipeline as original
@@ -36,7 +38,7 @@ def run_command(argv, cwd, env, logdir, timeout):
         raise StageFailure(str(logdir), code or 2)
 
 
-def profile(side, machine, *, origins=None, staging_evidence=None):
+def profile(side, machine, *, origins=None, staging_evidence=None, target_staging=None):
     refs = [*side['inputs'], side['executable'], side['map'], side['log']]
     d.verify_snapshots(refs)
     records_ref = side['inputs'][0]
@@ -46,7 +48,8 @@ def profile(side, machine, *, origins=None, staging_evidence=None):
     if (chain['inventoryIdentity'] != side['archiveInventoryIdentity']
             or not chain['selection']['complete']):
         raise ValueError('STATIC_BASELINE_ARCHIVE_CHAIN_CHANGED')
-    actions = checked_records(records_ref['path'])['actions']
+    records = checked_records(records_ref['path'])
+    actions = records['actions']
     operation_ids = set(chain['selection']['operationIdentities'])
     tools = {}
     for kind in ('archive', 'ranlib'):
@@ -85,12 +88,15 @@ def profile(side, machine, *, origins=None, staging_evidence=None):
     environment['LC_ALL'] = 'C'
     d.verify_snapshots(refs)
     staging = staging_bindings(origins, chain, actions, pairs, staging_evidence)
-    producers = compile_members(actions, pairs)
+    producers = (target_compile_members(chain, records, pairs, target_staging)
+                 if target_staging else compile_members(actions, pairs))
     for pair in staging.values():
         if pair not in producers:
             producers.append(pair)
     if staging_evidence:
         refs.extend(staging_evidence.values())
+    if target_staging:
+        refs.extend(target_staging.values())
     return {'machine': machine, 'archive': archive_ref, 'refs': [*refs, *tools.values()],
             'archiveTools': tools, 'layout': archive_layout(members), 'link': link,
             'positions': positions, 'env': environment, 'functions': functions,
@@ -251,7 +257,10 @@ def main():
         staging = qualification.get('stagingEvidence')
         src = (profile(qualification['source'], 243, origins=origins, staging_evidence=staging)
                if staging else profile(qualification['source'], 243))
-        sides = (src, profile(qualification['target'], 62))
+        target_staging = qualification.get('targetStagingEvidence')
+        dst = (profile(qualification['target'], 62, target_staging=target_staging)
+               if target_staging else profile(qualification['target'], 62))
+        sides = (src, dst)
         rows = []
         for i, row in enumerate(selected[:args.limit_contexts], 1):
             context_id = row['contextIdentity']
