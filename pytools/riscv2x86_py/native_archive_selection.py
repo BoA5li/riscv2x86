@@ -15,6 +15,48 @@ from .native_elf_runtime import parse
 from .project_build_records import identity
 
 
+def member_contributions(archive, raw, map_text, cwd, final):
+    row = {'observedMemberSelections': [], 'unresolvedContributions': []}
+    members=archive_members(raw);by_name={}
+    for member in members:by_name.setdefault(member['name'],[]).append(member)
+    for contribution in contributions(map_text):
+        match=re.fullmatch(r'([^()]+)\(([^()]+)\)',contribution['owner'])
+        if not match:continue
+        archive_name,label=match.groups();path=Path(archive_name)
+        if not path.is_absolute():path=Path(cwd)/path
+        if str(path.resolve())!=archive['resolvedPath']:continue
+        candidates=by_name.get(label,[])
+        if len(candidates)!=1:
+            row['unresolvedContributions'].append({'contribution':contribution,
+                'reasonCode':'ARCHIVE_MAP_MEMBER_NOT_UNIQUE_OR_UNAVAILABLE'});continue
+        member=candidates[0]
+        try:table=sections(member['bytes'])
+        except ValueError:
+            row['unresolvedContributions'].append({'contribution':contribution,
+                'reasonCode':'ARCHIVE_MEMBER_ELF_SECTION_CONTRACT_REQUIRED'});continue
+        matching=[(i,s) for i,s in enumerate(table) if s['name']==contribution['section']
+                  and s['size']==contribution['size'] and s['size']>0
+                  and s['flags'] & 2 and not s['flags'] & (0x400|0x10|0x200)]
+        if len(matching)!=1:continue
+        index,section=matching[0];attributed=[]
+        for symbol in parse(member['bytes'])['staticSymbols']:
+            if (not symbol['defined'] or symbol['binding']!=1 or symbol['type'] not in (1,2)
+                    or symbol['sectionIndex']!=index or symbol['size']<=0
+                    or symbol['value']+symbol['size']>section['size']):continue
+            matches=[s for s in final['staticSymbols'] if s['defined'] and s['binding']==1
+                and s['name']==symbol['name'] and s['type']==symbol['type']
+                and s['size']==symbol['size'] and s['value']==contribution['address']+symbol['value']]
+            if len(matches)==1:attributed.append({'inputSymbol':symbol,'finalSymbol':matches[0]})
+        if not attributed:continue
+        body={'memberName':label,'memberHeaderOffset':member['headerOffset'],
+              'memberDigest':member['digest'],'contribution':contribution,
+              'inputSection':section,'attributedDefinitions':attributed,
+              'observedMemberContributionVerified':True,
+              'runtimeBindingVerified':False,'nativeAbiContractVerified':False}
+        row['observedMemberSelections'].append(dict(body,memberSelectionIdentity=identity(body)))
+    return row
+
+
 def derive(plan,deployed,graph):
     root=Path(deployed['planPath']).resolve().parent
     stages={plan['entry']['action']['actionIdentity']:('derived-entry',plan['entry']['directory']),
@@ -36,43 +78,7 @@ def derive(plan,deployed,graph):
         deployment.verify_snapshot(node['file'])
         raw=Path(node['file']['path']).read_bytes()
         if bytes_digest(raw)!=node['file']['digest']:raise ValueError('ARCHIVE_SELECTION_BYTES_CHANGED')
-        members=archive_members(raw);by_name={}
-        for member in members:by_name.setdefault(member['name'],[]).append(member)
-        for contribution in contributions(mapfile.read_text()):
-            match=re.fullmatch(r'([^()]+)\(([^()]+)\)',contribution['owner'])
-            if not match:continue
-            archive,label=match.groups();path=Path(archive)
-            if not path.is_absolute():path=Path(cwd)/path
-            if str(path.resolve())!=node['file']['resolvedPath']:continue
-            candidates=by_name.get(label,[])
-            if len(candidates)!=1:
-                row['unresolvedContributions'].append({'contribution':contribution,
-                    'reasonCode':'ARCHIVE_MAP_MEMBER_NOT_UNIQUE_OR_UNAVAILABLE'});continue
-            member=candidates[0]
-            try:table=sections(member['bytes'])
-            except ValueError:
-                row['unresolvedContributions'].append({'contribution':contribution,
-                    'reasonCode':'ARCHIVE_MEMBER_ELF_SECTION_CONTRACT_REQUIRED'});continue
-            matching=[(i,s) for i,s in enumerate(table) if s['name']==contribution['section']
-                      and s['size']==contribution['size'] and s['size']>0
-                      and s['flags'] & 2 and not s['flags'] & (0x400|0x10|0x200)]
-            if len(matching)!=1:continue
-            index,section=matching[0];attributed=[]
-            for symbol in parse(member['bytes'])['staticSymbols']:
-                if (not symbol['defined'] or symbol['binding']!=1 or symbol['type'] not in (1,2)
-                        or symbol['sectionIndex']!=index or symbol['size']<=0
-                        or symbol['value']+symbol['size']>section['size']):continue
-                matches=[s for s in final['staticSymbols'] if s['defined'] and s['binding']==1
-                    and s['name']==symbol['name'] and s['type']==symbol['type']
-                    and s['size']==symbol['size'] and s['value']==contribution['address']+symbol['value']]
-                if len(matches)==1:attributed.append({'inputSymbol':symbol,'finalSymbol':matches[0]})
-            if not attributed:continue
-            body={'memberName':label,'memberHeaderOffset':member['headerOffset'],
-                  'memberDigest':member['digest'],'contribution':contribution,
-                  'inputSection':section,'attributedDefinitions':attributed,
-                  'observedMemberContributionVerified':True,
-                  'runtimeBindingVerified':False,'nativeAbiContractVerified':False}
-            row['observedMemberSelections'].append(dict(body,memberSelectionIdentity=identity(body)))
+        row.update(member_contributions(node['file'], raw, mapfile.read_text(), cwd, final))
         deployment.verify_snapshot(node['file']);deployment.verify_snapshot(row['map'])
         row['reasonCodes']=['ARCHIVE_EXTRACTION_CLOSURE_NOT_PROVED']
         results.append(row)
