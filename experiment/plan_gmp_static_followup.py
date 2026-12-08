@@ -219,8 +219,15 @@ def replay_staging(entries, chain, records, origins, output):
         evidence = action['archiveOperationEvidence']
         before = evidence['before']
         effective = before.get('responseExpansion', {}).get('effectiveArguments', before['arguments'])
-        tool = config['tools'][action['tool']]
-        if effective is None or tool['path'] != action['arguments'][0] or digest(tool['path']) != tool['digest']:
+        executable = action['arguments'][0]
+        # Imported actions retain the executable and the archive profile.
+        # The wrapper's tool key is only present in the invocation capture.
+        profiles = config['archiveCapture']['tools']
+        expected_digests = {
+            tool['digest'] for name, tool in config['tools'].items()
+            if tool['path'] == executable and profiles.get(name, {}).get('profile') == before['profile']
+        }
+        if effective is None or not expected_digests or expected_digests != {digest(executable)}:
             raise ValueError('GMP_FOLLOWUP_ARCHIVER_CHANGED')
         expected_before = before['archive'].get('digest')
         if (digest(archive) if archive.is_file() else None) != expected_before:
@@ -260,7 +267,7 @@ def replay_staging(entries, chain, records, origins, output):
         if bindings:
             raise ValueError('GMP_FOLLOWUP_STAGING_INPUT_MISSING')
         flags = effective[:1] if before['plan']['operation'] == 'append' else effective[:-1]
-        argv = [tool['path'], *flags, str(archive), *arguments]
+        argv = [executable, *flags, str(archive), *arguments]
         logpath = operation / 'archive.log'
         with logpath.open('x') as stream:
             result = subprocess.run(argv, cwd=operation, env=dict(os.environ, LC_ALL='C'),

@@ -101,16 +101,20 @@ class StaticFollowupTests(TestCase):
             log.write_text('libtool: link: ln source.o lt1-source.o || cp source.o lt1-source.o\n'
                            f'libtool: link: {ar} qDc {target} {staged}\n')
             config = root / 'capture.json'
-            config.write_text('{"tools":{"ar":{"path":"%s","digest":"%s"}}}' % (ar, digest(ar)))
+            config.write_text(json.dumps({
+                'tools': {'archive-wrapper': {'path': ar, 'digest': digest(ar)}},
+                'archiveCapture': {'tools': {'archive-wrapper': {'profile': 'gnu-ar'}}},
+            }))
             obj = snapshot(original)
             relation = dict(snapshot(staged), archiveActionIdentity='archive', archiveStartedMonotonicNs=9)
             action = {'kind': 'compile', 'actionIdentity': 'compile', 'observedOutput': obj,
                       'observedReturnCode': 0, 'exitStatusObserved': True,
                       'observedInvocationInterval': {'finish': 8}}
             archive_action = {
-                'tool': 'ar', 'arguments': [ar, 'qDc', str(target), str(staged)], 'actionIdentity': 'archive',
+                'arguments': [ar, 'qDc', str(target), str(staged)], 'actionIdentity': 'archive',
                 'archiveOperationEvidence': {
                     'before': {'arguments': ['qDc', str(target), str(staged)], 'inputs': [relation],
+                               'profile': 'gnu-ar',
                                'archive': {}, 'plan': {'operation': 'append'}},
                     'after': {'archive': {'digest': digest(target)}},
                 },
@@ -129,3 +133,6 @@ class StaticFollowupTests(TestCase):
             wrong = dict(row, stagingLogEntries=[{'source': str(staged), 'line': 1}])
             with self.assertRaisesRegex(ValueError, 'STAGING_BINDING_MISMATCH'):
                 replay_staging([(wrong, {})], chain, records, origins, root / 'wrong')
+            archive_action['archiveOperationEvidence']['before']['profile'] = 'gnu-ranlib'
+            with self.assertRaisesRegex(ValueError, 'ARCHIVER_CHANGED'):
+                replay_staging([(row, {})], chain, records, origins, root / 'wrong-profile')
