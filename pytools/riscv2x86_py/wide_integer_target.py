@@ -5,45 +5,98 @@ RAX/RDX are internal clobbers, so the allocator cannot place a live input in
 either. No C helper, stack access or hidden call is introduced.
 """
 from functools import lru_cache
+import json
 
 CONTRACT='x86.gnu-att.gpr.unsigned-multiply-high.u32-u64.v1'
 CLOBBERS=('rax','rdx')
 
 
-def applicable(s):
-    from .source_model import SourceValueOperationKind as K,SourceOperandAccess as A,SourceOperandKind as O
-    v=s.value_operation
-    if (v is None or not v.complete or v.kind is not K.UNSIGNED_MULTIPLY_HIGH
-            or v.immediate_value is not None or len(v.input_operand_indexes)!=2
-            or v.temporary_operand_index is not None or v.shift_count_mask is not None
-            or not s.operands.complete or not s.operation.complete or not s.implicit_state.complete
-            or s.operation.kind.value!='register_only' or s.operation.may_trap is not False
-            or s.operation.has_control_flow or s.operation.has_call or s.operation.has_return is not False
-            or s.memory.reads_memory or s.memory.writes_memory or s.atomic.present or s.barrier.present
-            or s.shell.has_asm_goto or s.shell.has_memory_clobber
-            or any(c!='cc' for c in s.shell.clobbers)
-            or s.registers.reads_or_writes_stack_pointer or s.registers.reads_or_writes_frame_pointer
-            or s.implicit_state.reads_stack_pointer or s.implicit_state.writes_stack_pointer
-            or s.implicit_state.reads_frame_pointer or s.implicit_state.writes_frame_pointer
-            or s.implicit_state.reads_implicit_machine_state or s.implicit_state.writes_implicit_machine_state
-            or s.implicit_state.reads_special_register_names or s.implicit_state.writes_special_register_names
-            or not s.operand_relation_identity or s.operand_relation_error):return False
-    by={o.source_operand_index:o for o in s.operands.operands}
-    order=(v.result_operand_index,*v.input_operand_indexes)
-    if len(set(order))!=3 or set(order)!=set(by):return False
-    width=by[order[0]].width_bits
-    if width not in (32,64) or s.xlen!=width:return False
+def applicability_failures(model):
+    from .source_model import SourceValueOperationKind, SourceOperandAccess, SourceOperandKind
+
+    operation = model.value_operation
+    if operation is None:
+        return ('value_operation_missing',)
+    failures = [
+        reason for reason, failed in (
+            ('value_operation_incomplete', not operation.complete),
+            ('value_operation_not_unsigned_multiply_high',
+             operation.kind is not SourceValueOperationKind.UNSIGNED_MULTIPLY_HIGH),
+            ('value_operation_operand_shape_unsupported',
+             operation.immediate_value is not None or len(operation.input_operand_indexes) != 2
+             or operation.temporary_operand_index is not None or operation.shift_count_mask is not None),
+            ('operand_model_incomplete', not model.operands.complete),
+            ('operation_model_incomplete', not model.operation.complete),
+            ('implicit_state_model_incomplete', not model.implicit_state.complete),
+            ('operation_not_register_only', model.operation.kind.value != 'register_only'),
+            ('trap_freedom_unconfirmed', model.operation.may_trap is not False),
+            ('control_flow_present', model.operation.has_control_flow or model.operation.has_call
+             or model.operation.has_return is not False),
+            ('memory_atomic_or_barrier_effect_present',
+             model.operation.reads_memory or model.operation.writes_memory or model.memory.reads_memory
+             or model.memory.writes_memory or model.atomic.present or model.barrier.present),
+            ('inline_asm_shell_unsupported',
+             model.shell.has_asm_goto or model.shell.has_memory_clobber
+             or any(clobber != 'cc' for clobber in model.shell.clobbers)),
+            ('stack_or_frame_register_effect_present',
+             model.registers.reads_or_writes_stack_pointer or model.registers.reads_or_writes_frame_pointer
+             or model.implicit_state.reads_stack_pointer or model.implicit_state.writes_stack_pointer
+             or model.implicit_state.reads_frame_pointer or model.implicit_state.writes_frame_pointer),
+            ('implicit_machine_state_effect_present',
+             model.implicit_state.reads_implicit_machine_state or model.implicit_state.writes_implicit_machine_state
+             or model.implicit_state.reads_special_register_names or model.implicit_state.writes_special_register_names),
+            ('operand_relation_unconfirmed', not model.operand_relation_identity or model.operand_relation_error),
+        ) if failed
+    ]
+    by_index = {operand.source_operand_index: operand for operand in model.operands.operands}
+    order = (operation.result_operand_index, *operation.input_operand_indexes)
+    if len(set(order)) != 3 or set(order) != set(by_index):
+        return (*failures, 'operand_index_binding_mismatch')
+    width = by_index[order[0]].width_bits
+    if width not in (32, 64) or model.xlen != width:
+        failures.append('output_width_unsupported')
     for index in order:
-        o=by[index]
-        if (o.kind is not O.REGISTER or o.width_bits!=width or not o.compiler_integer_type_complete or not o.compiler_expression_evaluation_complete
-                or o.fixed_register_name or o.tied_to_source_operand_index is not None):return False
-        if index==order[0]:
-            if o.access is not A.OUTPUT or o.lvalue is None or not o.lvalue.is_modifiable or not o.lvalue.c_type_id:return False
-        elif (o.access is not A.INPUT or o.expression is None or not o.expression.c_type_id
-                or not o.expression.is_side_effect_free or not o.expression.is_repeatable or o.early_clobber):return False
-    identity=tuple(range(3));swap=list(identity)
-    a,b=v.input_operand_indexes;swap[a],swap[b]=swap[b],swap[a]
-    return bool(s.operand_permutations) and all(p in (identity,tuple(swap)) for p in s.operand_permutations)
+        operand = by_index[index]
+        prefix = f'operand:{index}:'
+        failures.extend(prefix + reason for reason, failed in (
+            ('register_operand_required', operand.kind is not SourceOperandKind.REGISTER),
+            ('width_mismatch', operand.width_bits != width),
+            ('compiler_integer_type_incomplete', not operand.compiler_integer_type_complete),
+            ('compiler_expression_evaluation_incomplete', not operand.compiler_expression_evaluation_complete),
+            ('fixed_register_unsupported', operand.fixed_register_name),
+            ('tied_operand_unsupported', operand.tied_to_source_operand_index is not None),
+        ) if failed)
+        if index == order[0]:
+            if (operand.access is not SourceOperandAccess.OUTPUT or operand.lvalue is None
+                    or not operand.lvalue.is_modifiable or not operand.lvalue.c_type_id):
+                failures.append(prefix + 'modifiable_typed_output_required')
+        else:
+            if (operand.access is not SourceOperandAccess.INPUT or operand.expression is None
+                    or not operand.expression.c_type_id):
+                failures.append(prefix + 'typed_input_required')
+            if operand.expression is not None and not operand.expression.is_side_effect_free:
+                failures.append(prefix + 'input_side_effect_freedom_unconfirmed')
+            if operand.expression is not None and not operand.expression.is_repeatable:
+                failures.append(prefix + 'input_repeatability_unconfirmed')
+            if operand.early_clobber:
+                failures.append(prefix + 'input_early_clobber_unsupported')
+    if len(operation.input_operand_indexes) == 2:
+        identity = (0, 1, 2)
+        swap = list(identity)
+        first, second = operation.input_operand_indexes
+        if first not in identity or second not in identity:
+            failures.append('operand_permutation_indexes_unsupported')
+        else:
+            swap[first], swap[second] = swap[second], swap[first]
+            if not model.operand_permutations:
+                failures.append('operand_permutations_missing')
+            elif not all(perm in (identity, tuple(swap)) for perm in model.operand_permutations):
+                failures.append('operand_permutation_unsupported')
+    return tuple(failures)
+
+
+def applicable(model):
+    return not applicability_failures(model)
 
 
 def derive(s,plan,env):
@@ -53,7 +106,12 @@ def derive(s,plan,env):
     from .source_model_diagnostics import constraint_details
     if not env.supports_gnu_inline_asm or 'x86:gpr_inline_asm' not in env.available_features:
         return R.failure(plan_id=plan.plan_id,reason_codes=(E.X86_INLINE_ASM_FEATURE_UNAVAILABLE,))
-    if not applicable(s):return R.failure(plan_id=plan.plan_id,reason_codes=(E.X86_INLINE_ASM_SOURCE_INCOMPLETE,),details=constraint_details(s))
+    failures = applicability_failures(s)
+    if failures:
+        details = constraint_details(s)
+        details['wideIntegerApplicabilityFailures'] = json.dumps(failures)
+        return R.failure(plan_id=plan.plan_id, reason_codes=(E.X86_INLINE_ASM_SOURCE_INCOMPLETE,),
+                         details=details)
     operands=[];target=[]
     for o in s.operands.operands:
         output=o.source_operand_index==s.value_operation.result_operand_index

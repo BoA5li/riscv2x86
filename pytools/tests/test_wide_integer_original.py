@@ -113,6 +113,27 @@ def test_proof_and_renderer_reject_forged_resource_contracts(tmp_path):
     assert not target.applicable(replace(model,implicit_state=replace(model.implicit_state,writes_implicit_machine_state=True)))
 
 
+def test_phase6c_reports_the_exact_failed_wide_integer_operand_check(tmp_path):
+    model = build(tmp_path)
+    env = TargetEnvironment.fixed_sysv_amd64_gnu_att()
+    plan = next(p for p in generate_candidate_plans(model)
+                if p.metadata.get('renderer_semantic_contract_id') == target.CONTRACT)
+    assert not target.applicability_failures(model)
+    assert derive_target_constraints(source_model=model, candidate_plan=plan,
+                                     target_environment=env).success
+
+    def change(fragment, blocks):
+        fragment.outputs[0].compilerType['sideEffectFree'] = False
+
+    incomplete = build(tmp_path, mutation=change)
+    result = derive_target_constraints(source_model=incomplete, candidate_plan=plan, target_environment=env)
+    assert not result.success
+    assert json.loads(result.details['missingSourceFacts']) == []
+    assert json.loads(result.details['wideIntegerApplicabilityFailures']) == [
+        'operand:0:compiler_expression_evaluation_incomplete',
+    ]
+
+
 def test_original_pipeline_reaches_emitted_archive_with_real_lifter(tmp_path,monkeypatch):
     from riscv2x86_py import pipeline
     from riscv2x86_py.assemble import AssembleResult
