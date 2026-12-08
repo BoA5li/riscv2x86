@@ -87,7 +87,7 @@ def test_actual_pcode_proves_and_renders_original_registered_contract(tmp_path,w
     assert '__asm__ volatile' in text and '"%r"' not in text
 
 
-@pytest.mark.parametrize('mutation',['sext','low','width','extra-write','missing-type','constraint','extra-op','output-evaluation'])
+@pytest.mark.parametrize('mutation',['sext','low','width','extra-write','missing-type','constraint','extra-op','output-evaluation','input-repeatability'])
 def test_wrong_or_incomplete_semantics_are_not_admitted(tmp_path,mutation):
     def change(fragment,blocks):
         ops=blocks[0].ops
@@ -100,6 +100,7 @@ def test_wrong_or_incomplete_semantics_are_not_admitted(tmp_path,mutation):
         elif mutation=='missing-type':fragment.inputs[0].compilerType={}
         elif mutation=='constraint':fragment.inputs[0].constraint='r,m'
         elif mutation=='output-evaluation':fragment.outputs[0].compilerType['sideEffectFree']=False
+        elif mutation=='input-repeatability':fragment.inputs[0].compilerType['expressionRepeatable']=False
     model=build(tmp_path,mutation=change)
     assert not target.applicable(model)
 
@@ -130,7 +131,7 @@ def test_phase6c_reports_the_exact_failed_wide_integer_operand_check(tmp_path):
     assert not result.success
     assert json.loads(result.details['missingSourceFacts']) == []
     assert json.loads(result.details['wideIntegerApplicabilityFailures']) == [
-        'operand:0:compiler_expression_evaluation_incomplete',
+        'operand:0:output_side_effect_freedom_unconfirmed',
     ]
 
 
@@ -202,9 +203,18 @@ def test_host_binary_matches_independent_arbitrary_precision_oracle(tmp_path,wid
     alias_request=replace(request,renderer_context=RendererContext(
         {request.approved_plan.plan.plan_id:registered},{0:'left',1:'left',2:'right'}))
     alias=render_approved_target_lowering(alias_request).emitted_text
+    def indexed_output(fragment, blocks):
+        fragment.outputs[0].exprText = 'out[index]'
+        fragment.outputs[0].compilerType['expressionRepeatable'] = False
+    _, indexed_request, indexed_contract = lower(build(tmp_path, width, indexed_output))
+    indexed_request = replace(indexed_request, renderer_context=RendererContext(
+        {indexed_request.approved_plan.plan.plan_id: indexed_contract}, {0:'out[index]',1:'left',2:'right'}))
+    indexed = render_approved_target_lowering(indexed_request).emitted_text
+    assert indexed.count('out[index]') == 1
     # The second function uses exactly the same C variable for input/output.
     source.write_text(f'{typ} eval({typ} left,{typ} right){{{typ} hi; {text} return hi;}}\n'
-        f'{typ} eval_alias({typ} left,{typ} right){{{alias} return left;}}\n')
+        f'{typ} eval_alias({typ} left,{typ} right){{{alias} return left;}}\n'
+        f'void eval_indexed({typ} *out,int index,{typ} left,{typ} right){{{indexed}}}\n')
     library=tmp_path/'target.so'
     subprocess.run([cc,'-shared','-fPIC',optimization,'-Wall','-Wextra','-Werror',str(source),'-o',str(library)],check=True,capture_output=True)
     loaded=ctypes.CDLL(str(library))
@@ -215,3 +225,10 @@ def test_host_binary_matches_independent_arbitrary_precision_oracle(tmp_path,wid
     for name in ('eval','eval_alias'):
         fn=getattr(loaded,name);fn.argtypes=[carrier,carrier];fn.restype=carrier
         for a,b in pairs:assert fn(a,b)==((a*b)>>width)&mask
+    fn = loaded.eval_indexed
+    fn.argtypes = [ctypes.POINTER(carrier), ctypes.c_int, carrier, carrier]
+    fn.restype = None
+    for a,b in pairs:
+        out = (carrier * 3)(5, 6, 7)
+        fn(out, 1, a, b)
+        assert list(out) == [5, ((a*b)>>width)&mask, 7]

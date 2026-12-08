@@ -62,7 +62,6 @@ def applicability_failures(model):
             ('register_operand_required', operand.kind is not SourceOperandKind.REGISTER),
             ('width_mismatch', operand.width_bits != width),
             ('compiler_integer_type_incomplete', not operand.compiler_integer_type_complete),
-            ('compiler_expression_evaluation_incomplete', not operand.compiler_expression_evaluation_complete),
             ('fixed_register_unsupported', operand.fixed_register_name),
             ('tied_operand_unsupported', operand.tied_to_source_operand_index is not None),
         ) if failed)
@@ -70,7 +69,15 @@ def applicability_failures(model):
             if (operand.access is not SourceOperandAccess.OUTPUT or operand.lvalue is None
                     or not operand.lvalue.is_modifiable or not operand.lvalue.c_type_id):
                 failures.append(prefix + 'modifiable_typed_output_required')
+            # The GNU renderer retains this write-only lvalue as one output
+            # operand. Its address computation need not be repeatable.
+            shell_operands = model.shell.all_operands
+            compiler_type = shell_operands[index].compiler_type if index < len(shell_operands) else None
+            if compiler_type is None or not compiler_type.side_effect_free:
+                failures.append(prefix + 'output_side_effect_freedom_unconfirmed')
         else:
+            if not operand.compiler_expression_evaluation_complete:
+                failures.append(prefix + 'compiler_expression_evaluation_incomplete')
             if (operand.access is not SourceOperandAccess.INPUT or operand.expression is None
                     or not operand.expression.c_type_id):
                 failures.append(prefix + 'typed_input_required')
