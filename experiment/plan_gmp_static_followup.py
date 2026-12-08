@@ -28,6 +28,40 @@ STAGED = 'libtool_staging_correlated'
 IDENTIFIER = re.compile(rb'[A-Za-z_][A-Za-z_0-9]*')
 
 
+def qualification_test_name(report):
+    if 'testName' in report:
+        name = report['testName']
+        if not isinstance(name, str) or not name or Path(name).name != name:
+            raise ValueError('GMP_FOLLOWUP_PRIOR_TEST_NAME_INVALID')
+        return name
+
+    # Earlier receipts recorded the captured link action on each side.
+    # The replay output itself is always named test-program.
+    names = []
+    for key, machine in (('source', 243), ('target', 62)):
+        side = report[key]
+        outputs = set()
+        for ref in side['inputs'][1:]:
+            path = Path(ref['path'])
+            if path.suffix != '.json':
+                continue
+            deployment.verify_snapshot(ref)
+            if deployment.read(path).get('schemaVersion') != 'riscv2x86.project-build-records.v1':
+                continue
+            records = checked_records(path)
+            deployment.verify_snapshot(ref)
+            for action in records['actions']:
+                if action['actionIdentity'] == side['testActionIdentity'] and action['kind'] == 'link':
+                    output = action.get('observedOutput') or {}
+                    if (output.get('elfHeader') or {}).get('machine') == machine and output.get('path'):
+                        outputs.add(output['path'])
+        output = unique(list(outputs), f'GMP_FOLLOWUP_PRIOR_TEST_LINK_NOT_UNIQUE:{key}')
+        names.append(Path(output).name)
+    if names[0] != names[1] or not names[0]:
+        raise ValueError('GMP_FOLLOWUP_PRIOR_TEST_NAME_MISMATCH')
+    return names[0]
+
+
 def pending_contexts(origins, coverage):
     roster = {row['contextIdentity']: row for row in origins['contexts']}
     covered = {row['contextIdentity']: row for row in coverage['contexts']}
@@ -52,7 +86,7 @@ def pending_contexts(origins, coverage):
                         or report['source']['archiveInventoryIdentity'] != origins['archiveInventoryIdentity']):
                     raise ValueError('GMP_FOLLOWUP_PRIOR_ARCHIVE_MISMATCH')
                 rows = {r['contextIdentity']: r for r in report['contexts'] if r['status'] == VERIFIED}
-                prior[path] = (ref, report['testName'], rows)
+                prior[path] = (ref, qualification_test_name(report), rows)
             known, _, rows = prior[path]
             if known != ref or key not in rows or rows[key]['occurrenceIdentities'] != row['occurrenceIdentities']:
                 raise ValueError('GMP_FOLLOWUP_PRIOR_COVERAGE_MISMATCH')

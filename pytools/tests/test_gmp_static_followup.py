@@ -1,4 +1,5 @@
 from collections import defaultdict
+import json
 from pathlib import Path
 import shutil
 import subprocess
@@ -8,13 +9,58 @@ from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 with patch.object(sys, 'path', [str(Path(__file__).resolve().parents[2] / 'experiment'), *sys.path]):
-    from plan_gmp_static_followup import DIRECT, STAGED, replay_staging, test_plan as choose_tests
+    from plan_gmp_static_followup import (
+        DIRECT, QUALIFICATION, STAGED, VERIFIED, pending_contexts, replay_staging, test_plan as choose_tests,
+    )
 
-from riscv2x86_py.native_captured_deployment import snapshot
+from riscv2x86_py.native_captured_deployment import seal, snapshot
 from riscv2x86_py.project_compile_context import digest
 
 
 class StaticFollowupTests(TestCase):
+    def test_legacy_and_named_baselines_preserve_verified_coverage(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            row = {'contextIdentity': 'verified', 'occurrenceIdentities': ['1']}
+            pending = {'contextIdentity': 'pending', 'occurrenceIdentities': ['2']}
+            origins = {'reconciliationIdentity': 'origins', 'archiveInventoryIdentity': 'rv',
+                       'contexts': [row, pending]}
+            report = {'schemaVersion': QUALIFICATION, 'archiveOriginIdentity': 'origins',
+                      'contexts': [dict(row, status=VERIFIED)]}
+            for key, machine, archive in (('source', 243, 'rv'), ('target', 62, 'x86')):
+                records = root / f'{key}.json'
+                action = {'actionIdentity': key, 'kind': 'link', 'observedOutput': {
+                    'path': f'/build/{key}/.libs/t-original', 'elfHeader': {'machine': machine},
+                }}
+                records.write_text(json.dumps({'schemaVersion': 'riscv2x86.project-build-records.v1',
+                                               'actions': [action]}))
+                report[key] = {'archiveInventoryIdentity': archive, 'testActionIdentity': key,
+                               'inputs': [snapshot(records), snapshot(records)]}
+
+            def reference(filename, value):
+                path = root / filename
+                path.write_text(json.dumps(seal(value, 'qualificationIdentity')))
+                return snapshot(path)
+
+            baseline = reference('legacy.json', report)
+            named = reference('named.json', dict(report, testName='t-new'))
+            coverage = {'archiveOriginIdentity': 'origins', 'occurrenceCount': 2,
+                        'verifiedOccurrenceCount': 1, 'contexts': [
+                            dict(row, verifiedQualifications=[baseline, named]),
+                            dict(pending, verifiedQualifications=[]),
+                        ]}
+            with patch('plan_gmp_static_followup.checked_records',
+                       side_effect=lambda file: json.loads(file.read_text())):
+                self.assertEqual(pending_contexts(origins, coverage), ([pending], {'t-original', 't-new'}))
+                path = root / 'target.json'
+                capture = json.loads(path.read_text())
+                capture['actions'][0]['observedOutput']['path'] = '/build/target/.libs/t-other'
+                path.write_text(json.dumps(capture))
+                report['target']['inputs'][1] = snapshot(path)
+                coverage['contexts'][0]['verifiedQualifications'][0] = reference('legacy.json', report)
+                with self.assertRaisesRegex(ValueError, 'PRIOR_TEST_NAME_MISMATCH'):
+                    pending_contexts(origins, coverage)
+
     def test_ranks_direct_candidates_first_and_uses_both_build_makefiles(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
