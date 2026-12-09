@@ -514,7 +514,7 @@ def factory(config):
         source = kwargs['source_program_artifact']; target = kwargs['target_program_artifact']
         src = build_record(source, spec, 'source'); tgt = build_record(target, spec, 'target')
         if level is ValidationLevel.L0:
-            from .l0_manifest_builder import build_l0_reference_manifest
+            from .l0_manifest_builder import L0ReferenceCommandError, build_l0_reference_manifest
             from .l0_build_matrix import run_l0_build_matrix
             from .native_toolchain_environment import operation
             profile = spec['profiles']['target']; lib = profile['library']
@@ -525,20 +525,39 @@ def factory(config):
             with operation(profile['environment'], {spec['profiles']['source']['compile']['compiler']['path']:
                                                     spec['profiles']['source']['compile']['environment']}):
                 reference_started = time.monotonic()
-                matrix, refsource, reftarget = build_l0_reference_manifest(
-                    source_path=Path(src['input']['path']), target_path=Path(tgt['input']['path']),
-                    output_directory=root / 'reference', translation=kwargs['translation_artifact'],
-                    link_kind='shared_library', timeout=spec['timeoutSeconds'],
-                    source_compiler=spec['profiles']['source']['compile']['compiler']['path'],
-                    source_flags_override=spec['profiles']['source']['compile']['flags'],
-                    target_flags_override=[a for a in profile['compile']['flags'] if not a.startswith('-O')],
-                    target_link_arguments=args)
-                reference_seconds = time.monotonic() - reference_started
-                verify_started = time.monotonic()
-                result = run_l0_build_matrix(matrix, kwargs['translation_artifact'], refsource, reftarget,
-                                             target_environment=kwargs.get('target_environment'),
-                                             tool_available=lambda name: bool(shutil.which(name, path=profile['environment']['PATH'])))
-                verify_seconds = time.monotonic() - verify_started
+                try:
+                    matrix, refsource, reftarget = build_l0_reference_manifest(
+                        source_path=Path(src['input']['path']), target_path=Path(tgt['input']['path']),
+                        output_directory=root / 'reference', translation=kwargs['translation_artifact'],
+                        link_kind='shared_library', timeout=spec['timeoutSeconds'],
+                        source_compiler=spec['profiles']['source']['compile']['compiler']['path'],
+                        source_flags_override=spec['profiles']['source']['compile']['flags'],
+                        target_flags_override=[a for a in profile['compile']['flags'] if not a.startswith('-O')],
+                        target_link_arguments=args)
+                except L0ReferenceCommandError as exc:
+                    reference_seconds = time.monotonic() - reference_started
+                    verify_seconds = 0.0
+                    diagnostic_path = root / 'reference-build-failure.json'
+                    diagnostic = {
+                        'schemaVersion': 'riscv2x86.l0-reference-build-failure.v1',
+                        'reasonCodes': ['l0.reference_build_command_failed'],
+                        'matrixVerificationStatus': 'not_run',
+                        'translationIdentity': kwargs['translation_artifact'].identity,
+                        'sourceInput': src['input'],
+                        'targetInput': tgt['input'],
+                        **exc.diagnostic,
+                    }
+                    write(diagnostic_path, diagnostic)
+                    result = ValidationLayerResult(
+                        level, ValidationStatus.INCONCLUSIVE, d.digest(diagnostic_path),
+                        json.dumps(diagnostic))
+                else:
+                    reference_seconds = time.monotonic() - reference_started
+                    verify_started = time.monotonic()
+                    result = run_l0_build_matrix(matrix, kwargs['translation_artifact'], refsource, reftarget,
+                                                 target_environment=kwargs.get('target_environment'),
+                                                 tool_available=lambda name: bool(shutil.which(name, path=profile['environment']['PATH'])))
+                    verify_seconds = time.monotonic() - verify_started
             check(config['specPath'])
             write(root / 'phase-timings.json', {'schemaVersion': 'riscv2x86.project-layer-timing.v1',
                 'level': 'L0', 'referenceBuildSeconds': reference_seconds, 'matrixVerificationSeconds': verify_seconds,

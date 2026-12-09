@@ -189,6 +189,41 @@ def test_l0_adapter_delegates_full_positional_matrix_without_its_own_pass_rule(t
     assert l0_manifest_builder.SANITIZERS == ('none', 'asan', 'ubsan')
 
 
+def test_l0_reference_command_failure_is_recorded_without_matrix_approval(toy_project, monkeypatch):
+    from types import SimpleNamespace
+    from riscv2x86_py import l0_manifest_builder, l0_build_matrix
+    root, _, _, programs = toy_project
+
+    def run(argv, cwd, timeout):
+        return l0_build_matrix.CommandResult(1, stderr='compiler rejected this input')
+
+    def reference(**kwargs):
+        l0_manifest_builder._checked(
+            ('clang', '-Werror', '-c', str(kwargs['target_path'])), root, kwargs['timeout'],
+            cell='clang-O0-none', stage='compile')
+
+    def matrix(*args, **kwargs):
+        pytest.fail('matrix verification requires a complete reference manifest')
+
+    monkeypatch.setattr(l0_manifest_builder, '_run', run)
+    monkeypatch.setattr(l0_manifest_builder, 'build_l0_reference_manifest', reference)
+    monkeypatch.setattr(l0_build_matrix, 'run_l0_build_matrix', matrix)
+    work = root / 'matrix'
+    validate = p.factory({'specPath': str(root / 'project.json'),
+                          'workDirectory': str(work), 'level': 'L0'})
+    result = validate(level=ValidationLevel.L0, translation_artifact=SimpleNamespace(identity='test-translation'),
+                      source_program_artifact=programs['source'], target_program_artifact=programs['target'])
+    diagnostic = work / 'reference-build-failure.json'
+    assert result.status is ValidationStatus.INCONCLUSIVE
+    assert result.evidence_identity == d.digest(diagnostic)
+    report = json.loads(diagnostic.read_text())
+    assert report['matrixVerificationStatus'] == 'not_run'
+    assert report['cell'] == 'clang-O0-none'
+    assert report['stage'] == 'compile'
+    assert report['returnCode'] == 1
+    assert report['stderr'] == 'compiler rejected this input'
+
+
 def test_compile_producer_ambiguity_does_not_choose_by_source_text(captured):
     _, _, plan = captured
     action = plan['originalObjectProducer']

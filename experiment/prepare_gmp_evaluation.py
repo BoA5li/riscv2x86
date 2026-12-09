@@ -187,14 +187,24 @@ def check_context(path, task):
     return row
 
 
-def translate(roster, output, *, install, timeout, max_contexts, resume, route=None):
+def translate(roster, output, *, install, timeout, max_contexts, resume, route=None, contexts=()):
     ref, plan = frozen_input(roster, PLAN, 'rosterIdentity')
     d.verify_snapshots([plan['campaign'], plan['archiveOrigins'], plan['staticCoverage']])
+    selected = set(contexts)
+    tasks = [
+        (number, task) for number, task in enumerate(plan['contexts'], 1)
+        if (not selected or task['contextIdentity'] in selected)
+        and (route is None or any(row['route'] == route for row in task['instances']))
+    ]
+    if selected - {task['contextIdentity'] for _, task in tasks}:
+        raise ValueError('GMP_EVALUATION_CONTEXT_NOT_ON_SELECTED_ROUTE')
     install = resolve_install_dir(install)
     launcher = d.snapshot(install / 'support/pythonRun')
     config = {'roster': ref, 'launcher': launcher, 'tool': d.snapshot(__file__), 'timeoutSeconds': timeout}
     if route:
         config['selectedRoute'] = route
+    if selected:
+        config['selectedContexts'] = sorted(selected)
     output.mkdir(exist_ok=resume)
     settings = output / 'settings.json'
     if resume:
@@ -205,9 +215,7 @@ def translate(roster, output, *, install, timeout, max_contexts, resume, route=N
             json.dump(config, stream)
     records = []
     started = 0
-    for number, task in enumerate(plan['contexts'], 1):
-        if route and not any(row['route'] == route for row in task['instances']):
-            continue
+    for number, task in tasks:
         folder = output / f'context-{number:04}'
         result = folder / 'result.json'
         if result.is_file():
@@ -233,9 +241,7 @@ def translate(roster, output, *, install, timeout, max_contexts, resume, route=N
 
     body = d.seal({'schemaVersion': RUN, **config, 'readyCandidateCount': expected,
                    'recordedContextCount': len(records), 'plannedContextCount': len(plan['contexts']),
-                   'selectedContextCount': sum(
-                       route is None or any(row['route'] == route for row in task['instances'])
-                       for task in plan['contexts']),
+                   'selectedContextCount': len(tasks),
                    'translationOutcomeCounts': dict(counts),
                    'translationOutcomeCountsByRoute': {name: dict(c) for name, c in by_route.items()},
                    'failedContextCount': sum(row['failure'] is not None for row in records),
@@ -262,6 +268,7 @@ def main():
     batch.add_argument('--timeout-seconds', type=int, default=600)
     batch.add_argument('--max-contexts', type=int)
     batch.add_argument('--route', choices=('shared', 'static'))
+    batch.add_argument('--context', action='append', default=[], help='Context identity to schedule (repeatable)')
     batch.add_argument('--resume', action='store_true')
     args = parser.parse_args()
     try:
@@ -278,7 +285,7 @@ def main():
                 parser.error('invalid timeout or context limit')
             path, result = translate(args.roster, args.output, install=args.ghidra_install_dir,
                                      timeout=args.timeout_seconds, max_contexts=args.max_contexts,
-                                     resume=args.resume, route=args.route)
+                                     resume=args.resume, route=args.route, contexts=args.context)
             print(json.dumps({key: val for key, val in result.items()
                               if key.endswith(('Count', 'Counts', 'CountsByRoute'))}))
         print(path)

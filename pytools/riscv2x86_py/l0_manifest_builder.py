@@ -4,7 +4,6 @@ from __future__ import annotations
 from hashlib import sha256
 import json
 from pathlib import Path
-import subprocess
 
 from .l0_artifact_manifest import (ExpectedArtifact, ExpectedElf, L0_ARTIFACT_MANIFEST_SCHEMA,
     validate_translation_binding,l0_artifact_manifest_from_dict,load_l0_artifact_manifest)
@@ -17,16 +16,29 @@ OPTIMIZATIONS = ("-O0", "-O2", "-O3")
 SANITIZERS = ("none", "asan", "ubsan")
 
 
+class L0ReferenceCommandError(RuntimeError):
+    def __init__(self, *, cell, stage, argv, cwd, returncode, stderr, timed_out):
+        self.diagnostic = {
+            "cell": cell, "stage": stage, "arguments": list(argv), "directory": str(cwd),
+            "returnCode": returncode, "stderr": stderr, "timedOut": timed_out,
+        }
+        super().__init__(f"L0 reference {cell} {stage} failed: {stderr}")
+
+
 def _digest(path: Path) -> str:
     return "sha256:" + sha256(path.read_bytes()).hexdigest()
 
 
-def _checked(argv: tuple[str, ...], cwd: Path, timeout: int) -> str:
-    from .native_toolchain_environment import kwargs as environment_kwargs
-    result = subprocess.run(argv, cwd=cwd, text=True, capture_output=True,
-                            timeout=timeout, check=False, **environment_kwargs(argv))
-    if result.returncode:
-        raise RuntimeError("L0 reference command failed: " + " ".join(argv) + "\n" + result.stderr)
+def _checked(argv: tuple[str, ...], cwd: Path, timeout: int, *, cell: str, stage: str) -> str:
+    try:
+        result = _run(argv, cwd, timeout)
+    except (FileNotFoundError, PermissionError) as exc:
+        raise L0ReferenceCommandError(cell=cell, stage=stage, argv=argv, cwd=cwd,
+                                     returncode=None, stderr=str(exc), timed_out=False) from exc
+    if result.returncode or result.timed_out:
+        raise L0ReferenceCommandError(cell=cell, stage=stage, argv=argv, cwd=cwd,
+                                     returncode=result.returncode, stderr=result.stderr,
+                                     timed_out=result.timed_out)
     return result.stdout.strip()
 
 
@@ -78,18 +90,20 @@ def build_l0_reference_manifest(
     source_obj = output_directory / "source.rv64.o"
     source_full_flags = (*source_flags, "-Werror")
     _checked((source_compiler, *source_full_flags, "-c", str(source_path), "-o", str(source_obj)),
-             output_directory, timeout)
+             output_directory, timeout, cell="source-rv64", stage="compile")
     source_elf = _elf(source_obj, output_directory, timeout)
     source_expected = ExpectedArtifact(
         _digest(source_obj), _digest(source_obj), "object", source_compiler,
-        _checked((source_compiler, "-dumpmachine"), output_directory, timeout),
+        _checked((source_compiler, "-dumpmachine"), output_directory, timeout,
+                 cell="source-rv64", stage="compiler-triple"),
         source_full_flags, (), source_elf, source_elf,
     )
     suffix = ".so" if link_kind == "shared_library" else ".exe"
     canonical_target = output_directory / ("target" + suffix)
     targets: dict[str, ExpectedArtifact] = {}
     for compiler in COMPILERS:
-        triple = _checked((compiler, "-dumpmachine"), output_directory, timeout)
+        triple = _checked((compiler, "-dumpmachine"), output_directory, timeout,
+                          cell=compiler, stage="compiler-triple")
         for optimization in OPTIMIZATIONS:
             for sanitizer in SANITIZERS:
                 ident = f"{compiler}-{optimization[1:]}-{sanitizer}"
@@ -101,13 +115,14 @@ def build_l0_reference_manifest(
                 flags += ("-Werror",)
                 obj = output_directory / (ident + ".o")
                 out = canonical_target if ident == "gcc-O0-none" else output_directory / (ident + suffix)
-                _checked((compiler, "-c", *flags, *includes, str(target_path), "-o", str(obj)), output_directory, timeout)
+                _checked((compiler, "-c", *flags, *includes, str(target_path), "-o", str(obj)),
+                         output_directory, timeout, cell=ident, stage="compile")
                 sanitizer_flags = (() if sanitizer == "none" else
                                    ("-fsanitize=" + {"asan": "address", "ubsan": "undefined"}[sanitizer],))
                 mode = ("-shared",) if link_kind == "shared_library" else ()
                 link_argv=((compiler,*sanitizer_flags,*render_link_template(target_link_arguments,obj,out),*libdirs,*libs)
                            if target_link_arguments else (compiler, *target_link_flags_override, *sanitizer_flags, *mode, str(obj), *libdirs, *libs,"-o",str(out)))
-                _checked(link_argv,output_directory,timeout)
+                _checked(link_argv, output_directory, timeout, cell=ident, stage="link")
                 targets[ident] = ExpectedArtifact(
                     _digest(out), _digest(obj), link_kind, compiler, triple, flags,
                     dependencies.libraries, _elf(out, output_directory, timeout),

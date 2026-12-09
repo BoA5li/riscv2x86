@@ -2,6 +2,8 @@ from copy import deepcopy
 from hashlib import sha256
 import json
 from pathlib import Path
+import shutil
+from types import SimpleNamespace
 
 import pytest
 
@@ -17,6 +19,24 @@ from riscv2x86_py.validation_status import PreservationMode, ValidationStatus
 
 def _digest_bytes(value: bytes) -> str:
     return "sha256:" + sha256(value).hexdigest()
+
+
+def test_runtime_load_reports_unresolved_symbol(tmp_path):
+    from riscv2x86_py.l0_build_matrix import _run, _runtime_load
+    compiler = shutil.which("gcc")
+    if compiler is None:
+        pytest.skip("host gcc is required")
+    source = tmp_path / "library.c"
+    source.write_text("extern int absent_dependency(void);\n"
+                      "int call_dependency(void) { return absent_dependency(); }\n")
+    library = tmp_path / "library.so"
+    build = _run((compiler, "-shared", "-fPIC", str(source), "-o", str(library)), tmp_path, 30)
+    assert build.returncode == 0, build.stderr
+    matrix = SimpleNamespace(link_kind="shared_library", runtime_timeout_seconds=30)
+    result = _runtime_load(library, compiler, (), matrix, "test", tmp_path, _run)
+    assert result.returncode == 111
+    assert "dlopen:" in result.stderr
+    assert "absent_dependency" in result.stderr
 
 
 def _digest(path: Path) -> str:

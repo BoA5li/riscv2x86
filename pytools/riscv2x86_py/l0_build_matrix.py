@@ -321,8 +321,24 @@ def _runtime_load(output: Path, compiler: str, sanitizer_flags: tuple[str, ...],
     if matrix.link_kind == "executable":
         return runner(("env", "LD_BIND_NOW=1", str(output)), cwd, matrix.runtime_timeout_seconds)
     harness = cwd / ("dlopen-" + ident + ".c")
-    harness.write_text("#include <dlfcn.h>\nint main(int c,char**v){void*h=dlopen(v[1],RTLD_NOW);"
-                       "if(!h)return 111;return dlclose(h)?112:0;}\n", encoding="utf-8")
+    harness.write_text(
+        "#include <dlfcn.h>\n"
+        "#include <stdio.h>\n"
+        "int main(int argc, char **argv) {\n"
+        "    if (argc != 2) return 2;\n"
+        "    void *handle = dlopen(argv[1], RTLD_NOW);\n"
+        "    if (!handle) {\n"
+        "        const char *error = dlerror();\n"
+        '        fprintf(stderr, "dlopen: %s\\n", error ? error : "unknown error");\n'
+        "        return 111;\n"
+        "    }\n"
+        "    if (dlclose(handle)) {\n"
+        "        const char *error = dlerror();\n"
+        '        fprintf(stderr, "dlclose: %s\\n", error ? error : "unknown error");\n'
+        "        return 112;\n"
+        "    }\n"
+        "    return 0;\n"
+        "}\n", encoding="utf-8")
     binary = cwd / ("dlopen-" + ident)
     built = runner((compiler, *sanitizer_flags, str(harness), "-ldl", "-o", str(binary)),
                    cwd, matrix.runtime_timeout_seconds)
