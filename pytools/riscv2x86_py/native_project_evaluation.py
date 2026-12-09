@@ -514,8 +514,9 @@ def factory(config):
         source = kwargs['source_program_artifact']; target = kwargs['target_program_artifact']
         src = build_record(source, spec, 'source'); tgt = build_record(target, spec, 'target')
         if level is ValidationLevel.L0:
+            from .l0_failure_attribution import warning_baseline
             from .l0_manifest_builder import L0ReferenceCommandError, build_l0_reference_manifest
-            from .l0_build_matrix import run_l0_build_matrix
+            from .l0_build_matrix import _run, run_l0_build_matrix
             from .native_toolchain_environment import operation
             profile = spec['profiles']['target']; lib = profile['library']
             replacements = {i['argumentIndex']: Path(i['path']) for i in lib['inputs']}
@@ -547,11 +548,21 @@ def factory(config):
                         'targetInput': tgt['input'],
                         **exc.diagnostic,
                     }
+                    baseline_started = time.monotonic()
+                    baseline = warning_baseline(
+                        exc.diagnostic, Path(src['input']['path']), Path(tgt['input']['path']),
+                        runner=_run, timeout=spec['timeoutSeconds'])
+                    if baseline is not None:
+                        diagnostic['baselineWarningProbe'] = baseline
+                        if baseline['status'] == 'all_reported_errors_reproduced':
+                            diagnostic['reasonCodes'].append('l0.reference_errors_reproduced_in_original_input')
+                    baseline_seconds = time.monotonic() - baseline_started
                     write(diagnostic_path, diagnostic)
                     result = ValidationLayerResult(
                         level, ValidationStatus.INCONCLUSIVE, d.digest(diagnostic_path),
                         json.dumps(diagnostic))
                 else:
+                    baseline_seconds = 0.0
                     reference_seconds = time.monotonic() - reference_started
                     verify_started = time.monotonic()
                     result = run_l0_build_matrix(matrix, kwargs['translation_artifact'], refsource, reftarget,
@@ -561,6 +572,7 @@ def factory(config):
             check(config['specPath'])
             write(root / 'phase-timings.json', {'schemaVersion': 'riscv2x86.project-layer-timing.v1',
                 'level': 'L0', 'referenceBuildSeconds': reference_seconds, 'matrixVerificationSeconds': verify_seconds,
+                'baselineProbeSeconds': baseline_seconds,
                 'layerElapsedSeconds': time.monotonic() - started})
             return result
         if level is not ValidationLevel.L1: raise ValueError('PROJECT_VALIDATOR_UNSUPPORTED_LEVEL')

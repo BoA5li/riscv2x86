@@ -11,6 +11,7 @@ import subprocess
 from typing import Callable, Mapping, Sequence
 
 from .l0_artifact_manifest import ExpectedArtifact, ExpectedElf, load_l0_artifact_manifest
+from .l0_failure_attribution import loader_symbol, preprocessed_symbol_origin
 from .translation_validation import ProgramArtifact, TranslationArtifact, ValidationLayerResult, ValidationLevel
 from .validation_status import ValidationStatus
 
@@ -435,6 +436,8 @@ def run_l0_build_matrix(
     includes = tuple("-I" + item for item in matrix.include_directories)
     libdirs = tuple("-L" + item for item in matrix.library_directories)
     libs = tuple("-l" + item for item in matrix.libraries)
+    source_path, target_path = Path(matrix.source_path), Path(matrix.target_path)
+    symbol_origins: dict[str, dict | None] = {}
     for compiler in matrix.target_compilers:
         compiler_triple = command_runner((compiler, "-dumpmachine"), cwd, matrix.runtime_timeout_seconds)
         for optimization in matrix.optimizations:
@@ -507,7 +510,25 @@ def run_l0_build_matrix(
                 if _sanitizer_finding(runtime):
                     cells.append(_cell("failed", ident, "sanitizer runtime finding: " + runtime.stderr)); continue
                 if runtime.returncode:
-                    cells.append(_cell("failed", ident, "runtime-load exit code %d: %s" % (runtime.returncode, runtime.stderr))); continue
+                    cell = _cell("failed", ident, "runtime-load exit code %d: %s" %
+                                 (runtime.returncode, runtime.stderr))
+                    if (matrix.link_kind == "shared_library" and runtime.returncode == 111
+                            and source_path.suffix == target_path.suffix == ".i"
+                            and (symbol := loader_symbol(runtime.stderr))
+                            and symbol in object_elf.undefined_symbols
+                            and symbol in actual_elf.undefined_symbols):
+                        if symbol not in symbol_origins:
+                            symbol_origins[symbol] = preprocessed_symbol_origin(source_path, target_path, symbol)
+                        if symbol_origins[symbol] is not None:
+                            cell["runtimeLoadAttribution"] = {
+                                "reasonCode": "l0.unresolved_symbol_present_before_translation",
+                                "undefinedSymbol": symbol,
+                                "objectDigest": expected.object_digest,
+                                "artifactDigest": expected.artifact_digest,
+                                **symbol_origins[symbol],
+                            }
+                    cells.append(cell)
+                    continue
                 cells.append(_cell("verified", ident, runtime.stderr,
                                    artifactDigest=_digest(output), compilerTriple=compiler_triple.stdout.strip(),
                                    runtimeExitCode=runtime.returncode))

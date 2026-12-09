@@ -1,4 +1,5 @@
 from copy import deepcopy
+from dataclasses import replace
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -37,6 +38,35 @@ def test_runtime_load_reports_unresolved_symbol(tmp_path):
     assert result.returncode == 111
     assert "dlopen:" in result.stderr
     assert "absent_dependency" in result.stderr
+
+
+@pytest.mark.parametrize("preserved", [True, False])
+def test_loader_failure_reports_preserved_preprocessed_reference_without_passing(tmp_path, preserved):
+    matrix, translation, programs, _ = _setup(tmp_path, shared=True)
+    source, target = tmp_path / "source.i", tmp_path / "candidate.i"
+    body = '# 10 "include/example.h" 3\nint fn(void) { return puts("example"); }\n'
+    source.write_text(body if preserved else body.replace("puts", "other"))
+    target.write_text(body)
+    matrix = replace(matrix, source_path=str(source), target_path=str(target))
+    base_runner = _fake_runner([])
+
+    def run(argv, cwd, timeout):
+        if Path(argv[0]).name == "dlopen-clang-O0-none":
+            return CommandResult(111, stderr="dlopen: candidate.so: undefined symbol: puts")
+        return base_runner(argv, cwd, timeout)
+
+    result = run_l0_build_matrix(matrix, translation, *programs, command_runner=run,
+                                 tool_available=lambda _: True)
+    assert result.status is ValidationStatus.FAILED
+    cell = next(row for row in json.loads(result.detail) if row["id"] == "clang-O0-none")
+    assert cell["status"] == "failed"
+    if preserved:
+        evidence = cell["runtimeLoadAttribution"]
+        assert evidence["undefinedSymbol"] == "puts"
+        assert evidence["locations"][0]["file"] == "include/example.h"
+        assert evidence["sourceInput"]["digest"] == _digest(source)
+    else:
+        assert "runtimeLoadAttribution" not in cell
 
 
 def _digest(path: Path) -> str:

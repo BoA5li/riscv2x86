@@ -189,24 +189,34 @@ def test_l0_adapter_delegates_full_positional_matrix_without_its_own_pass_rule(t
     assert l0_manifest_builder.SANITIZERS == ('none', 'asan', 'ubsan')
 
 
-def test_l0_reference_command_failure_is_recorded_without_matrix_approval(toy_project, monkeypatch):
+@pytest.mark.parametrize('matched', [True, False])
+def test_l0_reference_command_failure_is_recorded_without_matrix_approval(toy_project, monkeypatch, matched):
     from types import SimpleNamespace
     from riscv2x86_py import l0_manifest_builder, l0_build_matrix
     root, _, _, programs = toy_project
+    warning = 'original.c:10:2: error: expression result unused [-Werror,-Wunused-value]'
 
     def run(argv, cwd, timeout):
-        return l0_build_matrix.CommandResult(1, stderr='compiler rejected this input')
+        return l0_build_matrix.CommandResult(1, stderr=warning)
 
     def reference(**kwargs):
         l0_manifest_builder._checked(
-            ('clang', '-Werror', '-c', str(kwargs['target_path'])), root, kwargs['timeout'],
+            ('clang', '-c', '-Werror', str(kwargs['target_path']), '-o', str(root / 'target.o')),
+            root, kwargs['timeout'],
             cell='clang-O0-none', stage='compile')
+
+    def baseline(argv, cwd, timeout):
+        assert argv[:3] == ['clang', '-fsyntax-only', '-Werror']
+        assert Path(argv[-1]).name == 'frozen.i'
+        stderr = warning if matched else warning.replace(':10:', ':11:')
+        return l0_build_matrix.CommandResult(1, stderr=stderr)
 
     def matrix(*args, **kwargs):
         pytest.fail('matrix verification requires a complete reference manifest')
 
     monkeypatch.setattr(l0_manifest_builder, '_run', run)
     monkeypatch.setattr(l0_manifest_builder, 'build_l0_reference_manifest', reference)
+    monkeypatch.setattr(l0_build_matrix, '_run', baseline)
     monkeypatch.setattr(l0_build_matrix, 'run_l0_build_matrix', matrix)
     work = root / 'matrix'
     validate = p.factory({'specPath': str(root / 'project.json'),
@@ -221,7 +231,11 @@ def test_l0_reference_command_failure_is_recorded_without_matrix_approval(toy_pr
     assert report['cell'] == 'clang-O0-none'
     assert report['stage'] == 'compile'
     assert report['returnCode'] == 1
-    assert report['stderr'] == 'compiler rejected this input'
+    assert report['stderr'] == warning
+    probe = report['baselineWarningProbe']
+    expected = 'all_reported_errors_reproduced' if matched else 'no_matching_warnings_observed'
+    assert probe['status'] == expected
+    assert probe['matched'] == ([warning] if matched else [])
 
 
 def test_compile_producer_ambiguity_does_not_choose_by_source_text(captured):
