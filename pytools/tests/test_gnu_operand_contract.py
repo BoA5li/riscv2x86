@@ -23,3 +23,26 @@ def test_type_sugar_uses_compiler_declarations_and_rejects_cycles():
     assert ambiguous('word *')=='word *'
     cyclic=_compiler_type_alias_resolver({'inner':[alias('a','b'),alias('b','a')]})
     with pytest.raises(ValueError):cyclic('a *')
+
+
+def test_type_alias_resolver_distinguishes_tags_and_detects_growing_cycles():
+    from riscv2x86_py.automatic_batch_cli import _compiler_type_alias_resolver
+
+    def alias(name, target):
+        return {'kind': 'TypedefDecl', 'name': name, 'type': {'qualType': target}}
+
+    resolver = _compiler_type_alias_resolver({'inner': [
+        alias('stream', 'struct stream'),
+        alias('stream_ptr', 'stream *'),
+        alias('payload', 'union payload'),
+        alias('mode', 'enum mode'),
+        alias('scoped_mode', 'enum class ns::mode'),
+        alias('a', 'const b'), alias('b', 'a *'),
+    ]})
+    assert resolver('stream_ptr') == 'struct stream *'
+    assert resolver('const struct stream *') == 'const struct stream *'
+    assert resolver('payload *') == 'union payload *'
+    assert resolver('mode') == 'enum mode'
+    assert resolver('scoped_mode') == 'enum class ns::mode'
+    with pytest.raises(ValueError, match='COMPILER_TYPE_ALIAS_CYCLE'):
+        resolver('a')

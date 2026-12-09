@@ -666,15 +666,28 @@ def _compiler_type_alias_resolver(root):
         if not alias or not underlying:continue
         if alias in aliases and aliases[alias]!=underlying:ambiguous.add(alias)
         aliases[alias]=underlying
+    # A tag name is not a typedef reference, even when both use the same
+    # spelling (for example, typedef struct stream stream).
+    tokens = re.compile(
+        r'\b(?:struct|union|class|enum(?:\s+(?:class|struct))?)\s+'
+        r'[A-Za-z_]\w*(?:\s*::\s*[A-Za-z_]\w*)*|\b([A-Za-z_]\w*)\b'
+    )
+    resolved_aliases = {}
+
+    def resolve(text, active):
+        def replace(match):
+            alias = match[1]
+            if alias is None or alias in ambiguous or alias not in aliases or aliases[alias] == alias:
+                return match[0]
+            if alias in active:
+                raise ValueError('COMPILER_TYPE_ALIAS_CYCLE')
+            if alias not in resolved_aliases:
+                resolved_aliases[alias] = resolve(aliases[alias], active | {alias})
+            return resolved_aliases[alias]
+        return tokens.sub(replace, text)
+
     def resolve_compiler_type(text):
-        seen=set()
-        while text not in seen:
-            seen.add(text)
-            resolved=re.sub(r'\b[A-Za-z_]\w*\b',
-                lambda m:aliases.get(m[0],m[0]) if m[0] not in ambiguous else m[0],text)
-            if resolved==text:return text
-            text=resolved
-        raise ValueError('COMPILER_TYPE_ALIAS_CYCLE')
+        return resolve(text, set())
     return resolve_compiler_type
 
 
