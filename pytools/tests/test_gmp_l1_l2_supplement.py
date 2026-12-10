@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -10,6 +11,22 @@ from riscv2x86_py import native_captured_deployment as d
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'experiment'))
 import verify_gmp_l1_l2_supplement as supplement
+
+
+@pytest.mark.parametrize('script', ['verify_gmp_l0_supplement', 'verify_gmp_l1_l2_supplement'])
+def test_cli_uses_verifier_worktree_even_when_experiment_helpers_add_their_own_path(tmp_path, script):
+    repo = Path(__file__).resolve().parents[2]
+    verifier = tmp_path / 'verifier' / 'pytools'
+    shutil.copytree(repo / 'pytools/riscv2x86_py', verifier / 'riscv2x86_py',
+                    ignore=shutil.ignore_patterns('__pycache__'))
+    command = (
+        'import importlib, sys; from pathlib import Path; '
+        'sys.path.insert(0, sys.argv[1]); importlib.import_module(sys.argv[2]); '
+        'from riscv2x86_py import ghidra_preflight; '
+        'assert Path(ghidra_preflight.__file__).resolve().parents[1] == Path(sys.argv[3])'
+    )
+    subprocess.run([sys.executable, '-c', command, str(repo / 'experiment'), script, str(verifier)],
+                   cwd=tmp_path, env={**os.environ, 'PYTHONPATH': str(verifier)}, check=True)
 
 
 def test_loader_matches_only_the_staged_path(tmp_path):

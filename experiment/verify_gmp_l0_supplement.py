@@ -10,10 +10,8 @@ import shutil
 import sys
 from types import SimpleNamespace
 
-from batch_gmp_shared import RECORD, SCHEMA as BATCH
-from evaluate_gmp_shared import SCHEMA as FORMAL
-from prepare_gmp_evaluation import frozen_input, index
-
+# Load the verifier from PYTHONPATH before the qualification scripts add
+# their own worktree to sys.path. Historical preflight receipts bind this path.
 from riscv2x86_py import native_captured_deployment as d
 from riscv2x86_py import native_original_evaluation, native_project_evaluation
 from riscv2x86_py.l0_artifact_manifest import load_l0_artifact_manifest
@@ -26,6 +24,10 @@ from riscv2x86_py.native_toolchain_environment import operation
 from riscv2x86_py.runtime_dependency_binding import repository_root, resolve_runtime_contracts
 from riscv2x86_py.translation_validation import translation_artifact_from_dict
 from riscv2x86_py.verification_session import session
+
+from batch_gmp_shared import RECORD, SCHEMA as BATCH
+from evaluate_gmp_shared import SCHEMA as FORMAL
+from prepare_gmp_evaluation import frozen_input, index
 
 SCHEMA = 'riscv2x86.gmp-l0-supplement.v1'
 PROMOTED = re.compile(r'^(.*:\d+:\d+:) error: (.+) \[-Werror,-W([a-z0-9][a-z0-9-]*)\]$')

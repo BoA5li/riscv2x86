@@ -8,11 +8,7 @@ import re
 import shutil
 import sys
 
-from prepare_gmp_evaluation import frozen_input, index, occurrence_key
-from verify_gmp_l0_supplement import (
-    BATCH, SCHEMA as L0_SUPPLEMENT, checked_attempt, checked_context, gcc_profile,
-)
-
+# Load the evidence verifier before any experiment helper overrides sys.path.
 from riscv2x86_py import l2_compiler_interface as interface
 from riscv2x86_py import native_captured_deployment as d
 from riscv2x86_py import native_project_evaluation as project
@@ -24,6 +20,11 @@ from riscv2x86_py.translation_validation import (
     ProgramArtifact, ValidationLevel, program_artifact_from_dict, translation_artifact_from_dict,
 )
 from riscv2x86_py.verification_session import session
+
+from prepare_gmp_evaluation import frozen_input, index, occurrence_key
+from verify_gmp_l0_supplement import (
+    BATCH, SCHEMA as L0_SUPPLEMENT, checked_attempt, checked_context, gcc_profile,
+)
 
 SCHEMA = 'riscv2x86.gmp-l1-l2-supplement.v1'
 GCC_CELL = 'gcc-O0-none'
