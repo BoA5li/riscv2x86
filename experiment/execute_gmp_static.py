@@ -97,6 +97,8 @@ def profile(side, machine, *, origins=None, staging_evidence=None, target_stagin
         refs.extend(staging_evidence.values())
     if target_staging:
         refs.extend(target_staging.values())
+    refs.extend({k: row[k] for k in ('path', 'resolvedPath', 'digest')} for row in link['inputs'])
+    refs.append(link['compiler'])
     return {'machine': machine, 'archive': archive_ref, 'refs': [*refs, *tools.values()],
             'archiveTools': tools, 'layout': archive_layout(members), 'link': link,
             'positions': positions, 'env': environment, 'functions': functions,
@@ -155,12 +157,14 @@ def rebuild(side, binding, action_id, input_path, expected_symbols, root, timeou
                   for s in row['attributedDefinitions'] if s['finalSymbol']['type'] == 2}
     if not set(expected_symbols) <= attributed:
         raise ValueError('STATIC_REBUILT_MEMBER_CODE_ATTRIBUTION_MISSING')
-    d.verify_snapshots([inp, *side['refs']])
+    d.verify_snapshots([inp, compile['compiler'], *side['refs']])
     return {'input': inp, 'object': d.snapshot(obj), 'archive': archive_ref,
-            'map': d.snapshot(link_map), 'executable': d.snapshot(exe), 'attributedFunctions': sorted(attributed)}
+            'map': d.snapshot(link_map), 'executable': d.snapshot(exe), 'attributedFunctions': sorted(attributed),
+            'buildCommands': [d.snapshot(root / stage / 'execution.json')
+                              for stage in ('compile', 'replace-member', 'index-archive', 'link')]}
 
 
-def execute_context(row, context, origin, sides, args, root):
+def check_context_binding(row, context, origin, sides):
     src, dst = sides
     if row['occurrenceIdentities'] != origin['occurrenceIdentities']:
         raise ValueError('STATIC_EXECUTION_OCCURRENCE_ROSTER_MISMATCH')
@@ -168,7 +172,6 @@ def execute_context(row, context, origin, sides, args, root):
                            src.get('staging'))
     if any(row.get(key) != value for key, value in proven.items()) or proven['status'] != 'static_paired_link_evidence_verified':
         raise ValueError('STATIC_EXECUTION_QUALIFICATION_REDERIVATION_MISMATCH')
-    root.mkdir()
     bundle = context['bindingBundle']
     d.verify_snapshot(bundle)
     value = d.read(bundle['path'])
@@ -176,8 +179,11 @@ def execute_context(row, context, origin, sides, args, root):
     if (receipt['context']['contextIdentity'] != row['contextIdentity']
             or receipt['context']['originalAction']['actionIdentity'] != origin['compileActionIdentity']):
         raise ValueError('STATIC_EXECUTION_TRANSLATION_CONTEXT_MISMATCH')
-    run = original.run(bundle['path'], root / 'translation', ghidra_install_dir=args.ghidra_install_dir,
-                       timeout=args.timeout_seconds)
+    return bundle
+
+
+def build_from_translation(row, origin, sides, run, root, timeout):
+    src, dst = sides
     prepared = d.read(run['input']['path'])
     translation = d.read(run['translation']['path'])
     staged = Path(run['translation']['path']).parent / 'candidate-staging/input.i'
@@ -189,9 +195,19 @@ def execute_context(row, context, origin, sides, args, root):
     source_input = Path(prepared['source']['path'])
     d.verify_snapshot(prepared['source'])
     built_source = rebuild(src, row['sourceMember'], origin['compileActionIdentity'], source_input,
-                           row['matchedFunctions'], root / 'source', args.timeout_seconds)
+                           row['matchedFunctions'], root / 'source', timeout)
     built_target = rebuild(dst, row['targetMember'], row['targetCompileActionIdentity'], staged,
-                           row['matchedFunctions'], root / 'target', args.timeout_seconds)
+                           row['matchedFunctions'], root / 'target', timeout)
+    return built_source, built_target
+
+
+def execute_context(row, context, origin, sides, args, root):
+    src, dst = sides
+    bundle = check_context_binding(row, context, origin, sides)
+    root.mkdir()
+    run = original.run(bundle['path'], root / 'translation', ghidra_install_dir=args.ghidra_install_dir,
+                       timeout=args.timeout_seconds)
+    built_source, built_target = build_from_translation(row, origin, sides, run, root, args.timeout_seconds)
     result = {'translationRun': d.snapshot(root / 'translation/result.json'),
               'source': built_source, 'target': built_target,
               'status': 'static_translated_and_relinked',
