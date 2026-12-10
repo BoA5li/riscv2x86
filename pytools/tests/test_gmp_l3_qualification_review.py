@@ -111,3 +111,37 @@ def test_explicit_review_cannot_erase_a_recorded_requirement(tmp_path, archived_
     subject['recordedIntent'] = {'status': 'required', 'requiredProperties': [{'dimension': 'cache_model'}]}
     result = audit.classify(subject, review)
     assert result['reason'] == 'recorded_intent_conflicts_with_review'
+
+
+@pytest.mark.parametrize('case', ['paired', 'one_side', 'wrong_target', 'required'])
+def test_reachability_review_requires_paired_bound_artifacts(tmp_path, archived_batch, case):
+    roster, progress, _ = archived_batch
+    inventory = audit.subjects(roster['path'], [progress['path']])
+    path = pin_json(tmp_path, 'inventory.json', inventory)['path']
+    choices = {'cache_model': 'required'} if case == 'required' else {}
+    review_path = Path(prepare_review(tmp_path, inventory, choices))
+    payload = json.loads(review_path.read_text())
+    review = payload['reviews'][0]
+    subject = inventory['subjects'][0]
+    review['reachability'] = {
+        'decision': 'unreachable_in_both',
+        **{side: {'basis': 'The captured condition is false', 'artifact': subject['evidence'][side]}
+           for side in ('source', 'target')},
+    }
+    if case == 'one_side':
+        del review['reachability']['target']
+    if case == 'wrong_target':
+        review['reachability']['target']['artifact'] = subject['evidence']['source']
+    review_path.write_text(json.dumps(payload))
+    if case in ('one_side', 'wrong_target'):
+        with pytest.raises(ValueError, match='L3 reachability review'):
+            audit.assess(path, review_path)
+    else:
+        result = audit.assess(path, review_path)['candidates'][0]
+        assert result['reviewedReachability'] == review['reachability']
+        if case == 'required':
+            assert result['status'] == 'applicability_inconclusive'
+            assert result['reason'] == 'reachability_conflicts_with_required_intent'
+        else:
+            assert result['status'] == 'not_applicable'
+            assert result['reason'] == 'review_established_unreachable_in_both'
