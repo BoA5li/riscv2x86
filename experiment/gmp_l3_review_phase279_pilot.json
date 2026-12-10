@@ -1,0 +1,150 @@
+{
+  "reviewer": "Phase279 GMP evidence review",
+  "groups": [
+    {
+      "sourceFile": "mpn/generic/sec_pi1_div.c",
+      "enclosingFunction": "__gmpn_sec_pi1_div_qr",
+      "subjectIdentities": [
+        "sha256:1b8f69262771feff1b465336d8e58ce4c7883f2050c63efdb779d914bb8b5eae",
+        "sha256:28bfba79de0636fd447287093a757fad38c1ac2465850d67192ccde6f6ff5102",
+        "sha256:b375d0dc7260b5bcfc42b3caf5350d71d3de87d75b03ecd79a7c1faf228a48f0",
+        "sha256:c0bd537e623cc1572c21bc795ac1cff71d9e1776aee0a7659849e4578ccc94f5"
+      ],
+      "boundary": "The captured qr secure-division function path. The observation scope is function level and applies only to the listed translated instances.",
+      "dimensions": {
+        "cache_model": {
+          "decision": "required",
+          "basis": "GMP 6.3.0 documents size-conditioned cache access behavior for the public mpn_sec_* functions. sec_div.c calls the bound qr/r implementation, and sec_pi1_div.c documents the algorithm’s side-channel-silent intent conditional on the instructions used.",
+          "obligation": "At the secure division function boundary, preserve independence of cache access patterns from operand values for same-size arguments at fixed locations and equal entry machine state, within each platform’s model."
+        }
+      }
+    },
+    {
+      "sourceFile": "mpn/generic/sec_pi1_div.c",
+      "enclosingFunction": "__gmpn_sec_pi1_div_r",
+      "subjectIdentities": [
+        "sha256:45a3e0e45ae1e5da5e51b1508366c7f84b998617acffac4d1edd8003e1c4b8f8",
+        "sha256:4f559aafa4c3b001704b1cea11f4db0b91e852370074b3b21d3fa0a7b6315560",
+        "sha256:8fe0b59a9e0e503070e8575244d126f5f2c29b6e2d97e82b881d5ac9e2ce1e96",
+        "sha256:e22cbbc754942f1cb28d49b3e45f2b25500a866638569a12da530d97abfe95eb"
+      ],
+      "boundary": "The captured remainder-only secure-division function path. The observation scope is function level and applies only to the listed translated instances.",
+      "dimensions": {
+        "cache_model": {
+          "decision": "required",
+          "basis": "GMP 6.3.0 documents size-conditioned cache access behavior for the public mpn_sec_* functions. sec_div.c calls the bound qr/r implementation, and sec_pi1_div.c documents the algorithm’s side-channel-silent intent conditional on the instructions used.",
+          "obligation": "At the secure division function boundary, preserve independence of cache access patterns from operand values for same-size arguments at fixed locations and equal entry machine state, within each platform’s model."
+        }
+      }
+    },
+    {
+      "sourceFile": "mpn/generic/redc_2.c",
+      "enclosingFunction": "__gmpn_redc_2",
+      "subjectIdentities": [
+        "sha256:b75f38c1128dee0e9b3ad8e7b7676c8be51131793a2d9c020ef5697e0085df74"
+      ],
+      "boundary": "The two captured shared-library links and the paired t-powm entries; excludes other GMP builds and callers.",
+      "dimensions": {
+        "cache_model": {
+          "decision": "not_required",
+          "basis": "Reviewed Phase255 paired shared builds: redc_2 was defined on both sides, but neither the 516 inputs per side nor the paired t-powm ELF inspections disclosed a caller under an L3 requirement. GNU GMP test-source reference scan did not match. The decision is scoped to this captured experiment, including the disabled REDC-2 path in the reviewed sec_powm configuration."
+        },
+        "execution_mechanism": {
+          "decision": "not_required",
+          "basis": "Reviewed Phase255 paired shared builds: redc_2 was defined on both sides, but neither the 516 inputs per side nor the paired t-powm ELF inspections disclosed a caller under an L3 requirement. GNU GMP test-source reference scan did not match. The decision is scoped to this captured experiment, including the disabled REDC-2 path in the reviewed sec_powm configuration."
+        },
+        "performance_trend": {
+          "decision": "not_required",
+          "basis": "Reviewed Phase255 paired shared builds: redc_2 was defined on both sides, but neither the 516 inputs per side nor the paired t-powm ELF inspections disclosed a caller under an L3 requirement. GNU GMP test-source reference scan did not match. The decision is scoped to this captured experiment, including the disabled REDC-2 path in the reviewed sec_powm configuration."
+        }
+      }
+    },
+    {
+      "sourceFile": "mpn/generic/powm.c",
+      "enclosingFunction": "__gmpn_powm",
+      "subjectIdentities": [
+        "sha256:09b27441024e95d2434ef1b6b66747b3b5da9bda369548ccc35439a16aa199f2",
+        "sha256:0a617639749acf752b82d3b978af220a482acfd72991447aa446ecfc059a6a81",
+        "sha256:161e939a2376a7c48c1717616feea5c10ace581b9a127c3fa22f41c5a00e806a",
+        "sha256:2cbfc2435dce5c5983232a4a485fc0dd645a076a89af7ae1a102c0a09589431e",
+        "sha256:45968ebb58a18df347eca4a3831797c687cd6ca0ec41e43e32e6f5485c63bd18",
+        "sha256:47a6decbed2669f07b77f7338412e6217c7d65a26fe447aa3811e8e9d7d0fd1b",
+        "sha256:4babbf5e65d687218dfbce598bfb91f8de9c1202122b253d59b915e52402c7b6",
+        "sha256:50e3431c42d43d6a2325cf70e80a03379ba4bb4e0143b7e214735ae8a2f7c175",
+        "sha256:6a535be22f0221d69db037a735ecc5507532b0c331d0961da8e6daf856ea1797",
+        "sha256:7fead73b247d7a8c43035ea0dbf5f8c0c18468c1bf3aeff8e77556cc1cc211dc",
+        "sha256:82fd394083ffb94f1a5a9751da54d5dfe35425ff39561ba5df1c7c323e1a5b4d",
+        "sha256:a577e0a73f9f2cb63ebb9a3327e716604b04e63abcb0fcd4bd21ef6dedef9297",
+        "sha256:bc1bb6c77674853f56bcf89d18c5420ae0ca75eef0a27253603b4417229e1d0e",
+        "sha256:cf0ab4bbc6f9c7b1817c3ff47175b2f83f4429670ae9f8d65237286fa387f453",
+        "sha256:db4354b97ba78bd339c6b96f54f05885e0792a1d7d5877f9255ba9b6cf4b5f0c",
+        "sha256:f1c6a23ba382fdb3f3a60e158176951455e042a82b84ec018099d17093d17ead"
+      ],
+      "boundary": "Ordinary modular exponentiation in the listed GMP builds and experiment contexts.",
+      "dimensions": {
+        "cache_model": {
+          "decision": "not_required",
+          "basis": "The ordinary modular exponentiation contract is arithmetic. The audited source sites perform precomputation, squaring, multiplication, or Montgomery reduction; the reviewed experiment declares no cache, performance-trend or mechanism requirement for these instances."
+        },
+        "execution_mechanism": {
+          "decision": "not_required",
+          "basis": "The ordinary modular exponentiation contract is arithmetic. The audited source sites perform precomputation, squaring, multiplication, or Montgomery reduction; the reviewed experiment declares no cache, performance-trend or mechanism requirement for these instances."
+        },
+        "performance_trend": {
+          "decision": "not_required",
+          "basis": "The ordinary modular exponentiation contract is arithmetic. The audited source sites perform precomputation, squaring, multiplication, or Montgomery reduction; the reviewed experiment declares no cache, performance-trend or mechanism requirement for these instances."
+        }
+      }
+    },
+    {
+      "sourceFile": "mpn/generic/powm.c",
+      "enclosingFunction": "mpn_2powm",
+      "subjectIdentities": [
+        "sha256:0b401bc5502d81579b4f9ca7682f94c117ba57d8a9e81ccfb15629dee2215ba2",
+        "sha256:2feaee1bc55f7d6988811f8ceee94ded4978f7a272be16ef5430580501ccf0e5",
+        "sha256:ab9e83c46f8b2b0fc3afba84aa57515b04a3b7b3b23fe57763f107e1ff19a702",
+        "sha256:c09bfe01d24cf181e345cfaf93f851d2248868353ff6e36069985078d86c79f2",
+        "sha256:d6f13923bf3e317010cf415a593637d4db8e8b70d1d3f4045ddf5b308e1d8d32",
+        "sha256:f73f81ad1889ff75eac516e929481f76e72cdeddf2de0e9bf66bd750c65e7051"
+      ],
+      "boundary": "The audited ordinary exponentiation helper and the listed experiment contexts.",
+      "dimensions": {
+        "cache_model": {
+          "decision": "not_required",
+          "basis": "The reviewed ordinary exponentiation helper squares and reduces and selects a result by an exponent bit. Its arithmetic contract and reviewed experiment declare no cache, performance-trend or mechanism requirement."
+        },
+        "execution_mechanism": {
+          "decision": "not_required",
+          "basis": "The reviewed ordinary exponentiation helper squares and reduces and selects a result by an exponent bit. Its arithmetic contract and reviewed experiment declare no cache, performance-trend or mechanism requirement."
+        },
+        "performance_trend": {
+          "decision": "not_required",
+          "basis": "The reviewed ordinary exponentiation helper squares and reduces and selects a result by an exponent bit. Its arithmetic contract and reviewed experiment declare no cache, performance-trend or mechanism requirement."
+        }
+      }
+    },
+    {
+      "sourceFile": "mpz/powm_ui.c",
+      "enclosingFunction": "__gmpz_powm_ui",
+      "subjectIdentities": [
+        "sha256:36fc4bb6611ac180d6e8979f6529d9ca3328841758e3e9cf6bec7b2026519c2c",
+        "sha256:edac3431718e796c50ac4521531dcdcd4c54444253f3b0463a0d7e2f9b7906ba"
+      ],
+      "boundary": "The ordinary mpz_powm_ui interface and the listed experiment contexts.",
+      "dimensions": {
+        "cache_model": {
+          "decision": "not_required",
+          "basis": "GMP 6.3.0 describes the ordinary powm_ui interface in arithmetic terms. The audited invert_pi1 expansion supports modulus normalization and division; the reviewed experiment declares no cache, performance-trend or mechanism requirement."
+        },
+        "execution_mechanism": {
+          "decision": "not_required",
+          "basis": "GMP 6.3.0 describes the ordinary powm_ui interface in arithmetic terms. The audited invert_pi1 expansion supports modulus normalization and division; the reviewed experiment declares no cache, performance-trend or mechanism requirement."
+        },
+        "performance_trend": {
+          "decision": "not_required",
+          "basis": "GMP 6.3.0 describes the ordinary powm_ui interface in arithmetic terms. The audited invert_pi1 expansion supports modulus normalization and division; the reviewed experiment declares no cache, performance-trend or mechanism requirement."
+        }
+      }
+    }
+  ]
+}
