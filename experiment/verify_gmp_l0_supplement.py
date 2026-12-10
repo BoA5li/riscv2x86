@@ -187,6 +187,36 @@ def gcc_profile(cells, manifest_path):
             'attributedSymbols': sorted(symbols), 'cells': result}
 
 
+def checked_context(ctx, cache):
+    cid = ctx['contextIdentity']
+    if cid not in cache:
+        cp, checkpoint = frozen_input(ctx['checkpoint']['path'], RECORD, 'batchContextIdentity')
+        formal_ref, formal = frozen_input(checkpoint['formal']['path'], FORMAL, 'sharedResultIdentity')
+        if (cp != ctx['checkpoint'] or formal_ref != checkpoint['formal']
+                or checkpoint['contextIdentity'] != cid):
+            raise ValueError('Supplement context checkpoint mismatch')
+        d.verify_snapshot(formal['evaluation'])
+        acquired = native_original_evaluation.check(formal['evaluation']['path'])
+        original = d.read(acquired['evaluationResult']['path'])
+        cache[cid] = (formal, original, Path(formal_ref['path']).parent)
+    return cache[cid]
+
+
+def checked_attempt(row, formal, original, root):
+    attempt_ref, = row['formalAttempts']
+    if row not in formal['instances']:
+        raise ValueError('Supplement candidate differs from checked context')
+    attempt, = [a for a in original['attempts']
+                if a['attemptArtifactId'] == attempt_ref['attemptArtifactId']
+                and a['fragmentId'] == row['fragmentId']]
+    layer, = [l for l in attempt['validation']['layers'] if l['level'] == 'L0']
+    strict, = [l for l in attempt_ref['layers'] if l['level'] == 'L0']
+    if any(layer[k] != v for k, v in strict.items()):
+        raise ValueError('Supplement L0 evidence differs from checked context')
+    layer_root = root / 'evaluation/evaluation' / ('project-' + attempt_ref['attemptArtifactId'] + '-L0')
+    return attempt, layer, strict, layer_root
+
+
 def evaluate(progress, output, counts):
     ref, batch = frozen_input(progress, BATCH, 'batchResultIdentity')
     contexts = index(batch['contexts'], lambda row: row['contextIdentity'])
@@ -199,32 +229,9 @@ def evaluate(progress, output, counts):
     checked = {}
     rows = []
     for row in selected:
-        cid = row['contextIdentity']
-        if cid not in checked:
-            ctx = contexts[cid]
-            cp, checkpoint = frozen_input(ctx['checkpoint']['path'], RECORD, 'batchContextIdentity')
-            formal_ref, formal = frozen_input(checkpoint['formal']['path'], FORMAL, 'sharedResultIdentity')
-            if (cp != ctx['checkpoint'] or formal_ref != checkpoint['formal']
-                    or checkpoint['contextIdentity'] != cid):
-                raise ValueError('Supplement context checkpoint mismatch')
-            d.verify_snapshot(formal['evaluation'])
-            acquired = native_original_evaluation.check(formal['evaluation']['path'])
-            original = d.read(acquired['evaluationResult']['path'])
-            root = Path(formal_ref['path']).parent
-            checked[cid] = (formal, original, root)
-        formal, original, root = checked[cid]
-        attempt_ref, = row['formalAttempts']
-        if row not in formal['instances']:
-            raise ValueError('Supplement candidate differs from checked context')
-        attempt, = [a for a in original['attempts']
-                    if a['attemptArtifactId'] == attempt_ref['attemptArtifactId']
-                    and a['fragmentId'] == row['fragmentId']]
-        layer, = [l for l in attempt['validation']['layers'] if l['level'] == 'L0']
-        strict, = [l for l in attempt_ref['layers'] if l['level'] == 'L0']
-        if any(layer[k] != v for k, v in strict.items()):
-            raise ValueError('Supplement L0 evidence differs from checked context')
+        formal, original, root = checked_context(contexts[row['contextIdentity']], checked)
+        attempt, layer, strict, layer_root = checked_attempt(row, formal, original, root)
         detail = json.loads(layer['detail'])
-        layer_root = root / 'evaluation/evaluation' / ('project-' + attempt_ref['attemptArtifactId'] + '-L0')
         if layer['status'] == 'inconclusive' and isinstance(detail, dict) and (scope := baseline_scope(detail)):
             failure = layer_root / 'reference-build-failure.json'
             if d.digest(failure) != layer['evidenceIdentity'] or d.read(failure) != detail:
