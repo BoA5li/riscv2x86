@@ -112,13 +112,14 @@ def template(inventory):
     return {'schemaVersion': REVIEW, 'inventoryIdentity': inventory['inventoryIdentity'],
             'reviews': [
                 {'subjectIdentity': row['subjectIdentity'], 'reviewer': '', 'boundary': '',
-                 'dimensions': {dimension: {'decision': 'unreviewed'} for dimension in sorted(SUPPORTED)}}
+                 'dimensions': {dimension: {'decision': 'unreviewed'} for dimension in sorted(SUPPORTED)},
+                 'reachability': {'decision': 'unreviewed'}}
                 for row in inventory['subjects'] if row.get('evidence') and row['translationOutcome'] == 'emitted'
             ]}
 
 
 def reviewed_dimensions(review):
-    if (set(review) != {'subjectIdentity', 'reviewer', 'boundary', 'dimensions'}
+    if (set(review) - {'reachability'} != {'subjectIdentity', 'reviewer', 'boundary', 'dimensions'}
             or not isinstance(review['reviewer'], str) or not isinstance(review['boundary'], str)
             or not isinstance(review['dimensions'], dict) or set(review['dimensions']) != SUPPORTED):
         raise ValueError('Malformed L3 review or incomplete dimension list')
@@ -143,6 +144,24 @@ def reviewed_dimensions(review):
     return dimensions
 
 
+def reviewed_reachability(subject, review):
+    decision = review.get('reachability', {'decision': 'unreviewed'})
+    if decision == {'decision': 'unreviewed'}:
+        return None
+    if (not isinstance(decision, dict) or set(decision) != {'decision', 'source', 'target'}
+            or decision['decision'] != 'unreachable_in_both'
+            or not all(review[key].strip() for key in ('reviewer', 'boundary'))):
+        raise ValueError('L3 reachability review needs a reviewer, boundary and a paired decision')
+    for side in ('source', 'target'):
+        detail = decision[side]
+        if (not isinstance(detail, dict) or set(detail) != {'basis', 'artifact'}
+                or not isinstance(detail['basis'], str) or not detail['basis'].strip()
+                or detail['artifact'] != subject['evidence'][side]):
+            raise ValueError(f'L3 reachability review needs the bound {side} artifact and a rationale')
+        d.verify_snapshot(detail['artifact'])
+    return decision
+
+
 def classify(subject, review):
     recorded = subject.get('recordedIntent', {})
     output = {k: subject[k] for k in ('subjectIdentity', 'occurrenceIdentity', 'contextIdentity', 'route')}
@@ -153,11 +172,16 @@ def classify(subject, review):
             raise ValueError('Cannot review a candidate without bound source and target artifacts')
         return dict(output, status='applicability_inconclusive', reason='bound_candidate_unavailable')
     dimensions = reviewed_dimensions(review) if review else {}
+    reachability = reviewed_reachability(subject, review) if review else None
     required = sorted(k for k, v in dimensions.items() if v['decision'] == 'required')
     ruled_out = {k for k, v in dimensions.items() if v['decision'] == 'not_required'}
     declared = {row['dimension'] for row in recorded.get('requiredProperties', [])}
     complete = (set(required) | ruled_out) == SUPPORTED
-    if declared & ruled_out or (required and recorded.get('status') in ('not_applicable', 'outside_scope')):
+    if reachability and (required or declared or recorded.get('status') == 'required'):
+        status, reason = 'applicability_inconclusive', 'reachability_conflicts_with_required_intent'
+    elif reachability:
+        status, reason = 'not_applicable', 'review_established_unreachable_in_both'
+    elif declared & ruled_out or (required and recorded.get('status') in ('not_applicable', 'outside_scope')):
         status, reason = 'applicability_inconclusive', 'recorded_intent_conflicts_with_review'
     elif required:
         status, reason = 'eligible', 'review_established_in_scope_obligation'
@@ -167,6 +191,8 @@ def classify(subject, review):
         status, reason = 'applicability_inconclusive', (
             'dimension_review_incomplete' if ruled_out else
             'intent_review_required' if subject.get('hasIntentProfile') else 'intent_declaration_missing')
+    if reachability:
+        output['reviewedReachability'] = reachability
     return dict(output, status=status, reason=reason, reviewComplete=complete,
                 requiredDimensions=required, reviewedDimensions=dimensions,
                 reviewer=review['reviewer'] if review else None,
