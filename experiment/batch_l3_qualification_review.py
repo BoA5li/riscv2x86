@@ -91,32 +91,46 @@ def expand(inventory, old_review, groups, group_review, additional_evidence=()):
         if (not scope or len(scope) != len(members)
                 or not scope.issubset(group['subjectIdentities']) or touched & scope):
             raise ValueError(f'Group review has stale, duplicate or unbound instances: {key}')
-        unknown = set(decision['dimensions']) - audit.SUPPORTED
+        proposed = decision['dimensions']
+        proposed_impact = decision.get('translationImpact', {})
+        unknown = (set(proposed) | set(proposed_impact)) - audit.SUPPORTED
         if unknown:
             raise ValueError(f'Unknown L3 review dimensions: {sorted(unknown)}')
         if not any(detail['decision'] != 'unreviewed'
-                   for detail in decision['dimensions'].values()):
+                   for detail in [*proposed.values(), *proposed_impact.values()]):
             raise ValueError(f'Group review contains no decisions: {key}')
+        if any(detail['decision'] != 'unreviewed' for detail in proposed_impact.values()
+               ) and not additional_evidence:
+            raise ValueError(f'Group impact review needs explicit supporting evidence: {key}')
         for subject in group['candidates']:
             identity = subject['subjectIdentity']
             if identity not in scope:
                 continue
-            previous = reviews.get(identity)
-            if previous and any(entry['decision'] != 'unreviewed' for entry in
-                                [*previous['dimensions'].values(),
-                                 previous.get('reachability', {'decision': 'unreviewed'})]):
-                raise ValueError(f'Group review would overwrite an existing decision: {identity}')
+            previous = reviews.get(identity, {})
             evidence = [group['source'], *(subject['evidence'][name]
                         for name in ('source', 'target', 'report')), *additional_evidence]
-            dimensions = {}
+            dimensions = dict(previous.get('dimensions', {}))
+            impacts = dict(previous.get('translationImpact', {}))
             for dimension in sorted(audit.SUPPORTED):
-                detail = decision['dimensions'].get(dimension, {'decision': 'unreviewed'})
-                dimensions[dimension] = (detail if detail['decision'] == 'unreviewed'
-                                         else dict(detail, evidence=evidence))
-            reviews[identity] = {
-                'subjectIdentity': identity, 'reviewer': group_review['reviewer'],
-                'boundary': decision['boundary'], 'dimensions': dimensions,
-            }
+                dimensions.setdefault(dimension, {'decision': 'unreviewed'})
+                detail = proposed.get(dimension, {'decision': 'unreviewed'})
+                if detail['decision'] != 'unreviewed':
+                    if dimensions[dimension]['decision'] != 'unreviewed':
+                        raise ValueError(f'Group review would overwrite a contract decision: {identity}')
+                    dimensions[dimension] = dict(detail, evidence=evidence)
+                impact = proposed_impact.get(dimension, {'decision': 'unreviewed'})
+                if impact['decision'] != 'unreviewed':
+                    if impacts.get(dimension, {}).get('decision', 'unreviewed') != 'unreviewed':
+                        raise ValueError(f'Group review would overwrite an impact decision: {identity}')
+                    impacts[dimension] = dict(impact, reviewer=group_review['reviewer'],
+                                              evidence=[subject['evidence'][name]
+                                                        for name in ('source', 'target')]
+                                              + list(additional_evidence))
+            reviews[identity] = dict(
+                previous, subjectIdentity=identity,
+                reviewer=previous.get('reviewer') or group_review['reviewer'],
+                boundary=previous.get('boundary') or decision['boundary'],
+                dimensions=dimensions, translationImpact=impacts)
             touched.add(identity)
     return dict(old_review, reviews=list(reviews.values())), touched
 
@@ -138,14 +152,18 @@ def main():
         if prior['inventory'] != inventory_ref:
             raise ValueError('Prior qualification belongs to a different inventory')
         source_root = args.source_root.resolve(strict=True)
-        groups, blocked = pending_groups(inventory, prior, source_root)
-        args.output.mkdir()
+        old_ref = prior['review']
+        if old_ref:
+            audit.d.verify_snapshot(old_ref)
         qualification = prior
+        migrated = prior['policy'] != audit.QUALIFICATION_POLICY
+        if migrated:
+            qualification = audit.assess(args.inventory, old_ref['path'] if old_ref else None)
+        groups, blocked = pending_groups(inventory, qualification, source_root)
+        args.output.mkdir()
         touched = set()
         if args.group_review:
-            old_ref = prior['review']
             if old_ref:
-                audit.d.verify_snapshot(old_ref)
                 old = audit.d.read(old_ref['path'])
                 audit.d.verify_snapshot(old_ref)
             else:
@@ -156,9 +174,10 @@ def main():
             review_path = args.output / 'review.json'
             audit.write(review_path, review)
             qualification = audit.assess(args.inventory, review_path)
-            audit.write(args.output / 'qualification.json', qualification)
             groups, blocked = pending_groups(inventory, qualification, source_root)
-        audit.d.verify_snapshots([inventory_ref, prior_ref])
+        if args.group_review or migrated:
+            audit.write(args.output / 'qualification.json', qualification)
+        audit.d.verify_snapshots([inventory_ref, prior_ref, *([old_ref] if old_ref else [])])
         counts = Counter(row['status'] for row in qualification['candidates'])
         summary = {'expanded': len(touched), 'statusCounts': dict(counts),
                    'pendingGroups': len(groups), 'ungroupedPending': len(blocked)}
@@ -171,7 +190,7 @@ def main():
             'reviewer': '',
             'groups': [{**{key: group[key] for key in
                            ('sourceFile', 'enclosingFunction', 'subjectIdentities')},
-                        'boundary': '', 'dimensions': {}}
+                        'boundary': '', 'dimensions': {}, 'translationImpact': {}}
                        for group in groups],
         })
         print(json.dumps(summary))
