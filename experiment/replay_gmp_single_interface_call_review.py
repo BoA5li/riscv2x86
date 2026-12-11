@@ -25,20 +25,82 @@ RULES = {
 
 
 def named_call_path(disassembly, start, end):
-    """Require a named branch or call relocation in executable disassembly."""
+    """Attribute transfers to the ELF function range, not the last label printed."""
     edges = defaultdict(dict)
-    function = None
-    header = re.compile(r'^\s*[0-9a-f]+ <([^>]+)>:$')
-    branch = re.compile(r'\b(?:callq?|jmpq?|jalr?|j|tail|c\.jalr?)\s+[^<\n]*<([^>]+)>')
-    relocation = re.compile(r'\b(?:R_RISCV_CALL(?:_PLT)?|R_X86_64_PLT32)\s+([^\s+@-]+)')
+    ranges = defaultdict(list)
+    symbol = re.compile(r'^\s*([0-9a-f]+)\s+[a-zA-Z! ]*\bF\s+(\S+)\s+([0-9a-f]+)\s+(.+?)\s*$')
     for line in disassembly.splitlines():
-        section = header.match(line)
-        if section:
-            function = section.group(1)
+        match = symbol.match(line)
+        if match:
+            address, section, size, name = match.groups()
+            begin, size = int(address, 16), int(size, 16)
+            if size:
+                ranges[section].append((begin, begin + size, name))
+    function_names = {name for rows in ranges.values() for _, _, name in rows}
+    section_header = re.compile(r'^Disassembly of section (.+):$')
+    label_header = re.compile(r'^\s*([0-9a-f]+) <(\.L[^>]+)>:$')
+    labels = {}
+    section = ''
+    for line in disassembly.splitlines():
+        header = section_header.match(line)
+        if header:
+            section = header.group(1)
+        label = label_header.match(line)
+        if label:
+            labels[section, label.group(2)] = int(label.group(1), 16)
+    instruction = re.compile(r'^\s*([0-9a-f]+):\s+(.*)')
+    transfer = re.compile(r'\b(?:callq?|jmpq?|jalr?|j|tail|c\.(?:jalr?|j))\s+')
+    branch_target = re.compile(r'\b([0-9a-f]+)\s+<([^>]+)>')
+    relocation = re.compile(
+        r'\b(R_RISCV_(?:CALL(?:_PLT)?|JAL|RVC_JUMP)|R_X86_64_PLT32)\s+([^\s+@-]+)'
+    )
+    section = ''
+    last_transfer_owner = None
+    previous_instruction_in_section = False
+    for line in disassembly.splitlines():
+        header = section_header.match(line)
+        if header:
+            section = header.group(1)
+            last_transfer_owner = None
+            previous_instruction_in_section = False
             continue
-        for match in (branch.search(line), relocation.search(line)):
-            if function and match and re.fullmatch(r'[A-Za-z_.$][\w.$]*', match.group(1)):
-                edges[function][match.group(1)] = line.strip()
+        parsed = instruction.match(line)
+        if not parsed:
+            continue
+        address = int(parsed.group(1), 16)
+        rest = parsed.group(2)
+        owners = [name for lo, hi, name in ranges[section] if lo <= address < hi]
+        if len(owners) != 1:
+            last_transfer_owner = None
+            previous_instruction_in_section = False
+            continue
+        owner = owners[0]
+        reloc = relocation.search(rest)
+        op = transfer.search(rest.split('R_', 1)[0])
+        if reloc:
+            kind, target = reloc.groups()
+            if (kind != 'R_X86_64_PLT32' or op
+                    or (rest.lstrip().startswith('R_') and previous_instruction_in_section
+                        and last_transfer_owner == owner)):
+                if target.startswith('.L') and (section, target) in labels:
+                    starts = {name for lo, _, name in ranges[section]
+                              if lo == labels[section, target]}
+                    if len(starts) == 1:
+                        target = starts.pop()
+                if re.fullmatch(r'[A-Za-z_.$][\w.$]*', target):
+                    edges[owner][target] = line.strip()
+        elif op:
+            branch = branch_target.search(rest, op.end())
+            if branch:
+                destination, name = branch.groups()
+                starts = {item for lo, _, item in ranges[section] if lo == int(destination, 16)}
+                if name in function_names and name in starts:
+                    edges[owner][name] = line.strip()
+                elif name.startswith('.L') and len(starts) == 1:
+                    edges[owner][starts.pop()] = line.strip()
+        if not rest.lstrip().startswith('R_'):
+            last_transfer_owner = owner if op else None
+            previous_instruction_in_section = True
     queue = deque([start])
     paths = {start: []}
     while queue:
@@ -65,7 +127,7 @@ def disassemble(raw, objdump):
     with TemporaryDirectory(prefix='gmp-l3-call-path-') as temp:
         path = Path(temp) / 'object.o'
         path.write_bytes(raw)
-        result = subprocess.run([objdump, '-drw', str(path)], check=True,
+        result = subprocess.run([objdump, '-tdrw', str(path)], check=True,
                                 capture_output=True, text=True, timeout=60)
     return result.stdout
 
@@ -82,7 +144,32 @@ def in_object_path(evidence, side, interface, caller, function, objdump):
     else:
         raw = checked_content(candidate)
     path = named_call_path(disassemble(raw, objdump), caller, function)
-    return {'object': candidate, 'path': path, 'confirmed': bool(path)}
+    relevant = re.compile(r'\b(?:' + '|'.join(map(re.escape, (caller, function))) + r')\b')
+    excerpt = [line.strip() for line in disassemble(raw, objdump).splitlines()
+               if relevant.search(line)]
+    return {'object': candidate, 'path': path, 'confirmed': bool(path), 'relevantLines': excerpt}
+
+
+def mod1_preprocessed_evidence(inventory):
+    """Read the frozen RV64 input. Native x86 build facts come from its own ELF."""
+    records = {}
+    pattern = re.compile(r'\b(?:__gmpn_)?mod_1(?:s_[234]p|_1p)(?:_cps)?\s*\(')
+    for subject in inventory['subjects']:
+        evidence = subject.get('evidence')
+        fragment = subject.get('fragmentId') or ''
+        if not evidence or '/mpn/generic/mod_1.c:' not in fragment:
+            continue
+        ref = evidence['source']
+        key = (subject['route'], subject['contextIdentity'], ref['digest'])
+        if key in records:
+            continue
+        lines = checked_content(ref).decode(errors='replace').splitlines()
+        hits = [n for n, line in enumerate(lines) if pattern.search(line)]
+        rows = sorted({i for n in hits for i in range(max(0, n - 2), min(len(lines), n + 3))})
+        records[key] = {'route': subject['route'], 'contextIdentity': subject['contextIdentity'],
+                        'input': ref, 'matches': len(hits),
+                        'excerpt': [{'line': n + 1, 'text': lines[n]} for n in rows]}
+    return list(records.values())
 
 
 def decision(source_file, function, reviewed, purpose, contract):
@@ -140,11 +227,13 @@ def review_calls(args, inventory, prior, upstream, prior_review):
                 if function == '__gmpn_mod_1s_4p_cps':
                     if kind == 'shared':
                         sides = route.shared_binding(roster['campaign']['path'], task, caller,
-                                                     function, args.readelf)
+                                                     function, args.readelf,
+                                                     related_prefix='__gmpn_mod_1')
                     else:
                         static = [item for item in task['instances'] if item['route'] == 'static']
                         sides = route.static_binding(static, cid, caller, function,
-                                                     args.readelf)['sides']
+                                                     args.readelf,
+                                                     related_prefix='__gmpn_mod_1')['sides']
                     confirmed = all(value['status'] == BOUND for value in sides.values())
                 else:
                     if any(item['sides'] != rows[0]['sides'] for item in rows[1:]):
@@ -164,7 +253,7 @@ def review_calls(args, inventory, prior, upstream, prior_review):
         if reviewed:
             groups.append(decision(group['sourceFile'], function, reviewed, purpose, contract))
     d.verify_snapshots([roster_ref, roster['campaign']])
-    return {'reviewer': 'Phase289 GMP named-call contract review', 'groups': groups}, findings
+    return {'reviewer': 'Phase290 GMP named-call contract review', 'groups': groups}, findings
 
 
 def main():
@@ -190,7 +279,9 @@ def main():
         args.output.mkdir()
         evidence_path = args.output / 'call-evidence.json'
         review_path = args.output / 'group-review.json'
-        audit.write(evidence_path, {'upstream': evidence_ref, 'prior': prior_ref, 'contexts': findings})
+        mod1_inputs = mod1_preprocessed_evidence(inventory)
+        audit.write(evidence_path, {'upstream': evidence_ref, 'prior': prior_ref, 'contexts': findings,
+                                    'rv64Mod1PreprocessedInputs': mod1_inputs})
         audit.write(review_path, review)
         selected = {key for group in review['groups'] for key in group['subjectIdentities']}
         result = args.output / 'qualification-run'
@@ -210,7 +301,7 @@ def main():
                 or any(after[key]['status'] != 'not_applicable' for key in selected)
                 or value['observationExecuted']):
             raise ValueError('Full replay changed unexpected qualification results')
-        d.verify_snapshots([inv_ref, prior_ref, evidence_ref])
+        d.verify_snapshots([inv_ref, prior_ref, evidence_ref, *(row['input'] for row in mod1_inputs)])
         print(json.dumps({'reviewed': len(selected), 'pendingAmongTwelve': 12 - len(selected),
                           'statusCounts': dict(Counter(row['status'] for row in after.values()))}))
         print(path.resolve())
