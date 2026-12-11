@@ -1,0 +1,877 @@
+{
+  "reviewer": "Phase285 GMP 6.3.0 public contract review",
+  "groups": [
+    {
+      "sourceFile": "mpf/get_str.c",
+      "enclosingFunction": "__gmpf_get_str",
+      "subjectIdentities": [
+        "sha256:28b29086cd8bc66b4cc12a525a7a8d7f7911fc243830986cda0474c1da838bf7",
+        "sha256:2deb9c794ff49cb1cc3fb0803b3823e09a3cdaac44e0368f41f260c9b8323312",
+        "sha256:3a54034728e7302b0663aafc48984fd5cc63abffcfc7c6fa717f87521e9f1662",
+        "sha256:591f3791903a1be904241ec033bb2a978c741dd2d7ce21c3ae1fbee000e070b0",
+        "sha256:86f4fa2d4393858385ac3f647f68c82c9dc68f34499e6843d8823297e772865f",
+        "sha256:a4a59c935368d925e7d63dd2f7eb198e37017fce394bbc1f969d6d5e36c543f3",
+        "sha256:a78e2bb6f870da76b136ba540c940b812d0f44d3b4457923d525f360c319c60b",
+        "sha256:cd638c3e5a2514d17a91dcb27a0d0037245d7edb7f7854e230bce5e34b51ea82"
+      ],
+      "boundary": "The captured GMP 6.3.0 shared and static contexts, under the documented ordinary public API contract and the declared L3 experiment scope. No assertion about other callers or security properties outside that scope.",
+      "dimensions": {
+        "cache_model": {
+          "decision": "not_required",
+          "basis": "https://gmplib.org/manual/Converting-Floats — Returns digits and an exponent for an ordinary float conversion. The public contract in this scope has no cache-access requirement; the Phase285 named-dependency screen found no path from the four audited security entries. Indirect paths were not proven absent."
+        },
+        "performance_trend": {
+          "decision": "not_required",
+          "basis": "https://gmplib.org/manual/Converting-Floats — Returns digits and an exponent for an ordinary float conversion. No cross-platform performance trend is specified for these instances by the API or the reviewed experimental scope."
+        },
+        "execution_mechanism": {
+          "decision": "not_required",
+          "basis": "https://gmplib.org/manual/Converting-Floats — Returns digits and an exponent for an ordinary float conversion. The API and reviewed experimental scope specify the output contract without requiring a particular execution mechanism."
+        }
+      }
+    },
+    {
+      "sourceFile": "mpf/mul_ui.c",
+      "enclosingFunction": "__gmpf_mul_ui",
+      "subjectIdentities": [
+        "sha256:8c88f4cfc614cbc421ffb611e428b4d8360f12fb8cbab92db655251c33efc937",
+        "sha256:98e9755cbfbbcb47879fb3377f2eb88aa0d4e9332c958ccb801c20a2c2cf3456",
+        "sha256:9b1652bdd0081d1cfbd59c5c90497df1fbe0a86ff9c24f4134d89f6556a2c7c1",
+        "sha256:baeef7e0e9f352653cf1f5fdbcf1172d8942abc3f1e3c07473f4bcc9d1bd0720"
+      ],
+      "boundary": "The captured GMP 6.3.0 shared and static contexts, under the documented ordinary public API contract and the declared L3 experiment scope. No assertion about other callers or security properties outside that scope.",
+      "dimensions": {
+        "cache_model": {
+          "decision": "not_required",
+          "basis": "https://gmplib.org/manual/Float-Arithmetic — Computes the ordinary floating-point product by an unsigned integer. The public contract in this scope has no cache-access requirement; the Phase285 named-dependency screen found no path from the four audited security entries. Indirect paths were not proven absent."
+        },
+        "performance_trend": {
+          "decision": "not_required",
+          "basis": "https://gmplib.org/manual/Float-Arithmetic — Computes the ordinary floating-point product by an unsigned integer. No cross-platform performance trend is specified for these instances by the API or the reviewed experimental scope."
+        },
+        "execution_mechanism": {
+          "decision": "not_required",
+          "basis": "https://gmplib.org/manual/Float-Arithmetic — Computes the ordinary floating-point product by an unsigned integer. The API and reviewed experimental scope specify the output contract without requiring a particular execution mechanism."
+        }
+      }
+    },
+    {
+      "sourceFile": "mpf/out_str.c",
+      "enclosingFunction": "__gmpf_out_str",
+      "subjectIdentities": [
+        "sha256:4bd922537d9c9061ed8f0c0f5e3e74df3490d33595ada4fbbee1766ff201e89e",
+        "sha256:c585f300f29d117257ff09bfcbfbeb0d3e5b6eddb40b4d23bc19424956f654b1"
+      ],
+      "boundary": "The captured GMP 6.3.0 shared and static contexts, under the documented ordinary public API contract and the declared L3 experiment scope. No assertion about other callers or security properties outside that scope.",
+      "dimensions": {
+        "cache_model": {
+          "decision": "not_required",
+          "basis": "https://gmplib.org/manual/I_002fO-of-Floats — Writes the floating-point value and reports output length or error. The public contract in this scope has no cache-access requirement; the Phase285 named-dependency screen found no path from the four audited security entries. Indirect paths were not proven absent."
+        },
+        "performance_trend": {
+          "decision": "not_required",
+          "basis": "https://gmplib.org/manual/I_002fO-of-Floats — Writes the floating-point value and reports output length or error. No cross-platform performance trend is specified for these instances by the API or the reviewed experimental scope."
+        },
+        "execution_mechanism": {
+          "decision": "not_required",
+          "basis": "https://gmplib.org/manual/I_002fO-of-Floats — Writes the floating-point value and reports output length or error. The API and reviewed experimental scope specify the output contract without requiring a particular execution mechanism."
+        }
+      }
+    },
+    {
+      "sourceFile": "mpn/generic/get_str.c",
+      "enclosingFunction": "__gmpn_get_str",
+      "subjectIdentities": [
+        "sha256:8c6c7354049c3f06c9bff4008fb7c25d7177545a660d02fe4800a9c4c7f4ca88",
+        "sha256:faf1b2cf0e08d784992511d8e91d199d6bfda10d7b238777fac1090f3ee3bcd5"
+      ],
+      "boundary": "The captured GMP 6.3.0 shared and static contexts, under the documented ordinary public API contract and the declared L3 experiment scope. No assertion about other callers or security properties outside that scope.",
+      "dimensions": {
+        "cache_model": {
+          "decision": "not_required",
+          "basis": "https://gmplib.org/manual/Low_002dlevel-Functions — Converts a limb array to digits in the requested base. The public contract in this scope has no cache-access requirement; the Phase285 named-dependency screen found no path from the four audited security entries. Indirect paths were not proven absent."
+        },
+        "performance_trend": {
+          "decision": "not_required",
+          "basis": "https://gmplib.org/manual/Low_002dlevel-Functions — Converts a limb array to digits in the requested base. No cross-platform performance trend is specified for these instances by the API or the reviewed experimental scope."
+        },
+        "execution_mechanism": {
+          "decision": "not_required",
+          "basis": "https://gmplib.org/manual/Low_002dlevel-Functions — Converts a limb array to digits in the requested base. The API and reviewed experimental scope specify the output contract without requiring a particular execution mechanism."
+        }
+      }
+    },
+    {
+      "sourceFile": "mpn/generic/tdiv_qr.c",
+      "enclosingFunction": "__gmpn_tdiv_qr",
+      "subjectIdentities": [
+        "sha256:00da000e1840996bd5b541f0e337027b619dbc9c55dcd2de38bfa798c145ff01",
+        "sha256:27473c661c091fb75b5ef404f9a11b797df4914e97abc9cf231a6070ad71a2ee",
+        "sha256:48de6b3e699eb28ff99e8e611f3866853d82e9cb073572c3b49f303c374e5b19",
+        "sha256:aacf46bdea1c470d6d30f46e3f67e0caa92a0c96bae9195ad4f144dce3f10720",
+        "sha256:cde7a16db9cb572a20e2da7695c4b60e645957dbca6a66860b48c0a1f7dd170a",
+        "sha256:fbf2a8c066b593fba215a38b686ea90263f33dcbe4e34ae0bbdb98312bf3914b"
+      ],
+      "boundary": "The captured GMP 6.3.0 shared and static contexts, under the documented ordinary public API contract and the declared L3 experiment scope. No assertion about other callers or security properties outside that scope.",
+      "dimensions": {
+        "cache_model": {
+          "decision": "not_required",
+          "basis": "https://gmplib.org/manual/Low_002dlevel-Functions — Computes quotient and remainder of the supplied limb arrays. The public contract in this scope has no cache-access requirement; the Phase285 named-dependency screen found no path from the four audited security entries. Indirect paths were not proven absent."
+        },
+        "performance_trend": {
+          "decision": "not_required",
+          "basis": "https://gmplib.org/manual/Low_002dlevel-Functions — Computes quotient and remainder of the supplied limb arrays. No cross-platform performance trend is specified for these instances by the API or the reviewed experimental scope."
+        },
+        "execution_mechanism": {
+          "decision": "not_required",
+          "basis": "https://gmplib.org/manual/Low_002dlevel-Functions — Computes quotient and remainder of the supplied limb arrays. The API and reviewed experimental scope specify the output contract without requiring a particular execution mechanism."
+        }
+      }
+    },
+    {
+      "sourceFile": "mpq/get_str.c",
+      "enclosingFunction": "__gmpq_get_str",
+      "subjectIdentities": [
+        "sha256:383623dffcf710d2dc051597f9359ce8a362940610cb1d69f023f33db4653d17",
+        "sha256:afccaac1b2b271441d1bf99e2aa5b60d7016d37a5c5c080eee0e37391ece5df5"
+      ],
+      "boundary": "The captured GMP 6.3.0 shared and static contexts, under the documented ordinary public API contract and the declared L3 experiment scope. No assertion about other callers or security properties outside that scope.",
+      "dimensions": {
+        "cache_model": {
+          "decision": "not_required",
+          "basis": "https://gmplib.org/manual/Rational-Conversions — Converts the rational numerator and denominator to a string. The public contract in this scope has no cache-access requirement; the Phase285 named-dependency screen found no path from the four audited security entries. Indirect paths were not proven absent."
+        },
+        "performance_trend": {
+          "decision": "not_required",
+          "basis": "https://gmplib.org/manual/Rational-Conversions — Converts the rational numerator and denominator to a string. No cross-platform performance trend is specified for these instances by the API or the reviewed experimental scope."
+        },
+        "execution_mechanism": {
+          "decision": "not_required",
+          "basis": "https://gmplib.org/manual/Rational-Conversions — Converts the rational numerator and denominator to a string. The API and reviewed experimental scope specify the output contract without requiring a particular execution mechanism."
+        }
+      }
+    },
+    {
+      "sourceFile": "mpz/get_str.c",
+      "enclosingFunction": "__gmpz_get_str",
+      "subjectIdentities": [
+        "sha256:15ad715e1a568114e267bfc22321141d5efbad6f903c2e12b0f2b1c9569f5d80",
+        "sha256:e246b3d8ae789adf1b9363aae842b608f11867819d0e9c7e6568320050c97224"
+      ],
+      "boundary": "The captured GMP 6.3.0 shared and static contexts, under the documented ordinary public API contract and the declared L3 experiment scope. No assertion about other callers or security properties outside that scope.",
+      "dimensions": {
+        "cache_model": {
+          "decision": "not_required",
+          "basis": "https://gmplib.org/manual/Converting-Integers — Converts the integer to a string in the requested base. The public contract in this scope has no cache-access requirement; the Phase285 named-dependency screen found no path from the four audited security entries. Indirect paths were not proven absent."
+        },
+        "performance_trend": {
+          "decision": "not_required",
+          "basis": "https://gmplib.org/manual/Converting-Integers — Converts the integer to a string in the requested base. No cross-platform performance trend is specified for these instances by the API or the reviewed experimental scope."
+        },
+        "execution_mechanism": {
+          "decision": "not_required",
+          "basis": "https://gmplib.org/manual/Converting-Integers — Converts the integer to a string in the requested base. The API and reviewed experimental scope specify the output contract without requiring a particular execution mechanism."
+        }
+      }
+    },
+    {
+      "sourceFile": "mpz/out_str.c",
+      "enclosingFunction": "__gmpz_out_str",
+      "subjectIdentities": [
+        "sha256:3ab67f5faad8f1a61d2382cd3fa2c783eb39d8587a5d9a96931b96c68a13e98b",
+        "sha256:d181300e042c10f7eb15456a5162bed9cacf70a599fa61e52567b67a117646cf"
+      ],
+      "boundary": "The captured GMP 6.3.0 shared and static contexts, under the documented ordinary public API contract and the declared L3 experiment scope. No assertion about other callers or security properties outside that scope.",
+      "dimensions": {
+        "cache_model": {
+          "decision": "not_required",
+          "basis": "https://gmplib.org/manual/I_002fO-of-Integers — Writes the integer and reports output length or error. The public contract in this scope has no cache-access requirement; the Phase285 named-dependency screen found no path from the four audited security entries. Indirect paths were not proven absent."
+        },
+        "performance_trend": {
+          "decision": "not_required",
+          "basis": "https://gmplib.org/manual/I_002fO-of-Integers — Writes the integer and reports output length or error. No cross-platform performance trend is specified for these instances by the API or the reviewed experimental scope."
+        },
+        "execution_mechanism": {
+          "decision": "not_required",
+          "basis": "https://gmplib.org/manual/I_002fO-of-Integers — Writes the integer and reports output length or error. The API and reviewed experimental scope specify the output contract without requiring a particular execution mechanism."
+        }
+      }
+    },
+    {
+      "sourceFile": "mpz/pprime_p.c",
+      "enclosingFunction": "__gmpz_probab_prime_p",
+      "subjectIdentities": [
+        "sha256:11a84711d27501dbfe00a12016971dd7430b4dfb38b750913b56375b15855d46",
+        "sha256:ceab77cd942eef60c970a85da012c91da02a9162b4347f25230d6172f9037916"
+      ],
+      "boundary": "The captured GMP 6.3.0 shared and static contexts, under the documented ordinary public API contract and the declared L3 experiment scope. No assertion about other callers or security properties outside that scope.",
+      "dimensions": {
+        "cache_model": {
+          "decision": "not_required",
+          "basis": "https://gmplib.org/manual/Number-Theoretic-Functions — Returns the documented primality classification for the input. The public contract in this scope has no cache-access requirement; the Phase285 named-dependency screen found no path from the four audited security entries. Indirect paths were not proven absent."
+        },
+        "performance_trend": {
+          "decision": "not_required",
+          "basis": "https://gmplib.org/manual/Number-Theoretic-Functions — Returns the documented primality classification for the input. No cross-platform performance trend is specified for these instances by the API or the reviewed experimental scope."
+        },
+        "execution_mechanism": {
+          "decision": "not_required",
+          "basis": "https://gmplib.org/manual/Number-Theoretic-Functions — Returns the documented primality classification for the input. The API and reviewed experimental scope specify the output contract without requiring a particular execution mechanism."
+        }
+      }
+    },
+    {
+      "sourceFile": "mpz/set_str.c",
+      "enclosingFunction": "__gmpz_set_str",
+      "subjectIdentities": [
+        "sha256:751b7687b8e28f45dc66c93d1a71cd03dff51123e3dee2746ff06e20874b1db1",
+        "sha256:c7c22b266f4f65e6e399082836e46dd3b3cd09767702d658bcaef36a884e9c7f"
+      ],
+      "boundary": "The captured GMP 6.3.0 shared and static contexts, under the documented ordinary public API contract and the declared L3 experiment scope. No assertion about other callers or security properties outside that scope.",
+      "dimensions": {
+        "cache_model": {
+          "decision": "not_required",
+          "basis": "https://gmplib.org/manual/Assigning-Integers — Parses a string and returns whether the conversion was valid. The public contract in this scope has no cache-access requirement; the Phase285 named-dependency screen found no path from the four audited security entries. Indirect paths were not proven absent."
+        },
+        "performance_trend": {
+          "decision": "not_required",
+          "basis": "https://gmplib.org/manual/Assigning-Integers — Parses a string and returns whether the conversion was valid. No cross-platform performance trend is specified for these instances by the API or the reviewed experimental scope."
+        },
+        "execution_mechanism": {
+          "decision": "not_required",
+          "basis": "https://gmplib.org/manual/Assigning-Integers — Parses a string and returns whether the conversion was valid. The API and reviewed experimental scope specify the output contract without requiring a particular execution mechanism."
+        }
+      }
+    },
+    {
+      "sourceFile": "mpz/sizeinbase.c",
+      "enclosingFunction": "__gmpz_sizeinbase",
+      "subjectIdentities": [
+        "sha256:2759d817eb6e16712fd9b64b31ca4bd928877bfcdc9abb12c46aa4ec352e38fe",
+        "sha256:f712ae4df9d52f6a7995c332deb6db1db9c36b2fab0a39cf3e9b5efc33db99c1"
+      ],
+      "boundary": "The captured GMP 6.3.0 shared and static contexts, under the documented ordinary public API contract and the declared L3 experiment scope. No assertion about other callers or security properties outside that scope.",
+      "dimensions": {
+        "cache_model": {
+          "decision": "not_required",
+          "basis": "https://gmplib.org/manual/Miscellaneous-Integer-Functions — Returns the documented digit count or upper approximation. The public contract in this scope has no cache-access requirement; the Phase285 named-dependency screen found no path from the four audited security entries. Indirect paths were not proven absent."
+        },
+        "performance_trend": {
+          "decision": "not_required",
+          "basis": "https://gmplib.org/manual/Miscellaneous-Integer-Functions — Returns the documented digit count or upper approximation. No cross-platform performance trend is specified for these instances by the API or the reviewed experimental scope."
+        },
+        "execution_mechanism": {
+          "decision": "not_required",
+          "basis": "https://gmplib.org/manual/Miscellaneous-Integer-Functions — Returns the documented digit count or upper approximation. The API and reviewed experimental scope specify the output contract without requiring a particular execution mechanism."
+        }
+      }
+    }
+  ],
+  "deferredGroups": [
+    {
+      "sourceFile": "mpn/generic/bdiv_dbm1c.c",
+      "enclosingFunction": "__gmpn_bdiv_dbm1c",
+      "subjectIdentities": [
+        "sha256:0a712751d9e55db6dc904b39223aa22b369fb38f5cc7d0d5a5aedd6c24ebf07c",
+        "sha256:abb65c329e5054fa8636f7ba37785e526d9ee355f65956e9267443e6e433f06d"
+      ],
+      "observedPurpose": "/* mpn_bdiv_dbm1c -- divide an mpn number by a divisor of B-1, where B is the limb base.  The dbm1c moniker means \"Divisor of B Minus 1 with Carry\". ",
+      "missingEvidence": "Owning API or experimental caller boundary and any inherited L3 obligation, including the scope of indirect paths. The implementation excerpt and Phase285 named-dependency result are not a complete inherited-contract review."
+    },
+    {
+      "sourceFile": "mpn/generic/bdiv_q_1.c",
+      "enclosingFunction": "__gmpn_pi1_bdiv_q_1",
+      "subjectIdentities": [
+        "sha256:4702b03f9129737c7f79b03ce57bdc5b276f569384f788dd84c21dc2bd7defab",
+        "sha256:6b1eda95205c1b68f7ccf77d9b33d4287484e8b799162cfc09cd905fe4508ea1",
+        "sha256:b413eaad368f4f80e1c8e2871445eb60ac039c62621c46d831b4d9ff60b22b21",
+        "sha256:ffdaef1fd2c3ee58a1adb3f861e99aa26753349bcb7d7e27fcee8e8607cc2659"
+      ],
+      "observedPurpose": "/* mpn_bdiv_q_1, mpn_pi1_bdiv_q_1 -- schoolbook Hensel division by 1-limb divisor, returning quotient only. ",
+      "missingEvidence": "Owning API or experimental caller boundary and any inherited L3 obligation, including the scope of indirect paths. The implementation excerpt and Phase285 named-dependency result are not a complete inherited-contract review."
+    },
+    {
+      "sourceFile": "mpn/generic/dcpi1_div_qr.c",
+      "enclosingFunction": "__gmpn_dcpi1_div_qr",
+      "subjectIdentities": [
+        "sha256:01e82bba0ee93324ea4d43260b763be46bfc8e775f667481a62ab0972c423631",
+        "sha256:14b73e8d6c887633048b32adc073e86d2e2e64d87746b78bfa5a8308e6507a9c",
+        "sha256:2f222d9efd32d0ea6170f9bc822074468be389a4ab16d8a4781e20f7391fd486",
+        "sha256:848c05da1ac845da0fe59d7b7601a70a79c8e2fd18d4bc1d60712d7c193c5c86"
+      ],
+      "observedPurpose": "/* mpn_dcpi1_div_qr_n -- recursive divide-and-conquer division for arbitrary size operands. ",
+      "missingEvidence": "Owning API or experimental caller boundary and any inherited L3 obligation, including the scope of indirect paths. The implementation excerpt and Phase285 named-dependency result are not a complete inherited-contract review."
+    },
+    {
+      "sourceFile": "mpn/generic/dcpi1_divappr_q.c",
+      "enclosingFunction": "__gmpn_dcpi1_divappr_q",
+      "subjectIdentities": [
+        "sha256:2553e7ecdaf00f4978b53d9d922d3f9b495b512ae2d47f7da418aa7c3a2989b9",
+        "sha256:6fe318fefb8bd128de77e5b969473642ccb922dbd7826efbb0755798325cba26",
+        "sha256:ba8eea58a05505c7304e550195a74ca0c75066c8a3b0573beeb1fce288f209ba",
+        "sha256:dca5e2c7d3c746b6e898474bbd647c3ca886c3438e7dc3e2086d0f92f3b343c0"
+      ],
+      "observedPurpose": "/* mpn_dcpi1_divappr_q -- divide-and-conquer division, returning approximate quotient.  The quotient returned is either correct, or one too large. ",
+      "missingEvidence": "Owning API or experimental caller boundary and any inherited L3 obligation, including the scope of indirect paths. The implementation excerpt and Phase285 named-dependency result are not a complete inherited-contract review."
+    },
+    {
+      "sourceFile": "mpn/generic/div_q.c",
+      "enclosingFunction": "__gmpn_div_q",
+      "subjectIdentities": [
+        "sha256:13bcd2fb08b5de86462d581729d893a82ef2b0d785c560d06c699d1f69ab3416",
+        "sha256:2942a4459cd5ca547c770436a45a387ec6056beacade1064824a42f6fe61c4bc",
+        "sha256:43aa648bc0cce51fb530e1a557aa49da2705d5f7b5844f2c0af3c706b44d48c2",
+        "sha256:52b8330f78906583b4dfa4798e378d1eb74ab2dbc504b4594426ce058b56de8d",
+        "sha256:5c21ea7dcf18303a84ab0e3914c25b765beb0407c8971374b85be9cdefe50baa",
+        "sha256:5f87eb3c08f050d01f50d30e2d6887d3351806c9ec6952e0d086ae9c0c8c9def",
+        "sha256:650b3f44f14e79a8bdc05874b2cccc50393eaf31f3c6ddf84dd63b1b68a9bc9f",
+        "sha256:780a7ed0f9e84d8e014a9ce7963d08c4831fd514b381291f5692adfaa6ae5fa9",
+        "sha256:cfc5b25019bf1785161ac63fb9355a466b768507aa10f4f3cf0c22be04ae0f16",
+        "sha256:d8e2b91d590c479a55a56e768833d70ab73a2c298a33760c7a54d14855e9f37b",
+        "sha256:f2ae9718d5246297d4fd5eef0f9f7b9d69357eae38c62456bbb9a4feef30d593",
+        "sha256:f882015923a84e0332354ca6fd59cebe621796362a078c08e7a9579d5676726e",
+        "sha256:f96e8c7fe96983006300fee4119be785c259d5d18dce3d7d48ab1e64290526d0",
+        "sha256:fb0b28e624d67465e9182be7d8cf0a2988edc42eecf31b861e5bd4fa48968a37",
+        "sha256:fb9683b9fa102a5076a1cc9c2a50c16b9e6a5c855515f919f00617ba7b742e84",
+        "sha256:fdbc9ccc63b1619c233e41a7c79600ebde2ae6f9e2c01118b8591da137c4cdf0"
+      ],
+      "observedPurpose": "/* mpn_div_q -- division for arbitrary size operands.  Contributed to the GNU project by Torbjorn Granlund.",
+      "missingEvidence": "Owning API or experimental caller boundary and any inherited L3 obligation, including the scope of indirect paths. The implementation excerpt and Phase285 named-dependency result are not a complete inherited-contract review."
+    },
+    {
+      "sourceFile": "mpn/generic/div_qr_1.c",
+      "enclosingFunction": "__gmpn_div_qr_1",
+      "subjectIdentities": [
+        "sha256:916bc3b04b21f02ad86cd5171031b7950fce7dcbaf8844ec98052fc8e76696b0",
+        "sha256:b54304e1aa634be36e28b7c0232179fa0fdda47d75dcb3f069d1c094733b0d2a"
+      ],
+      "observedPurpose": "/* mpn_div_qr_1 -- mpn by limb division.  Contributed to the GNU project by Niels Möller and Torbjörn Granlund",
+      "missingEvidence": "Owning API or experimental caller boundary and any inherited L3 obligation, including the scope of indirect paths. The implementation excerpt and Phase285 named-dependency result are not a complete inherited-contract review."
+    },
+    {
+      "sourceFile": "mpn/generic/div_qr_1n_pi1.c",
+      "enclosingFunction": "__gmpn_div_qr_1n_pi1",
+      "subjectIdentities": [
+        "sha256:163ebf316c89b549b3fcd7d9e5a4f199430f4057cb7e237da60600f32c40722c",
+        "sha256:5dde195f420d50bdd0c5cd134062806c619a5fd398e7d9f4454c20e764da1bf6",
+        "sha256:65bce8ebb90a10bf8572d4a018b52a0618066b659a025e3952cfff490a2a7169",
+        "sha256:7be96d9fbc9961ce41c7a86cec06d60a2276bef4ee1ed90ab6f24b2a61dd9606",
+        "sha256:9c9c6fdf88a9aef67fa7d3666d33fa0c55db3c591ba671664677fc7a012a2116",
+        "sha256:9da8ea9459394fd5aa42b80d0335ba29d1d77769d3334f86b8144dcd10b1ac0a",
+        "sha256:d93c1d5686fd7fe058433f7c59636314f8843ad9509ee430e481324c5765e34f",
+        "sha256:db6b39d499af6149ba7b187afef77ec7fffb0df2f2223be3c0bae43f8bf19819",
+        "sha256:e1b419d64187c14f6ffad66791027a04c9a42cc8d15ad3028d15979ca34a3f7c",
+        "sha256:e9694d5149abe2495ce5cb8698a661fd488426de34a3c2fb4fc058ef920db90d",
+        "sha256:f5e0126c8739bbb2ce260addfd137b39aa7001cd3de825eafbf726699ee92264",
+        "sha256:ff8b0a3125b11bfac2f542f217dae1da9bed986ad35c3c468b6f57654efe65c8"
+      ],
+      "observedPurpose": "/* mpn_div_qr_1n_pi1  Contributed to the GNU project by Niels Möller",
+      "missingEvidence": "Owning API or experimental caller boundary and any inherited L3 obligation, including the scope of indirect paths. The implementation excerpt and Phase285 named-dependency result are not a complete inherited-contract review."
+    },
+    {
+      "sourceFile": "mpn/generic/div_qr_2.c",
+      "enclosingFunction": "__gmpn_div_qr_2",
+      "subjectIdentities": [
+        "sha256:399d52ed6398f2d62f20d9d48b87ad7d1297f9bfd1b259fb8af861a80bb86df5",
+        "sha256:b091bef956932a851f10fbacbd72f97870931d40dedb1cce9a4f3ddc3ec55204",
+        "sha256:e5b5a2df2ecf8eb072c0df4340806d522066b30c0c04dfce1e2d8f24fce0a26d",
+        "sha256:f1a28bae57b9adf9b0be9d594bdfec10cc36557c9179cd7730995c981457d5f0"
+      ],
+      "observedPurpose": "/* mpn_div_qr_2 -- Divide natural numbers, producing both remainder and quotient.  The divisor is two limbs. ",
+      "missingEvidence": "Owning API or experimental caller boundary and any inherited L3 obligation, including the scope of indirect paths. The implementation excerpt and Phase285 named-dependency result are not a complete inherited-contract review."
+    },
+    {
+      "sourceFile": "mpn/generic/div_qr_2.c",
+      "enclosingFunction": "invert_4by2",
+      "subjectIdentities": [
+        "sha256:034c76d0aeb866e8a93a1cfde89a91a12adc984d33164487ffa466c7004c2e58",
+        "sha256:5b57fe6beee4ea5aafbd0b9b6a4a83b223f8f0d38fd680ae967b5b8512920520",
+        "sha256:860012c54f113c2e721b339577ff949590c30d6bf18436146c982335485d33da",
+        "sha256:a7fe8b44f6c1a561f648574450c7a62909279e7888730266f5aeef6afeb7ee64",
+        "sha256:bf57f118227dfa400e41496fc193676335dae0790b49c970c3db0aa75d5d1ca9",
+        "sha256:f16d26897535098d1e89296e96bf08bc8dfed3b2abd906851d025bec38fb51c6"
+      ],
+      "observedPurpose": "/* mpn_div_qr_2 -- Divide natural numbers, producing both remainder and quotient.  The divisor is two limbs. ",
+      "missingEvidence": "Owning API or experimental caller boundary and any inherited L3 obligation, including the scope of indirect paths. The implementation excerpt and Phase285 named-dependency result are not a complete inherited-contract review."
+    },
+    {
+      "sourceFile": "mpn/generic/div_qr_2.c",
+      "enclosingFunction": "mpn_div_qr_2n_pi2",
+      "subjectIdentities": [
+        "sha256:31d95998afdded8ab6b74006feb9ad4f2f935f7af1f8b3c292fbe4e476b92b85",
+        "sha256:554405051d61111f5b09202d44267c98ce118bb9c09d08a6d7079ea00128385b",
+        "sha256:5ad9d0b8cb8712aa4aa473caac51db36dfe22e14918d55248075d9a157618b16",
+        "sha256:6853ff6b0efdfc1ac6b10ac61c0a368a8157b22d00698e64c54f54a5ec89221f",
+        "sha256:7c6c2f0566866787fc28742684472f9514dbe96c45a64fcc4aecca79309d2967",
+        "sha256:87e572ac30bbc4af1ed3dc0d408e81cfe85d5f321f206a099d7e69da9f099eaf",
+        "sha256:aa21089d6cc6ed43e5dd08faff21e6498632fab72cb9fa2223d2b033d25eff51",
+        "sha256:ba8ded3af57ecbdc3fb128565da94838d7868cdbb0967c4100688fd3b5155978",
+        "sha256:bf59a55cc8dc6d45a54a87c03750223e7b05ad9f6014c5e5b53b603330394681",
+        "sha256:d3cb2950d05fc6f6fffe0a4009d8d33d8682f6d21fbf8148184cb0ec27a37958",
+        "sha256:d65fee5c4aa250da30254c289a7e8c7f09ad5801c097c3450dc9cee857f4c30d",
+        "sha256:e28f1c08a0fdf79deea19cdad1429c7d9bb6f6299f5c57f802904049d9670417",
+        "sha256:e5444cb5796e089d52325b72085e2eec3999ac405ff89b34d4600ed455515d21",
+        "sha256:fe68057d82f7b10c8c18c5425a8a5f0a6ee888b01612f961ada0477598254a0f"
+      ],
+      "observedPurpose": "/* mpn_div_qr_2 -- Divide natural numbers, producing both remainder and quotient.  The divisor is two limbs. ",
+      "missingEvidence": "Owning API or experimental caller boundary and any inherited L3 obligation, including the scope of indirect paths. The implementation excerpt and Phase285 named-dependency result are not a complete inherited-contract review."
+    },
+    {
+      "sourceFile": "mpn/generic/div_qr_2n_pi1.c",
+      "enclosingFunction": "__gmpn_div_qr_2n_pi1",
+      "subjectIdentities": [
+        "sha256:7b92f58e59577a18f7fa2ee94d143b1c65582933afee96f898cf96bf82f98413",
+        "sha256:898619e622437d96bd4085ba66cd93dc8a1bb856abdefccb1fe72e09b496c996",
+        "sha256:af359a9aa67aa77dcd122b535719e17cfa5cbffbf19330bae032ee6d5c511f65",
+        "sha256:ca3d73909764bfa18dea566ef0e515118ed98e58bd9d701cb2b2a4d736440305"
+      ],
+      "observedPurpose": "/* mpn_div_qr_2n_pi1  Contributed to the GNU project by Torbjorn Granlund and Niels Möller",
+      "missingEvidence": "Owning API or experimental caller boundary and any inherited L3 obligation, including the scope of indirect paths. The implementation excerpt and Phase285 named-dependency result are not a complete inherited-contract review."
+    },
+    {
+      "sourceFile": "mpn/generic/div_qr_2u_pi1.c",
+      "enclosingFunction": "__gmpn_div_qr_2u_pi1",
+      "subjectIdentities": [
+        "sha256:17209ca8167fece27521379a1f6dfff732afcdd4f14e081749376a105e326c12",
+        "sha256:5a412619593df0fe23881477a021a6edcb1e569b8e55eb9c85c8258660911f96",
+        "sha256:5bdc6b75ff3c0a38463192e799ea627a387bc6a96e71cb5983f61fc2187c5265",
+        "sha256:7ef9828708e69fef9508a19061b71e50556753e9914a79297bc670e060ef5ba6",
+        "sha256:90753d3793c611b7ccdb7ddaac3c0eabc23eea559c85c2550afec0a7485539d8",
+        "sha256:984489039d8e7eaf0bf5a13d806bba77c8ddca3ca0f19de4f0c2fa4ffd4592ed",
+        "sha256:a25b804fa2743d1dcfe8cba7e57ca9f708a86504e6bcf1f0027f39b71ab10621",
+        "sha256:b210b48544091e80b2adf87f5ab3c7f8f8a1779f780ae423560f4df015a06dec"
+      ],
+      "observedPurpose": "/* mpn_div_qr_2u_pi1  Contributed to the GNU project by Niels Möller",
+      "missingEvidence": "Owning API or experimental caller boundary and any inherited L3 obligation, including the scope of indirect paths. The implementation excerpt and Phase285 named-dependency result are not a complete inherited-contract review."
+    },
+    {
+      "sourceFile": "mpn/generic/dive_1.c",
+      "enclosingFunction": "__gmpn_divexact_1",
+      "subjectIdentities": [
+        "sha256:1612efe903e189c481a538a91d5000a7741cd018e06dab87268bfb0580334f6f",
+        "sha256:301498554fbd4c1568863fdb03b2cd3250f82aba981d0f6ae2f1a9299f8a20fa",
+        "sha256:53c8862e7bd9f41937464cbab82037f54ce953248b20382cfde19df317b3391f",
+        "sha256:ad59675b4a117c221e4e9646f75ffb9b306e6242383d8c87634ffa31f6d6f19d"
+      ],
+      "observedPurpose": "/* mpn_divexact_1 -- mpn by limb exact division.  THE FUNCTIONS IN THIS FILE ARE FOR INTERNAL USE ONLY.  THEY'RE ALMOST",
+      "missingEvidence": "Owning API or experimental caller boundary and any inherited L3 obligation, including the scope of indirect paths. The implementation excerpt and Phase285 named-dependency result are not a complete inherited-contract review."
+    },
+    {
+      "sourceFile": "mpn/generic/divrem_1.c",
+      "enclosingFunction": "__gmpn_divrem_1",
+      "subjectIdentities": [
+        "sha256:1ce0612e1cedd68551b9d7a1ef30f9d420cc26c63ea564cd268b5cead78cc493",
+        "sha256:36b60aac12c29579ad25639ed3a0aab8e56e715449a2affb8a96d001e7f5b146",
+        "sha256:6296bf16657a7b7a62cbd73d76b0594d70a3f453905416f4fd7e6b9d58a4bf12",
+        "sha256:677d934bd96eac8dae254b1a52091cb969ee02a6cff6ed82d82c506f6888eb5f",
+        "sha256:aebaf92b98a29a7898afe71f9b1d9376dde7a523e1503c00d071783cc9b54d6f",
+        "sha256:d77e15967d5b00979b58a2b33a9d2bb84be378661976ae3c34ad80083829d64a",
+        "sha256:e2cb23fe29b39445933ef00dd93ce16e9ed6244fc37444ef0aca60e78c588a71",
+        "sha256:ea63de7819e10dc87cfbe03441f8d147ed61ae8357c9349931428738289682ee",
+        "sha256:fa32835411127a7e7fd93c292c4c1dc0cd35112f01f4bbf786b8a1d635cefcf4",
+        "sha256:fced1a2dc43906978accc51eb23bc22a2943859b1c0dbfef45127f49fa208dd4"
+      ],
+      "observedPurpose": "/* mpn_divrem_1 -- mpn by limb division.  Copyright 1991, 1993, 1994, 1996, 1998-2000, 2002, 2003 Free Software",
+      "missingEvidence": "Owning API or experimental caller boundary and any inherited L3 obligation, including the scope of indirect paths. The implementation excerpt and Phase285 named-dependency result are not a complete inherited-contract review."
+    },
+    {
+      "sourceFile": "mpn/generic/divrem_2.c",
+      "enclosingFunction": "__gmpn_divrem_2",
+      "subjectIdentities": [
+        "sha256:16bdbc5eb623d486a3c6eb4dc31d45efe589df18d8f1ff38575cc45ceee9ff30",
+        "sha256:3360f3438a6c2f0405be21b110f26ea88b5878ee4711230b3967f1a7e04ea163",
+        "sha256:4ae618f7e46cfd435a41cba8cc661c49eb488c439ca170429e7ed74c52efcf49",
+        "sha256:5905cd04de5da9cea88ad0ab27794770dac8178259adb1915a8dffdafafe4dd0",
+        "sha256:67a7fd84c9535628fb0016a74be2df13a5165a3bba85e92eeadcbd0708ed15f9",
+        "sha256:68fee75214abf95b09bb159ef8a646e911bb9684abb3a3fe631deee51f2920a1",
+        "sha256:a4ea3ca834965f0162331e7c87b8f38522dca135f72604c2e83bd4226c491451",
+        "sha256:ab24a910ace80541e211bec90f61e7f8606b2d861e1325ca80e134e7f3190896",
+        "sha256:c2a7f26beefe5a7cc4c2823a54ebedfdae02ed052a3ef23d6e50af840560d44d",
+        "sha256:fe11e6f1d420665004896b40c39258509fce94a3863131d4bfdf6c94f7942ffa"
+      ],
+      "observedPurpose": "/* mpn_divrem_2 -- Divide natural numbers, producing both remainder and quotient.  The divisor is two limbs. ",
+      "missingEvidence": "Owning API or experimental caller boundary and any inherited L3 obligation, including the scope of indirect paths. The implementation excerpt and Phase285 named-dependency result are not a complete inherited-contract review."
+    },
+    {
+      "sourceFile": "mpn/generic/get_str.c",
+      "enclosingFunction": "mpn_bc_get_str",
+      "subjectIdentities": [
+        "sha256:03f1f43c1e4e6621435c1cc8b71d3ec5b855d4f24d7e50d594d5a2d89583e3a4",
+        "sha256:0f05575e431e6ccbf8add9b566cd90fa3654b2bff10ab9b4248f6e07b5d1c88d",
+        "sha256:34acf2cc9dd8e6d4d48b71521738cf4f6023eb03ff51374b6844fd8adcabe88d",
+        "sha256:7c587dddbedf3331381f6facd19924418d4adc1d84337a8632f744a6e24efcf9",
+        "sha256:8184d629828dbcbfac8af8268f91f1f9da1b1bee6deec6477c46ccacba68bdce",
+        "sha256:90a79b1c4bf586c2aadf88457e7307b93f3bd4c0d455ccd37939778317f05d24",
+        "sha256:9fe8c4d799e4284ffdf86f615ad3ddcff2e0d189b1461fe18295453ebd2da07a",
+        "sha256:bb6521c7dbf82d1c8d55eb4e7714c52cd870d3753a0fff76c16a69a63f5e7cf5",
+        "sha256:d311221a2534857f8a15854f3016bbd0baf75e7813aca8f8844376e60cfe053f",
+        "sha256:d780a5a7eac5a0a173f7c95fc677a37554afd0ffa3b3d1d8ec2e31895b163f12"
+      ],
+      "observedPurpose": "/* mpn_get_str -- Convert {UP,USIZE} to a base BASE string in STR.  Contributed to the GNU project by Torbjorn Granlund.",
+      "missingEvidence": "Owning API or experimental caller boundary and any inherited L3 obligation, including the scope of indirect paths. The implementation excerpt and Phase285 named-dependency result are not a complete inherited-contract review."
+    },
+    {
+      "sourceFile": "mpn/generic/invert.c",
+      "enclosingFunction": "__gmpn_invert",
+      "subjectIdentities": [
+        "sha256:1060561da8cb2fb1898e1f8fc49915af435666f4b4b0483bba772f8025ab8676",
+        "sha256:916d5a3425d60ebe758d7a1b05149fb22a815eefc8a19235be1fa57bbab0976e"
+      ],
+      "observedPurpose": "/* invert.c -- Compute floor((B^{2n}-1)/U) - B^n.  Contributed to the GNU project by Marco Bodrato.",
+      "missingEvidence": "Owning API or experimental caller boundary and any inherited L3 obligation, including the scope of indirect paths. The implementation excerpt and Phase285 named-dependency result are not a complete inherited-contract review."
+    },
+    {
+      "sourceFile": "mpn/generic/invertappr.c",
+      "enclosingFunction": "mpn_bc_invertappr",
+      "subjectIdentities": [
+        "sha256:52c456f701ba6ef62b44a0a78e1923460f4e0535f2c245ab7e25a2afe56e4cbc",
+        "sha256:5c2bf9a4fb15020f89165b14dc217fad02d8ba0e6a50b53fa5960840022dfbd2"
+      ],
+      "observedPurpose": "/* mpn_invertappr and helper functions.  Compute I such that floor((B^{2n}-1)/U - 1 <= I + B^n <= floor((B^{2n}-1)/U. ",
+      "missingEvidence": "Owning API or experimental caller boundary and any inherited L3 obligation, including the scope of indirect paths. The implementation excerpt and Phase285 named-dependency result are not a complete inherited-contract review."
+    },
+    {
+      "sourceFile": "mpn/generic/mod_1.c",
+      "enclosingFunction": "mpn_mod_1_norm",
+      "subjectIdentities": [
+        "sha256:28f497bc8cac2745a72d7d79b2e46de7b4885e4c1edfd2fe720594df7f4e9eaa",
+        "sha256:4eaaf579e7762a390d43323e97de3d97c7fbd8a69f73c0321115c8d68786529f"
+      ],
+      "observedPurpose": "/* mpn_mod_1(dividend_ptr, dividend_size, divisor_limb) -- Divide (DIVIDEND_PTR,,DIVIDEND_SIZE) by DIVISOR_LIMB. Return the single-limb remainder.",
+      "missingEvidence": "Owning API or experimental caller boundary and any inherited L3 obligation, including the scope of indirect paths. The implementation excerpt and Phase285 named-dependency result are not a complete inherited-contract review."
+    },
+    {
+      "sourceFile": "mpn/generic/mod_1.c",
+      "enclosingFunction": "mpn_mod_1_unnorm",
+      "subjectIdentities": [
+        "sha256:3cff157f2addaab5ac3c40fda4ece6e59040a7b807ab58b3a308eedb3bf4d42f",
+        "sha256:a38f14c88af42c4147733373e507406990ed43aab1f1a4c236831ee68069c2cf",
+        "sha256:b63dd44b7c8c250b2b46248464471b0f8697bbb6e6c7df7a74e2045f9e7a8e00",
+        "sha256:da267e315d9c0993b14f1913538ed52cdb12e9e8314861522207f0127376237d"
+      ],
+      "observedPurpose": "/* mpn_mod_1(dividend_ptr, dividend_size, divisor_limb) -- Divide (DIVIDEND_PTR,,DIVIDEND_SIZE) by DIVISOR_LIMB. Return the single-limb remainder.",
+      "missingEvidence": "Owning API or experimental caller boundary and any inherited L3 obligation, including the scope of indirect paths. The implementation excerpt and Phase285 named-dependency result are not a complete inherited-contract review."
+    },
+    {
+      "sourceFile": "mpn/generic/mod_1_1.c",
+      "enclosingFunction": "__gmpn_mod_1_1p",
+      "subjectIdentities": [
+        "sha256:1da5915a598e7b1e1ab64368d5c7b2ac9eb687204d2d20e97f3b15507a3b74ad",
+        "sha256:33ba589dd2240125067f395305066c81afeda97db5e0ba74a2e8899e4b392345",
+        "sha256:3b368a15e4674a7589f68f156a72f1f5fe0f1794074e8ee3774e2f74aa45ea7a",
+        "sha256:50fc7b93b4836e7d88a2ebbb53004f20704d8ffca951efa6930587e505ffe1f5",
+        "sha256:81570f66813f811726d67dbe5f19a86cfd802a48738b3c92d60a5827b76f6855",
+        "sha256:8f0c7939f611c6ccded5f8858eef4b6fef4e6502cea7982ac01121b60a96714c",
+        "sha256:97751c039db607d01c7957868ab2c463eb68f7661c24335e273fef30dd694b9d",
+        "sha256:a24c5868b44b816b40e5d612706bac4c27d635c4a75c178225abc56480229e5e"
+      ],
+      "observedPurpose": "/* mpn_mod_1_1p (ap, n, b, cps) Divide (ap,,n) by b.  Return the single-limb remainder. ",
+      "missingEvidence": "Owning API or experimental caller boundary and any inherited L3 obligation, including the scope of indirect paths. The implementation excerpt and Phase285 named-dependency result are not a complete inherited-contract review."
+    },
+    {
+      "sourceFile": "mpn/generic/mod_1_1.c",
+      "enclosingFunction": "__gmpn_mod_1_1p_cps",
+      "subjectIdentities": [
+        "sha256:5006a30ce2d7a40bff3c0336cb976e0c1b0cbaea2d188c17886ca48409e7907d",
+        "sha256:c288f10745ea2d8c9dd8f2ca80ba2869f70b46b43040163b39a8236966a1c328"
+      ],
+      "observedPurpose": "/* mpn_mod_1_1p (ap, n, b, cps) Divide (ap,,n) by b.  Return the single-limb remainder. ",
+      "missingEvidence": "Owning API or experimental caller boundary and any inherited L3 obligation, including the scope of indirect paths. The implementation excerpt and Phase285 named-dependency result are not a complete inherited-contract review."
+    },
+    {
+      "sourceFile": "mpn/generic/mod_1_2.c",
+      "enclosingFunction": "__gmpn_mod_1s_2p",
+      "subjectIdentities": [
+        "sha256:06e558f307bec26ef4a6362a3f981f8f7233650130dd02e7e288f4ad255bf2fb",
+        "sha256:225c55386a967766f29fd757b8b6260d2db230069f56c870790aa015b9d2c5f4",
+        "sha256:2349dd41ddc6201d3069313686e6f7baf0095f9fef1814c80813f2c98ae444f9",
+        "sha256:5eafc9f540fb20df4f5cadcd72865b78d0d3b19bc5cf837d81e2de029b594156",
+        "sha256:60033919391f16afdefb19fb00de5610360687e2ebd8a635db8238ac7e832e88",
+        "sha256:7b7bc6c86fc78dcfb8e07811f2978e684ee621605cfa946e5e42f023f49b5f51",
+        "sha256:989d8802409203eacdf3a57183ac3754a75820307bb033a84e6a56f2e6e0a164",
+        "sha256:9f0a483bb9e1c79cd60a77b10d7d96f0a240639bdaf838aaafbabcf39f886e2c",
+        "sha256:a693b5ec78bbd3936d3df1f55141bf7c38c34ccf064dbd8cbb4842db8da2b016",
+        "sha256:c5ac35e3198b5bbdb92b85aebbfce7c8710fdf501f500b2dcc1472965a45f39e",
+        "sha256:d0164441d7a4b8d58d50d6e49462976594e2404d68ac530d2e33beee1d6a103d",
+        "sha256:d6eed7fe750c1145c7bc3ab775c2803e2135c6ee634f15afef27e5d353a0c143",
+        "sha256:dc8885154818fc874cf7aadf189d1e809ac4175fd596b9224c3b7ef8c29c9eec",
+        "sha256:dd251a7404391f385d0db5735c32df6515c672e0db8685a1380e7b68e9abac1a",
+        "sha256:e7dc360f14d9bbee4cb1e0b83639fdee198aae31fdf16695a85747e9ea468ead",
+        "sha256:e899e4d9fc7088363156519283e25193161e4af51d70468b8a3a6b13b6f90148"
+      ],
+      "observedPurpose": "/* mpn_mod_1s_2p (ap, n, b, cps) Divide (ap,,n) by b.  Return the single-limb remainder. Requires that b < B / 2.",
+      "missingEvidence": "Owning API or experimental caller boundary and any inherited L3 obligation, including the scope of indirect paths. The implementation excerpt and Phase285 named-dependency result are not a complete inherited-contract review."
+    },
+    {
+      "sourceFile": "mpn/generic/mod_1_2.c",
+      "enclosingFunction": "__gmpn_mod_1s_2p_cps",
+      "subjectIdentities": [
+        "sha256:db29d457307ba2a6811c64cc9e95d220c7662ab425900e8402b7221e91ab170a",
+        "sha256:e66878e18f63560191c85076a051f2381241f6f1f312f28244739995c90e6876",
+        "sha256:e8527adbf967175fa450b37e21717d52f54279dc61d80d5f0e6743f1f7b82fe1",
+        "sha256:ea55fad97690f4d337ab53ea58e8f4a41556d37679a1708b4a21839312d7e75a"
+      ],
+      "observedPurpose": "/* mpn_mod_1s_2p (ap, n, b, cps) Divide (ap,,n) by b.  Return the single-limb remainder. Requires that b < B / 2.",
+      "missingEvidence": "Owning API or experimental caller boundary and any inherited L3 obligation, including the scope of indirect paths. The implementation excerpt and Phase285 named-dependency result are not a complete inherited-contract review."
+    },
+    {
+      "sourceFile": "mpn/generic/mod_1_3.c",
+      "enclosingFunction": "__gmpn_mod_1s_3p",
+      "subjectIdentities": [
+        "sha256:0679a5a59a2f0019fa725f4bdc0618cd18c4428963b1cda58e2a5cb0c9658177",
+        "sha256:111f77a858f12e43d132841848123a6607ec8855169819a52495152db3deb031",
+        "sha256:1324b3195cd19f19faceef38bf1aa77b66109515c1c938fe2bb24c77857ba9bc",
+        "sha256:148893d337b5bbee8f4ba08d751443fed95c1e63973cc37c9b25b7ea6a818743",
+        "sha256:1f47e5a2c70533bfa0e143456893738f2e4077d8e156425541380f52c564608d",
+        "sha256:5e614184e8dbf0d9e3c0fed20bfd1434a1754f61335faba446e70f40aaa937ef",
+        "sha256:6d8d3f3e8073cfd3b00ff00f48cba34f085356a2ad59959cc62be2ce70261199",
+        "sha256:767d9419500811fade4fe432777d9b0a592c975355f266a8c70191bfcda5c073",
+        "sha256:8222bee7a065a2316e1ebf3a6a0e0da06e0f2ddee180c3b923c081df2ed64bae",
+        "sha256:852b688d042e87abf59a9cf24c0fa04c57cd4fa48b9a2c313776bb529baee0c4",
+        "sha256:85e943c7b582c84dba9dcb2820300ab6a48548c2df25493fdf74481c5d5da3e0",
+        "sha256:c8130a767e381e29a3161c2c0bd3155b5a9ca06e98c980e04219c00c4e5bb185",
+        "sha256:c9854d1c525b5cf0c917ba8d77120d0eb515aa2d9c165cd4c45f0b94ce818555",
+        "sha256:ced6e714fa95055397cccaf358e27302e927b4e636b61b4b8f128ed727de7ce8",
+        "sha256:d396f428812fbd283127d061ca5d276db6bc6564764924c9b6b1c3123daf4f18",
+        "sha256:f83f698536a44461856e57e9d5c70a076e62727d4a7e26544430a47519e6bbb1"
+      ],
+      "observedPurpose": "/* mpn_mod_1s_3p (ap, n, b, cps) Divide (ap,,n) by b.  Return the single-limb remainder. Requires that b < B / 3.",
+      "missingEvidence": "Owning API or experimental caller boundary and any inherited L3 obligation, including the scope of indirect paths. The implementation excerpt and Phase285 named-dependency result are not a complete inherited-contract review."
+    },
+    {
+      "sourceFile": "mpn/generic/mod_1_3.c",
+      "enclosingFunction": "__gmpn_mod_1s_3p_cps",
+      "subjectIdentities": [
+        "sha256:0a6c776bbb6bf81f6f2da37c0dacda017a6312fe69d49f525757113f63d459fc",
+        "sha256:78cb279c1d44692583d82dde20db082f401326763f4f33b8c68cd61d24af8c20",
+        "sha256:863ccec83efcc5bbcf7757cac17fa3a513cf61a997d9c6a380c59c76ae68e9d6",
+        "sha256:8e105770cea5671ccdfd490664d09a73017e8d630e0de1b6f8662acb4ad0adfb",
+        "sha256:ba8fe08c10d050a2e895770a0b756342d1436cd8106a344f061d506088ff60f9",
+        "sha256:f0c794271b46af76910ae720cf7c8dafa876021a5f89f73115be82b933197220"
+      ],
+      "observedPurpose": "/* mpn_mod_1s_3p (ap, n, b, cps) Divide (ap,,n) by b.  Return the single-limb remainder. Requires that b < B / 3.",
+      "missingEvidence": "Owning API or experimental caller boundary and any inherited L3 obligation, including the scope of indirect paths. The implementation excerpt and Phase285 named-dependency result are not a complete inherited-contract review."
+    },
+    {
+      "sourceFile": "mpn/generic/mod_1_4.c",
+      "enclosingFunction": "__gmpn_mod_1s_4p",
+      "subjectIdentities": [
+        "sha256:16f5625b8c4d9cb578669ec015d2662affb4efec6f0ded87c0e66a8704bd0f2c",
+        "sha256:17ac2f363e10df98547639f1189186503b644b62567bf99a4b351eb5a5858536",
+        "sha256:2156d8854581c07c0b721a7d684f7f2f76dec2203464c19c54d6d69f23c87239",
+        "sha256:2f857d3d1e7a97b639b4ee9d3100b0389069923ab6cafed28939ca4720303fb8",
+        "sha256:56eeebc3bb0b9764f81c105fd8062f527d92e00fa6dc801bc6faddfb12b2025a",
+        "sha256:5773cc21663dc023cb2d7462de6a3e9770d5d30a2c4313e91636b2b756ea855a",
+        "sha256:594b4831204dabcb5a5ff959aa69c1d053271d0db79be19f63f7a296975ad3c1",
+        "sha256:68c4f3c0be3dd9412e1099b1900cdf19caf33fd7f9efb08931b931bb998b5a25",
+        "sha256:73cdd10fbced49e58b87c87cf97035ee87cb4d67274a7a42e9dfca8ff2ece5ae",
+        "sha256:7714a0d8febede3036c280895c4bd696248f9dd1bd79d53693e9819c07c60c2c",
+        "sha256:7d21b48d7f08c4364c61e7ae7858ae3cfbd43162d4085e3155d0c396ae715537",
+        "sha256:88949a8a3aa0848442a25cf7d64bcebdf0c6cd184d7150d56bbd2e74cef3a8ff",
+        "sha256:8e836f5b998c77ef2f826080dca915398fe5b2c8e327ccb73c514cd57b24defa",
+        "sha256:955f106eb0e12a62f91f951c64315814528f4d468b0c753f72f70b738966e10a",
+        "sha256:973aa1116807749e812e095541c7fde690736e8b56d9ab0ee12e637639c7d4e6",
+        "sha256:a9a44e6f62f6a2d14de2bca00917137e65e58c57790b48f6da969b6aafd7e73e",
+        "sha256:bb1b4ee407dcb161d9cd80b7267934d5425eca27287a4c5dd2564a9c9dea1732",
+        "sha256:c904cc57534d25cee5686638396d8f505be16c2be180419438ae634f387a3f8d",
+        "sha256:d91e9fad037617b0426333d0cd474527228af4bf29595847eced51d5d643ea1f",
+        "sha256:d9c689a64d8a010e6adba606641c9eee68d283b4a2b576c2a30ba1ce882f7311",
+        "sha256:d9e5c0d4a93975fd7a0fe6a5b5cd8d428bab27d8c6f867d6a67a056b6e42de99",
+        "sha256:e3522966f6806928b7f3a9ac724cd6cfbe7a88d344647873ed56c6bb4a6acdca",
+        "sha256:eaec8fdae982f36f56d201200e674b1eac586e93eb6f241a0f9c8f9444399da7",
+        "sha256:f89bff32b70d7d843ac63f3df3b2ecd4fc534c354bc218a78d64993031ee344b"
+      ],
+      "observedPurpose": "/* mpn_mod_1s_4p (ap, n, b, cps) Divide (ap,,n) by b.  Return the single-limb remainder. Requires that b < B / 4.",
+      "missingEvidence": "Owning API or experimental caller boundary and any inherited L3 obligation, including the scope of indirect paths. The implementation excerpt and Phase285 named-dependency result are not a complete inherited-contract review."
+    },
+    {
+      "sourceFile": "mpn/generic/mod_1_4.c",
+      "enclosingFunction": "__gmpn_mod_1s_4p_cps",
+      "subjectIdentities": [
+        "sha256:0995f0faa4e2e2a9d916c70f69b9185d029d590c4d19d092a1288e41f21045d5",
+        "sha256:443dcfb327f9003502ee5b89245344008ee1bbd2ad554f8a08845a7100373036",
+        "sha256:9d9921f2bb6851271ffb8fe89167f3df6925e0a64e4c8a2c2af6be561c9723b2",
+        "sha256:cfbda49697a4c3db653665a9f93427cae9d1d53a324776775678f455af325aaf",
+        "sha256:d87a6f0275347a5a10cbbf57f66134e4c5c137a6ee2b4d9bc9ccd5b2892b1023",
+        "sha256:dce05779902a715761c95fcdcc0c583f66c07ee477ff834e1b1bfad9b6c7c224",
+        "sha256:e00aff0eb02b88a3619c49d6189b434ca367bd87699309d13d626704c0e18547",
+        "sha256:f88b218b9b817673ef6c61f07671927b7560b59f7e4c7f0b7e256bddfd8716e8"
+      ],
+      "observedPurpose": "/* mpn_mod_1s_4p (ap, n, b, cps) Divide (ap,,n) by b.  Return the single-limb remainder. Requires that b < B / 4.",
+      "missingEvidence": "Owning API or experimental caller boundary and any inherited L3 obligation, including the scope of indirect paths. The implementation excerpt and Phase285 named-dependency result are not a complete inherited-contract review."
+    },
+    {
+      "sourceFile": "mpn/generic/mode1o.c",
+      "enclosingFunction": "__gmpn_modexact_1c_odd",
+      "subjectIdentities": [
+        "sha256:6f7752b80f1b173912fdbde55ea3735fddc56586c32d0426ca913cd5d1d4ed50",
+        "sha256:ae198bb0723db42abbb6626bfa876e64a84378c23d9caeebc4cb306fa6be1782",
+        "sha256:c733b5a74bb4929665e6128d9060929977fa2a202b2a3082c37f8476471aa6d9",
+        "sha256:dbb22b1a9c55b13ca392da1634913ab0d7704a44a3342af15df03006e0a76208"
+      ],
+      "observedPurpose": "/* mpn_modexact_1c_odd -- mpn by limb exact division style remainder.  THE FUNCTIONS IN THIS FILE ARE FOR INTERNAL USE ONLY.  THEY'RE ALMOST",
+      "missingEvidence": "Owning API or experimental caller boundary and any inherited L3 obligation, including the scope of indirect paths. The implementation excerpt and Phase285 named-dependency result are not a complete inherited-contract review."
+    },
+    {
+      "sourceFile": "mpn/generic/perfpow.c",
+      "enclosingFunction": "pow_equals",
+      "subjectIdentities": [
+        "sha256:5750a09a3bd08ce63c389990fd09b4d7d62fdefc81ad03ed12afd285ec953587",
+        "sha256:fafe97b8b9b24b5ddcd950ba2076e6fd39ef5161e673a607d19efc0db48ce5f1"
+      ],
+      "observedPurpose": "/* mpn_perfect_power_p -- mpn perfect power detection.  Contributed to the GNU project by Martin Boij.",
+      "missingEvidence": "Owning API or experimental caller boundary and any inherited L3 obligation, including the scope of indirect paths. The implementation excerpt and Phase285 named-dependency result are not a complete inherited-contract review."
+    },
+    {
+      "sourceFile": "mpn/generic/pow_1.c",
+      "enclosingFunction": "__gmpn_pow_1",
+      "subjectIdentities": [
+        "sha256:2744e476fc4ff413d979a3e4ef6b45ae8596bcc427e4cf8b72cfceea16447b77",
+        "sha256:708a3045599666a8d56d52e46e869ee4ec6a6541b2af2c0b5d99e8c10459a957"
+      ],
+      "observedPurpose": "/* mpn_pow_1 -- Compute powers R = U^exp.  THE FUNCTIONS IN THIS FILE ARE FOR INTERNAL USE ONLY.  THEY'RE ALMOST",
+      "missingEvidence": "Owning API or experimental caller boundary and any inherited L3 obligation, including the scope of indirect paths. The implementation excerpt and Phase285 named-dependency result are not a complete inherited-contract review."
+    },
+    {
+      "sourceFile": "mpn/generic/pre_divrem_1.c",
+      "enclosingFunction": "__gmpn_preinv_divrem_1",
+      "subjectIdentities": [
+        "sha256:06aa1f1a571c25bfc71216894d332e5ee91c212189fd91233d1539b1d998df8c",
+        "sha256:1d28784a3b65668e11ed1d5928b6c1f549110ebaccbc890f715b08531138539d",
+        "sha256:2bd508113e5c2acbd4563c300228d0b35619b5e5927b948d7616410dc60c856f",
+        "sha256:4cbfb3cc5d6e4c7928671658b6849a0641c9157d52b6b442085bf8935cff7ecf",
+        "sha256:52f2fd9bf849d5daee489a451a18565b6a74bec076aab8ee53020282f2c54189",
+        "sha256:6772a481e2affd4e0cc416bf80a35c5820cb920c542a15dbfcefca15019ec6c3",
+        "sha256:a80607a4ee35cf45e166d05974eeb304b1d61eaec7c2046f0f72f8de5925705d",
+        "sha256:affe9db58aa2a22f7c32febfd07417420c63bc648570a420c86629073f0486a3"
+      ],
+      "observedPurpose": "/* mpn_preinv_divrem_1 -- mpn by limb division with pre-inverted divisor.  THE FUNCTIONS IN THIS FILE ARE FOR INTERNAL USE ONLY.  THEY'RE ALMOST",
+      "missingEvidence": "Owning API or experimental caller boundary and any inherited L3 obligation, including the scope of indirect paths. The implementation excerpt and Phase285 named-dependency result are not a complete inherited-contract review."
+    },
+    {
+      "sourceFile": "mpn/generic/pre_mod_1.c",
+      "enclosingFunction": "__gmpn_preinv_mod_1",
+      "subjectIdentities": [
+        "sha256:194b5598a9c362288282a3579b332f33c13248f897901842caafe123aee64370",
+        "sha256:fa94938083578fc16dbeab17e10369ef8055e8cbfba8cdea645911fbcd36cbd0"
+      ],
+      "observedPurpose": "/* mpn_preinv_mod_1 (up, un, d, dinv) -- Divide (UP,,UN) by the normalized D. DINV should be 2^(2*GMP_LIMB_BITS) / D - 2^GMP_LIMB_BITS. Return the single-limb remainder.",
+      "missingEvidence": "Owning API or experimental caller boundary and any inherited L3 obligation, including the scope of indirect paths. The implementation excerpt and Phase285 named-dependency result are not a complete inherited-contract review."
+    },
+    {
+      "sourceFile": "mpn/generic/sbpi1_div_q.c",
+      "enclosingFunction": "__gmpn_sbpi1_div_q",
+      "subjectIdentities": [
+        "sha256:001512180e19e412acc7f76f3cc47609769c1f0ba83f47b1af149f0c65b58e36",
+        "sha256:29e86c87933f105d311d8ff6a774750a65fd67d9980e3cbe28735d3f6b9bb425",
+        "sha256:48e499f02e9f00f2fc7e984c227f0c3ab2da5cd4d63749b408f80d1a294fbf2f",
+        "sha256:645f74f75345fc7b2a423b5463ba2dcd2e235a79af7df8c6e321897e28aa7733",
+        "sha256:699572aa5634bd9cde0259ad92a8d6d998b50c336775591835e161f5bbc238ca",
+        "sha256:6f308805bfbd78cf0d1a6f6838ce016acbc49dc59ab30318872de2fcd43b2295",
+        "sha256:8aac62849bce260aab3a90e27feb55b3aeaba926e73470c065af1ddb80aa764c",
+        "sha256:a6d4f349c798703066168c9d671d8739f622416ba8f408ecdbc5e1fa4cf7eff6",
+        "sha256:d4c08383e79f0b0749bed4605ad9901bb57ab99aba34510a839b6719c6faa100",
+        "sha256:d81965c1a11464f705ad6bd40059bc1e5fd55dff29eaddfb60eee0060f8f9a0a",
+        "sha256:de2da42b5211f143fdfe3080d3b13fc04bc7d1e7e7f0159958037e79adb124ae",
+        "sha256:df87c0fe3cfa0380c6434072852f5503846476e18ee11d78f91bc0195233e1ac"
+      ],
+      "observedPurpose": "/* mpn_sbpi1_div_q -- Schoolbook division using the Möller-Granlund 3/2 division algorithm. ",
+      "missingEvidence": "Owning API or experimental caller boundary and any inherited L3 obligation, including the scope of indirect paths. The implementation excerpt and Phase285 named-dependency result are not a complete inherited-contract review."
+    },
+    {
+      "sourceFile": "mpn/generic/sbpi1_div_qr.c",
+      "enclosingFunction": "__gmpn_sbpi1_div_qr",
+      "subjectIdentities": [
+        "sha256:9bf0cbfeb036b3217f7f684a579bb3bea938333344bd026eca467f52b91535d0",
+        "sha256:b88c9fa1facbc7d590e7a05e77487534c50a3009dcf4c71b0c1594ad64e280da",
+        "sha256:bc2572254be0f702c9887ee9db712dc5526a729b6562652056b96bc647be8b98",
+        "sha256:fb81ac93339e3c9dc1f8ebdb174b298a7207dcee913d1135294079682da93d46"
+      ],
+      "observedPurpose": "/* mpn_sbpi1_div_qr -- Schoolbook division using the Möller-Granlund 3/2 division algorithm. ",
+      "missingEvidence": "Owning API or experimental caller boundary and any inherited L3 obligation, including the scope of indirect paths. The implementation excerpt and Phase285 named-dependency result are not a complete inherited-contract review."
+    },
+    {
+      "sourceFile": "mpn/generic/sbpi1_divappr_q.c",
+      "enclosingFunction": "__gmpn_sbpi1_divappr_q",
+      "subjectIdentities": [
+        "sha256:08c86bce96fe398487f79106c2627bf365b6925564f5352226a59492db8daf88",
+        "sha256:2a987a4478afbaaf8f7f6e9174b687b85673af5fe621054a0b9c09dd1223dd5a",
+        "sha256:3256e42ae4189bff40cc0dfea5ec2114590b43484f497b5d2c066b58de52973a",
+        "sha256:39a2303567708b8f4ec66cea486f671120bbd97b0553263e034d1d848c3daa38",
+        "sha256:4238d8996184a6d72d51bf867aa61b7bf29ea0755472a324cd2e862bd174edee",
+        "sha256:5d953dbc9c2d083daf1791cf94668b51248cbc72039173198438e6149637040e",
+        "sha256:5fc7f81492cd8acf35e3f68f0b2259bcefc7c27c8f08c7857b991ed723b042b3",
+        "sha256:6417244635979a7de58df1d57eb0f6c5a9814fbc597a6ae349cb3eb0d50a20c9",
+        "sha256:6e37077443ed878a32a60dd9c6899cfa9ff26cd70d188ac2979024076710e99d",
+        "sha256:c1bdac12feaac28938174168de6eb303d237463991dc88cf32a5a5615a04f8c5",
+        "sha256:e33a8b063248cf3a1aabe2b243fde9e21f01f1dce47dcca39f3a15e552d2a8b6",
+        "sha256:ff3e4daef75080e8eaed8427ad3cc637844d23f950c1f6995944a71381ed5f1c"
+      ],
+      "observedPurpose": "/* mpn_sbpi1_divappr_q -- Schoolbook division using the Möller-Granlund 3/2 division algorithm, returning approximate quotient.  The quotient returned is either correct, or one too large.",
+      "missingEvidence": "Owning API or experimental caller boundary and any inherited L3 obligation, including the scope of indirect paths. The implementation excerpt and Phase285 named-dependency result are not a complete inherited-contract review."
+    },
+    {
+      "sourceFile": "mpn/generic/sizeinbase.c",
+      "enclosingFunction": "__gmpn_sizeinbase",
+      "subjectIdentities": [
+        "sha256:d20295200a41c5cddec0799b1aa30485776243c7e719c939ed9faf3bfa7eea14",
+        "sha256:d65fe758b94b9422d04d4e7a750c2c481b3fecec9e76bef2b4fb30d908f33b9d"
+      ],
+      "observedPurpose": "/* mpn_sizeinbase -- approximation to chars required for an mpn.  THE FUNCTIONS IN THIS FILE ARE FOR INTERNAL USE ONLY.  THEY'RE ALMOST",
+      "missingEvidence": "Owning API or experimental caller boundary and any inherited L3 obligation, including the scope of indirect paths. The implementation excerpt and Phase285 named-dependency result are not a complete inherited-contract review."
+    },
+    {
+      "sourceFile": "mpn/generic/sqrlo_basecase.c",
+      "enclosingFunction": "__gmpn_sqrlo_basecase",
+      "subjectIdentities": [
+        "sha256:7b32a3c228f9964fcdc556d5148ae420abb71de9060748f44bb1112439754678",
+        "sha256:8c83a0c7abbc8e268f83d21bf2446ff3abfc69a5b6b7c70060b45da22ec4b609",
+        "sha256:b361e5e3b48e0e5da7ed859c5d450025ddadbb9f9b649c1622d73d44f44458be",
+        "sha256:b4a69d1ca5f2da1bca7b75db79909498649974a90f703facd1fc3b4a41a7a8ed"
+      ],
+      "observedPurpose": "/* mpn_sqrlo_basecase -- Internal routine to square a natural number of length n. ",
+      "missingEvidence": "Owning API or experimental caller boundary and any inherited L3 obligation, including the scope of indirect paths. The implementation excerpt and Phase285 named-dependency result are not a complete inherited-contract review."
+    },
+    {
+      "sourceFile": "mpn/generic/sqrtrem.c",
+      "enclosingFunction": "mpn_divappr_q",
+      "subjectIdentities": [
+        "sha256:3d94e5403bc5dfd379be3b80ce9c5be7c0927636a06aa288e12b08b6be01d385",
+        "sha256:cb9d94a8a27ccfcb5e3771c76fe2af971a2ab0e874a7008aa700f250e50b3190"
+      ],
+      "observedPurpose": "/* mpn_sqrtrem -- square root and remainder  Contributed to the GNU project by Paul Zimmermann (most code),",
+      "missingEvidence": "Owning API or experimental caller boundary and any inherited L3 obligation, including the scope of indirect paths. The implementation excerpt and Phase285 named-dependency result are not a complete inherited-contract review."
+    },
+    {
+      "sourceFile": "mpz/inp_str.c",
+      "enclosingFunction": "__gmpz_inp_str_nowhite",
+      "subjectIdentities": [
+        "sha256:518424c71d92af94b7e1a91b2522571f850a02fc1d9f460b0b1c22bc5bf3be2e",
+        "sha256:9e9f2fd365f874e09fa59283864c9f6e7381d504aac30d60d1a7b5608a0f6715"
+      ],
+      "observedPurpose": "/* mpz_inp_str(dest_integer, stream, base) -- Input a number in base BASE from stdio stream STREAM and store the result in DEST_INTEGER. ",
+      "missingEvidence": "Owning API or experimental caller boundary and any inherited L3 obligation, including the scope of indirect paths. The implementation excerpt and Phase285 named-dependency result are not a complete inherited-contract review."
+    },
+    {
+      "sourceFile": "mpz/oddfac_1.c",
+      "enclosingFunction": "__gmpz_oddfac_1",
+      "subjectIdentities": [
+        "sha256:5d2eca7e6566b09d8e8c754c218b37b971d068eea11c3ed278c5d9eb30a26aef",
+        "sha256:bf715c7b6b117292a1a8579c92f202cade3c84d3df57156b8430170bf86fd8b8"
+      ],
+      "observedPurpose": "/* mpz_oddfac_1(RESULT, N) -- Set RESULT to the odd factor of N!.  Contributed to the GNU project by Marco Bodrato.",
+      "missingEvidence": "Owning API or experimental caller boundary and any inherited L3 obligation, including the scope of indirect paths. The implementation excerpt and Phase285 named-dependency result are not a complete inherited-contract review."
+    },
+    {
+      "sourceFile": "printf/doprntf.c",
+      "enclosingFunction": "__gmp_doprnt_mpf2",
+      "subjectIdentities": [
+        "sha256:51233ee5b3a78b3bdda31c3aefd90c2bcec98c118b53d07b5881364a02ef2c9d",
+        "sha256:856d1440165cf452f4668e3d40213403ab90f7df7dc815304892f397924d2fe6"
+      ],
+      "observedPurpose": "/* __gmp_doprnt_mpf -- mpf formatted output.  THE FUNCTIONS IN THIS FILE ARE FOR INTERNAL USE ONLY.  THEY'RE ALMOST",
+      "missingEvidence": "Owning API or experimental caller boundary and any inherited L3 obligation, including the scope of indirect paths. The implementation excerpt and Phase285 named-dependency result are not a complete inherited-contract review."
+    }
+  ],
+  "scope": "Review of all 53 pending groups by documented contract and captured route evidence. Decisions are scoped to the current experiment."
+}
