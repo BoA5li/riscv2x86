@@ -20,7 +20,7 @@ from riscv2x86_py.native_archive_selection import member_contributions
 from riscv2x86_py.native_dependency_evidence import archive_members, elf_symbols
 
 
-def relocations(path, symbol, readelf):
+def relocations(path, symbol, readelf, *, related_prefix=None):
     result = subprocess.run([readelf, '--wide', '--relocs', str(path)], capture_output=True,
                             text=True, check=False, timeout=30)
     if result.returncode or result.stderr.strip():
@@ -30,13 +30,16 @@ def relocations(path, symbol, readelf):
     for line in result.stdout.splitlines():
         if line.startswith('Relocation section '):
             section = line.strip()
-        if re.search(r'(?<![\w.])' + re.escape(symbol) + r'(?![\w.])', line):
+        suffix = r'[\w.]*' if related_prefix else ''
+        name = related_prefix or symbol
+        if re.search(r'(?<![\w.])' + re.escape(name) + suffix + r'(?![\w.])', line):
             matches.append({'section': section, 'record': line.strip()})
     return matches
 
 
-def inspect_objects(objects, caller, callee, readelf):
+def inspect_objects(objects, caller, callee, readelf, *, related_prefix=None):
     callers, definitions, issues = [], [], []
+    references = []
     with TemporaryDirectory(prefix='l3-object-relocations-') as temp:
         scratch = Path(temp) / 'member.o'
         for label, raw in objects:
@@ -45,14 +48,23 @@ def inspect_objects(objects, caller, callee, readelf):
                 names = {item['name'] for item in symbols['definitions'] if item['type'] == 2}
                 if callee in names:
                     definitions.append(label)
+                if related_prefix and any(item['name'] == callee for item in symbols['undefined']):
+                    references.append(label)
                 if caller not in names:
                     continue
                 scratch.write_bytes(raw)
                 refs = relocations(scratch, callee, readelf)
-                callers.append(dict(label, calleeRelocations=refs))
+                record = dict(label, calleeRelocations=refs)
+                if related_prefix:
+                    record['relatedRelocations'] = relocations(
+                        scratch, callee, readelf, related_prefix=related_prefix)
+                callers.append(record)
             except (OSError, ValueError, subprocess.SubprocessError) as exc:
                 issues.append(dict(label, reason=str(exc)))
-    return {'callerObjects': callers, 'calleeDefinitions': definitions, 'scanIssues': issues}
+    result = {'callerObjects': callers, 'calleeDefinitions': definitions, 'scanIssues': issues}
+    if related_prefix:
+        result['undefinedCalleeReferences'] = references
+    return result
 
 
 def observation(scan, candidate, attributed=None):
@@ -88,7 +100,7 @@ def capture_actions(campaign, side, wanted):
     return actions
 
 
-def shared_binding(campaign_path, task, caller, callee, readelf):
+def shared_binding(campaign_path, task, caller, callee, readelf, *, related_prefix=None):
     campaign = d.read(campaign_path)
     d.checked(campaign, 'qualificationIdentity')
     plan = gmp_shared_plan.derive(campaign_path, task['contextIdentity'])
@@ -115,7 +127,7 @@ def shared_binding(campaign_path, task, caller, callee, readelf):
             if any(ref[key] != snap[key] for key in snap):
                 raise ValueError('Shared link input changed')
             objects.append((ref, content.raw))
-        scan = inspect_objects(objects, caller, callee, readelf)
+        scan = inspect_objects(objects, caller, callee, readelf, related_prefix=related_prefix)
         final_ref, content = d.snapshot_content(link['originalOutput']['path'])
         if final_ref != link['originalOutput']:
             raise ValueError('Captured shared library changed')
@@ -133,7 +145,7 @@ def shared_binding(campaign_path, task, caller, callee, readelf):
     return result
 
 
-def static_binding(instances, context, caller, callee, readelf):
+def static_binding(instances, context, caller, callee, readelf, *, related_prefix=None):
     refs = instances[0]['qualifications']
     if not refs or any(row['qualifications'] != refs for row in instances):
         raise ValueError('Static candidate qualification order differs')
@@ -169,7 +181,7 @@ def static_binding(instances, context, caller, callee, readelf):
             for role, name in (('caller', caller), ('callee', callee)):
                 if name in names:
                     attributed[role].add(member['memberHeaderOffset'])
-        scan = inspect_objects(objects, caller, callee, readelf)
+        scan = inspect_objects(objects, caller, callee, readelf, related_prefix=related_prefix)
         d.verify_snapshots([archive, inputs['map'], inputs['executable']])
         result[side] = dict(scan, candidate=candidate, archive=archive, linkMap=inputs['map'],
                             executable=inputs['executable'], inspectedMemberCount=len(objects),
