@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -141,6 +142,49 @@ def static_pair(row, item):
     return builds, refs
 
 
+def executable_range(raw, symbol):
+    """Read the executable section in the already validated ELF container."""
+    offset = struct.unpack_from('<Q', raw, 40)[0]
+    stride, count, names_index = struct.unpack_from('<HHH', raw, 58)
+    sections = [struct.unpack_from('<IIQQQQIIQQ', raw, offset + i * stride)
+                for i in range(count)]
+    index = symbol['sectionIndex']
+    require(0 < index < count, 'Function has no file-backed ELF section')
+    names = sections[names_index]
+    table = raw[names[4]:names[4] + names[5]]
+    section_names = [table[row[0]:table.index(b'\0', row[0])] for row in sections]
+    name = section_names[index]
+    require(bool(name) and section_names.count(name) == 1,
+            'Executable section name absent or ambiguous')
+    _, kind, flags, base, start, size, *_ = sections[index]
+    address, extent = symbol['value'], symbol['size']
+    position = start + address - base
+    require(kind == 1 and flags & 4 and 0 <= address - base <= size - extent
+            and 0 <= position <= len(raw) - extent, 'Function range not in executable section')
+    return name.decode('utf-8'), raw[position:position + extent]
+
+
+def verify_instruction_bytes(output, machine, address, code):
+    # GNU objdump prints memory-order octets on x86 and little-endian
+    # instruction parcels as hex integers on RV64. Relocation rows carry no bytes.
+    pattern = re.compile(r'^\s*([0-9a-fA-F]+):[ \t]+([0-9a-fA-F]+(?: +[0-9a-fA-F]+)*)[ \t]*\t')
+    covered = bytearray()
+    for line in output.splitlines():
+        match = pattern.match(line)
+        if match is None:
+            continue
+        tokens = match[2].split()
+        if machine == 62:
+            require(all(len(token) == 2 for token in tokens), 'Invalid x86 instruction byte column')
+            data = bytes.fromhex(match[2])
+        else:
+            require(all(len(token) in (2, 4, 8) for token in tokens), 'Invalid RV64 instruction byte column')
+            data = b''.join(bytes.fromhex(token)[::-1] for token in tokens)
+        require(int(match[1], 16) == address + len(covered), 'Disassembly instruction coverage is discontinuous')
+        covered.extend(data)
+    require(covered == code and bool(covered), 'Disassembly bytes do not cover the selected function')
+
+
 @lru_cache(maxsize=None)
 def disassemble(ref_key, tool_key, symbol, machine, timeout):
     ref, tool = dict(ref_key), dict(tool_key)
@@ -151,22 +195,25 @@ def disassemble(ref_key, tool_key, symbol, machine, timeout):
             'Expected a relocatable ELF object matching the requested side')
     selected = _select_symbol(raw, elf, symbol, None)
     require(selected['size'] <= 65536, 'Function exceeds the evidence collection budget')
+    name, code = executable_range(raw.raw, selected)
+    address = selected['value']
     d.verify_snapshot(tool)
-    argv = [tool['path'], '-d', '-r', '-w', '--disassemble=' + symbol, ref['path']]
+    argv = [tool['path'], '-d', '-r', '-w', '-z', '-j', name,
+            '--start-address=' + hex(address), '--stop-address=' + hex(address + len(code)), ref['path']]
     proc = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                           timeout=timeout, env={'LC_ALL': 'C'}, check=False)
     d.verify_snapshots([ref, tool])
-    require(proc.returncode == 0 and not proc.stderr and len(proc.stdout) <= 2 * 1024 * 1024,
-            'Disassembler error or output budget exceeded')
+    stderr = proc.stderr.decode('utf-8', errors='replace')
+    require(proc.returncode == 0, f'objdump exited {proc.returncode}: {stderr[:1000].strip()}')
+    require(len(proc.stdout) <= 2 * 1024 * 1024 and len(proc.stderr) <= 65536,
+            'Disassembler output budget exceeded')
     output = proc.stdout.decode('utf-8')
-    lines = output.splitlines()
-    location = re.compile(r'^\s*([0-9a-fA-F]+) <' + re.escape(symbol) + r'>:$', re.MULTILINE)
-    labels = location.findall(output)
-    require(len(labels) == 1 and int(labels[0], 16) == selected['value']
-            and any(re.match(r'^\s*[0-9a-fA-F]+:\s+\t?[0-9a-fA-F]', line) for line in lines),
-            'Disassembly did not identify the selected ELF function')
+    sections = re.findall(r'^Disassembly of section (.*):$', output, re.MULTILINE)
+    require(sections == [name], 'Disassembler emitted an unexpected section')
+    verify_instruction_bytes(output, machine, address, code)
     return {'object': ref, 'tool': tool, 'machine': machine, 'symbol': dict(selected),
-            'arguments': argv, 'disassembly': output}
+            'section': name, 'addressRange': [address, address + len(code)],
+            'arguments': argv, 'stderr': stderr, 'disassembly': output}
 
 
 @lru_cache(maxsize=None)
@@ -201,8 +248,11 @@ def collect(item, batches, tools, timeout):
         digest_field = 'beforeFileDigest' if side == 'source' else 'afterFileDigest'
         require(build['input']['digest'] == expected['digest'] == item['edit'][digest_field],
                 'Rebuilt input digest differs from archived edit input: ' + side)
-        evidence = disassemble(tuple(build['object'].items()), tuple(tools[side].items()),
-                               symbol, MACHINES[side], timeout)
+        try:
+            evidence = disassemble(tuple(build['object'].items()), tuple(tools[side].items()),
+                                   symbol, MACHINES[side], timeout)
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            raise ValueError(f'{side} {build["object"]["path"]}: {exc}') from exc
         sides[side] = {**evidence, 'input': build['input'],
                        'linkedArtifact': build['library' if item['route'] == 'shared' else 'executable']}
     for side in sides.values():
