@@ -1,0 +1,155 @@
+{
+  "reviewer": "Phase287 GMP single-interface contract review",
+  "groups": [
+    {
+      "sourceFile": "mpn/generic/mod_1_4.c",
+      "enclosingFunction": "__gmpn_mod_1s_4p",
+      "subjectIdentities": [
+        "sha256:16f5625b8c4d9cb578669ec015d2662affb4efec6f0ded87c0e66a8704bd0f2c",
+        "sha256:17ac2f363e10df98547639f1189186503b644b62567bf99a4b351eb5a5858536",
+        "sha256:2156d8854581c07c0b721a7d684f7f2f76dec2203464c19c54d6d69f23c87239",
+        "sha256:2f857d3d1e7a97b639b4ee9d3100b0389069923ab6cafed28939ca4720303fb8",
+        "sha256:56eeebc3bb0b9764f81c105fd8062f527d92e00fa6dc801bc6faddfb12b2025a",
+        "sha256:5773cc21663dc023cb2d7462de6a3e9770d5d30a2c4313e91636b2b756ea855a",
+        "sha256:594b4831204dabcb5a5ff959aa69c1d053271d0db79be19f63f7a296975ad3c1",
+        "sha256:68c4f3c0be3dd9412e1099b1900cdf19caf33fd7f9efb08931b931bb998b5a25",
+        "sha256:73cdd10fbced49e58b87c87cf97035ee87cb4d67274a7a42e9dfca8ff2ece5ae",
+        "sha256:7714a0d8febede3036c280895c4bd696248f9dd1bd79d53693e9819c07c60c2c",
+        "sha256:7d21b48d7f08c4364c61e7ae7858ae3cfbd43162d4085e3155d0c396ae715537",
+        "sha256:88949a8a3aa0848442a25cf7d64bcebdf0c6cd184d7150d56bbd2e74cef3a8ff",
+        "sha256:8e836f5b998c77ef2f826080dca915398fe5b2c8e327ccb73c514cd57b24defa",
+        "sha256:955f106eb0e12a62f91f951c64315814528f4d468b0c753f72f70b738966e10a",
+        "sha256:973aa1116807749e812e095541c7fde690736e8b56d9ab0ee12e637639c7d4e6",
+        "sha256:a9a44e6f62f6a2d14de2bca00917137e65e58c57790b48f6da969b6aafd7e73e",
+        "sha256:bb1b4ee407dcb161d9cd80b7267934d5425eca27287a4c5dd2564a9c9dea1732",
+        "sha256:c904cc57534d25cee5686638396d8f505be16c2be180419438ae634f387a3f8d",
+        "sha256:d91e9fad037617b0426333d0cd474527228af4bf29595847eced51d5d643ea1f",
+        "sha256:d9c689a64d8a010e6adba606641c9eee68d283b4a2b576c2a30ba1ce882f7311",
+        "sha256:d9e5c0d4a93975fd7a0fe6a5b5cd8d428bab27d8c6f867d6a67a056b6e42de99",
+        "sha256:e3522966f6806928b7f3a9ac724cd6cfbe7a88d344647873ed56c6bb4a6acdca",
+        "sha256:eaec8fdae982f36f56d201200e674b1eac586e93eb6f241a0f9c8f9444399da7",
+        "sha256:f89bff32b70d7d843ac63f3df3b2ecd4fc534c354bc218a78d64993031ee344b"
+      ],
+      "reviewedInterface": "__gmpz_perfect_power_p",
+      "observedTerminalSymbols": [
+        "__gmpn_mod_1s_4p"
+      ],
+      "boundary": "The documented, ordinary GMP interface in the captured RV64 and x86-64 builds of this experiment. The input evidence is a named object-dependency witness, not runtime coverage or an exhaustive call graph.",
+      "dimensions": {
+        "cache_model": {
+          "decision": "not_required",
+          "basis": "https://gmplib.org/manual/Integer-Roots documents perfect-power classification. The paired Phase287 path ends at the admitted function symbol in both builds. The reviewed ordinary interface does not carry a cache-model obligation, and the named-dependency screen found no path from the declared security roots."
+        },
+        "performance_trend": {
+          "decision": "not_required",
+          "basis": "https://gmplib.org/manual/Integer-Roots specifies perfect-power classification; no performance trend is declared for the reviewed interface or experiment context."
+        },
+        "execution_mechanism": {
+          "decision": "not_required",
+          "basis": "https://gmplib.org/manual/Integer-Roots specifies perfect-power classification; the reviewed interface and experiment do not require a particular machine mechanism."
+        }
+      }
+    },
+    {
+      "sourceFile": "mpn/generic/pre_mod_1.c",
+      "enclosingFunction": "__gmpn_preinv_mod_1",
+      "subjectIdentities": [
+        "sha256:194b5598a9c362288282a3579b332f33c13248f897901842caafe123aee64370",
+        "sha256:fa94938083578fc16dbeab17e10369ef8055e8cbfba8cdea645911fbcd36cbd0"
+      ],
+      "reviewedInterface": "__gmpz_probab_prime_p",
+      "observedTerminalSymbols": [
+        "__gmpn_preinv_mod_1"
+      ],
+      "boundary": "The documented, ordinary GMP interface in the captured RV64 and x86-64 builds of this experiment. The input evidence is a named object-dependency witness, not runtime coverage or an exhaustive call graph.",
+      "dimensions": {
+        "cache_model": {
+          "decision": "not_required",
+          "basis": "https://gmplib.org/manual/Number-Theoretic-Functions documents probabilistic primality classification. The paired Phase287 path ends at the admitted function symbol in both builds. The reviewed ordinary interface does not carry a cache-model obligation, and the named-dependency screen found no path from the declared security roots."
+        },
+        "performance_trend": {
+          "decision": "not_required",
+          "basis": "https://gmplib.org/manual/Number-Theoretic-Functions specifies probabilistic primality classification; no performance trend is declared for the reviewed interface or experiment context."
+        },
+        "execution_mechanism": {
+          "decision": "not_required",
+          "basis": "https://gmplib.org/manual/Number-Theoretic-Functions specifies probabilistic primality classification; the reviewed interface and experiment do not require a particular machine mechanism."
+        }
+      }
+    },
+    {
+      "sourceFile": "mpz/oddfac_1.c",
+      "enclosingFunction": "__gmpz_oddfac_1",
+      "subjectIdentities": [
+        "sha256:5d2eca7e6566b09d8e8c754c218b37b971d068eea11c3ed278c5d9eb30a26aef",
+        "sha256:bf715c7b6b117292a1a8579c92f202cade3c84d3df57156b8430170bf86fd8b8"
+      ],
+      "reviewedInterface": "__gmpz_fac_ui",
+      "observedTerminalSymbols": [
+        "__gmpz_oddfac_1"
+      ],
+      "boundary": "The documented, ordinary GMP interface in the captured RV64 and x86-64 builds of this experiment. The input evidence is a named object-dependency witness, not runtime coverage or an exhaustive call graph.",
+      "dimensions": {
+        "cache_model": {
+          "decision": "not_required",
+          "basis": "https://gmplib.org/manual/Number-Theoretic-Functions documents factorial computation. The paired Phase287 path ends at the admitted function symbol in both builds. The reviewed ordinary interface does not carry a cache-model obligation, and the named-dependency screen found no path from the declared security roots."
+        },
+        "performance_trend": {
+          "decision": "not_required",
+          "basis": "https://gmplib.org/manual/Number-Theoretic-Functions specifies factorial computation; no performance trend is declared for the reviewed interface or experiment context."
+        },
+        "execution_mechanism": {
+          "decision": "not_required",
+          "basis": "https://gmplib.org/manual/Number-Theoretic-Functions specifies factorial computation; the reviewed interface and experiment do not require a particular machine mechanism."
+        }
+      }
+    }
+  ],
+  "deferredGroups": [
+    {
+      "sourceFile": "mpn/generic/mod_1_4.c",
+      "enclosingFunction": "__gmpn_mod_1s_4p_cps",
+      "subjectIdentities": [
+        "sha256:0995f0faa4e2e2a9d916c70f69b9185d029d590c4d19d092a1288e41f21045d5",
+        "sha256:443dcfb327f9003502ee5b89245344008ee1bbd2ad554f8a08845a7100373036",
+        "sha256:9d9921f2bb6851271ffb8fe89167f3df6925e0a64e4c8a2c2af6be561c9723b2",
+        "sha256:cfbda49697a4c3db653665a9f93427cae9d1d53a324776775678f455af325aaf",
+        "sha256:d87a6f0275347a5a10cbbf57f66134e4c5c137a6ee2b4d9bc9ccd5b2892b1023",
+        "sha256:dce05779902a715761c95fcdcc0c583f66c07ee477ff834e1b1bfad9b6c7c224",
+        "sha256:e00aff0eb02b88a3619c49d6189b434ca367bd87699309d13d626704c0e18547",
+        "sha256:f88b218b9b817673ef6c61f07671927b7560b59f7e4c7f0b7e256bddfd8716e8"
+      ],
+      "reviewedInterface": "__gmpz_perfect_power_p",
+      "observedTerminalSymbols": [
+        "__gmpn_mod_1s_4p"
+      ],
+      "reason": "The observed object also contains the candidate function, but the interface witness ends at another symbol. Confirm the named call or in-object path before applying a function-level contract."
+    },
+    {
+      "sourceFile": "mpn/generic/perfpow.c",
+      "enclosingFunction": "pow_equals",
+      "subjectIdentities": [
+        "sha256:5750a09a3bd08ce63c389990fd09b4d7d62fdefc81ad03ed12afd285ec953587",
+        "sha256:fafe97b8b9b24b5ddcd950ba2076e6fd39ef5161e673a607d19efc0db48ce5f1"
+      ],
+      "reviewedInterface": "__gmpz_perfect_power_p",
+      "observedTerminalSymbols": [
+        "__gmpn_perfect_power_p"
+      ],
+      "reason": "The observed object also contains the candidate function, but the interface witness ends at another symbol. Confirm the named call or in-object path before applying a function-level contract."
+    },
+    {
+      "sourceFile": "mpz/inp_str.c",
+      "enclosingFunction": "__gmpz_inp_str_nowhite",
+      "subjectIdentities": [
+        "sha256:518424c71d92af94b7e1a91b2522571f850a02fc1d9f460b0b1c22bc5bf3be2e",
+        "sha256:9e9f2fd365f874e09fa59283864c9f6e7381d504aac30d60d1a7b5608a0f6715"
+      ],
+      "reviewedInterface": "__gmpz_inp_str",
+      "observedTerminalSymbols": [
+        "__gmpz_inp_str"
+      ],
+      "reason": "The observed object also contains the candidate function, but the interface witness ends at another symbol. Confirm the named call or in-object path before applying a function-level contract."
+    }
+  ]
+}
