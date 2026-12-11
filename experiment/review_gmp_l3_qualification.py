@@ -16,6 +16,7 @@ from prepare_gmp_evaluation import PLAN, RUN, context_result, frozen_input, inde
 INVENTORY = 'riscv2x86.l3-qualification-inventory.v1'
 REVIEW = 'riscv2x86.l3-qualification-review.v1'
 RESULT = 'riscv2x86.l3-qualification-result.v1'
+QUALIFICATION_POLICY = 'declared-obligation-and-translation-impact.v1'
 RUN_SCHEMA = 'riscv2x86.native-original-run.v1'
 
 
@@ -113,13 +114,15 @@ def template(inventory):
             'reviews': [
                 {'subjectIdentity': row['subjectIdentity'], 'reviewer': '', 'boundary': '',
                  'dimensions': {dimension: {'decision': 'unreviewed'} for dimension in sorted(SUPPORTED)},
+                 'translationImpact': {},
                  'reachability': {'decision': 'unreviewed'}}
                 for row in inventory['subjects'] if row.get('evidence') and row['translationOutcome'] == 'emitted'
             ]}
 
 
 def reviewed_dimensions(review):
-    if (set(review) - {'reachability'} != {'subjectIdentity', 'reviewer', 'boundary', 'dimensions'}
+    if (set(review) - {'reachability', 'translationImpact'} != {
+            'subjectIdentity', 'reviewer', 'boundary', 'dimensions'}
             or not isinstance(review['reviewer'], str) or not isinstance(review['boundary'], str)
             or not isinstance(review['dimensions'], dict) or set(review['dimensions']) != SUPPORTED):
         raise ValueError('Malformed L3 review or incomplete dimension list')
@@ -142,6 +145,32 @@ def reviewed_dimensions(review):
             raise ValueError('L3 dimension decision needs reviewer, boundary and bound evidence')
         d.verify_snapshots(decision['evidence'])
     return dimensions
+
+
+def reviewed_impact(subject, review):
+    impacts = review.get('translationImpact', {})
+    if not isinstance(impacts, dict) or set(impacts) - SUPPORTED:
+        raise ValueError('Malformed L3 translation impact review')
+    paired = [subject['evidence'][side] for side in ('source', 'target')]
+    for impact in impacts.values():
+        if impact == {'decision': 'unreviewed'}:
+            continue
+        if (not isinstance(impact, dict)
+                or set(impact) - {'reviewer'} != {
+                    'decision', 'basis', 'observationBoundary', 'evidence'}
+                or impact['decision'] not in ('possible', 'excluded')
+                or not all(review[key].strip() for key in ('reviewer', 'boundary'))
+                or any(not isinstance(impact[key], str) or not impact[key].strip()
+                       for key in ('basis', 'observationBoundary'))
+                or ('reviewer' in impact and (not isinstance(impact['reviewer'], str)
+                                               or not impact['reviewer'].strip()))
+                or not isinstance(impact['evidence'], list)
+                or not all(ref in impact['evidence'] for ref in paired)
+                or not any(ref not in paired for ref in impact['evidence'])):
+            raise ValueError('L3 impact needs a reviewer, observation boundary, bound source and '
+                             'target, and supporting evidence beyond the pair')
+        d.verify_snapshots(impact['evidence'])
+    return impacts
 
 
 def reviewed_reachability(subject, review):
@@ -172,29 +201,41 @@ def classify(subject, review):
             raise ValueError('Cannot review a candidate without bound source and target artifacts')
         return dict(output, status='applicability_inconclusive', reason='bound_candidate_unavailable')
     dimensions = reviewed_dimensions(review) if review else {}
+    impacts = reviewed_impact(subject, review) if review else {}
     reachability = reviewed_reachability(subject, review) if review else None
-    required = sorted(k for k, v in dimensions.items() if v['decision'] == 'required')
+    required = {k for k, v in dimensions.items() if v['decision'] == 'required'}
     ruled_out = {k for k, v in dimensions.items() if v['decision'] == 'not_required'}
+    possible = {k for k, v in impacts.items() if v['decision'] == 'possible'}
+    excluded = {k for k, v in impacts.items() if v['decision'] == 'excluded'}
     declared = {row['dimension'] for row in recorded.get('requiredProperties', [])}
-    complete = (set(required) | ruled_out) == SUPPORTED
-    if reachability and (required or declared or recorded.get('status') == 'required'):
+    eligible = required & possible
+    pending = SUPPORTED - (eligible | excluded | ruled_out)
+    if reachability and (required or declared or possible or recorded.get('status') == 'required'):
         status, reason = 'applicability_inconclusive', 'reachability_conflicts_with_required_intent'
     elif reachability:
         status, reason = 'not_applicable', 'review_established_unreachable_in_both'
+        pending.clear()
     elif declared & ruled_out or (required and recorded.get('status') in ('not_applicable', 'outside_scope')):
         status, reason = 'applicability_inconclusive', 'recorded_intent_conflicts_with_review'
-    elif required:
-        status, reason = 'eligible', 'review_established_in_scope_obligation'
-    elif ruled_out == SUPPORTED:
-        status, reason = 'not_applicable', 'review_ruled_out_all_in_scope_dimensions'
+    elif eligible:
+        status, reason = 'eligible', 'review_established_obligation_and_translation_impact'
+    elif not pending:
+        status, reason = 'not_applicable', (
+            'review_ruled_out_all_in_scope_dimensions' if ruled_out == SUPPORTED else
+            'review_ruled_out_all_in_scope_obligations_or_impacts')
+    elif required & pending:
+        status, reason = 'applicability_inconclusive', 'translation_impact_review_required'
     else:
         status, reason = 'applicability_inconclusive', (
             'dimension_review_incomplete' if ruled_out else
             'intent_review_required' if subject.get('hasIntentProfile') else 'intent_declaration_missing')
     if reachability:
         output['reviewedReachability'] = reachability
-    return dict(output, status=status, reason=reason, reviewComplete=complete,
-                requiredDimensions=required, reviewedDimensions=dimensions,
+    return dict(output, status=status, reason=reason,
+                reviewComplete=not pending and status != 'applicability_inconclusive',
+                requiredDimensions=sorted(required), eligibleDimensions=sorted(eligible)
+                if status == 'eligible' else [], pendingDimensions=sorted(pending),
+                reviewedTranslationImpact=impacts, reviewedDimensions=dimensions,
                 reviewer=review['reviewer'] if review else None,
                 boundary=review['boundary'] if review else None)
 
@@ -221,7 +262,8 @@ def assess(path, review_path=None):
     d.verify_snapshots([ref, *([review_ref] if review_ref else [])])
     routes = {route: dict(Counter(r['status'] for r in results if r['route'] == route))
               for route in sorted({r['route'] for r in results})}
-    return d.seal({'schemaVersion': RESULT, 'policy': POLICY, 'inventory': ref, 'review': review_ref,
+    return d.seal({'schemaVersion': RESULT, 'policy': QUALIFICATION_POLICY,
+                   'inventory': ref, 'review': review_ref,
                    'statusCountsByRoute': routes,
                    'reasonCounts': dict(Counter(r['reason'] for r in results)),
                    'observationExecuted': False, 'semanticApproval': False, 'candidates': results},
@@ -243,7 +285,9 @@ def main():
     collect.add_argument('--output', type=Path, required=True)
     check = actions.add_parser('qualify')
     check.add_argument('--inventory', type=Path, required=True)
-    check.add_argument('--review', type=Path)
+    review_input = check.add_mutually_exclusive_group()
+    review_input.add_argument('--review', type=Path)
+    review_input.add_argument('--prior-qualification', type=Path)
     check.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
     try:
@@ -254,7 +298,20 @@ def main():
             write(args.output / 'review-template.json', template(inventory))
             print(json.dumps(dict(Counter(r['route'] for r in inventory['subjects']))))
         else:
-            report = assess(args.inventory, args.review)
+            review = args.review
+            prior_refs = []
+            if args.prior_qualification:
+                prior_ref, prior = frozen_input(
+                    args.prior_qualification, RESULT, 'qualificationIdentity')
+                prior_refs.append(prior_ref)
+                if prior['inventory'] != d.snapshot(args.inventory):
+                    raise ValueError('Prior qualification belongs to a different inventory')
+                if prior['review']:
+                    d.verify_snapshot(prior['review'])
+                    prior_refs.append(prior['review'])
+                    review = prior['review']['path']
+            report = assess(args.inventory, review)
+            d.verify_snapshots(prior_refs)
             write(args.output, report)
             print(json.dumps(report['statusCountsByRoute']))
     except (OSError, ValueError, KeyError, TypeError) as exc:
