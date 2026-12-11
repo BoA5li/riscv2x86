@@ -9,6 +9,7 @@ from riscv2x86_py import native_captured_deployment as d
 
 with patch.object(sys, 'path', [str(Path(__file__).resolve().parents[2] / 'experiment'), *sys.path]):
     import review_gmp_l3_qualification as audit
+    import batch_l3_qualification_review as batch
 
 
 def pin_json(tmp_path, name, body, identity=None):
@@ -73,7 +74,7 @@ def prepare_review(tmp_path, inventory, choices):
     ({}, 'applicability_inconclusive', False),
     ({'cache_model': 'not_required'}, 'applicability_inconclusive', False),
     ({dimension: 'not_required' for dimension in audit.SUPPORTED}, 'not_applicable', True),
-    ({'execution_mechanism': 'required'}, 'eligible', False),
+    ({'execution_mechanism': 'required'}, 'applicability_inconclusive', False),
 ])
 def test_review_runs_on_sealed_files_without_translation_or_lower_layer_replay(
         tmp_path, archived_batch, choices, status, complete):
@@ -84,7 +85,72 @@ def test_review_runs_on_sealed_files_without_translation_or_lower_layer_replay(
     result = audit.assess(path, review)
     assert result['statusCountsByRoute'] == {'static': {status: 1}}
     assert result['candidates'][0]['reviewComplete'] is complete
+    assert result['policy'] == audit.QUALIFICATION_POLICY
     assert result['observationExecuted'] is False
+
+
+@pytest.mark.parametrize('impact,status,eligible', [
+    (None, 'applicability_inconclusive', []),
+    ('possible', 'eligible', ['cache_model']),
+    ('excluded', 'not_applicable', []),
+])
+def test_contract_and_impact_are_separate(tmp_path, archived_batch, impact, status, eligible):
+    roster, progress, _ = archived_batch
+    inventory = audit.subjects(roster['path'], [progress['path']])
+    subject = inventory['subjects'][0]
+    path = pin_json(tmp_path, 'inventory.json', inventory)['path']
+    review_path = Path(prepare_review(tmp_path, inventory, {
+        'cache_model': 'required', 'performance_trend': 'not_required',
+        'execution_mechanism': 'not_required',
+    }))
+    payload = d.read(review_path)
+    if impact:
+        payload['reviews'][0]['translationImpact']['cache_model'] = {
+            'decision': impact, 'basis': 'Reviewed data flow into observed addresses',
+            'observationBoundary': 'Function-level memory access pattern',
+            'evidence': [subject['evidence'][tag] for tag in ('source', 'target', 'report')],
+        }
+        review_path.write_text(json.dumps(payload))
+    row = audit.assess(path, review_path)['candidates'][0]
+    assert row['status'] == status
+    assert row['requiredDimensions'] == ['cache_model']
+    assert row['eligibleDimensions'] == eligible
+    if not impact:
+        assert row['reason'] == 'translation_impact_review_required'
+        assert row['pendingDimensions'] == ['cache_model']
+
+
+def test_batch_can_add_impact_only_with_bound_artifacts(tmp_path, archived_batch):
+    roster, progress, _ = archived_batch
+    inventory = audit.subjects(roster['path'], [progress['path']])
+    subject = inventory['subjects'][0]
+    key = subject['subjectIdentity']
+    path = pin_json(tmp_path, 'inventory.json', inventory)['path']
+    old = d.read(prepare_review(tmp_path, inventory, {'cache_model': 'required'}))
+    groups = [{
+        'sourceFile': 'example.c', 'enclosingFunction': 'func',
+        'subjectIdentities': [key], 'candidates': [subject], 'source': subject['evidence']['source'],
+    }]
+    review = {'reviewer': 'impact reviewer', 'groups': [{
+        'sourceFile': 'example.c', 'enclosingFunction': 'func',
+        'subjectIdentities': [key], 'boundary': 'function scope', 'dimensions': {},
+        'translationImpact': {'cache_model': {'decision': 'possible', 'basis': 'Address dependency',
+                                               'observationBoundary': 'Memory access addresses'}},
+    }]}
+    with pytest.raises(ValueError, match='explicit supporting evidence'):
+        batch.expand(inventory, old, groups, review)
+    combined, touched = batch.expand(inventory, old, groups, review, [subject['evidence']['report']])
+    assert touched == {key}
+    assert combined['reviews'][0]['dimensions'] == old['reviews'][0]['dimensions']
+    merged = combined['reviews'][0]
+    assert merged['translationImpact']['cache_model']['reviewer'] == 'impact reviewer'
+    out = pin_json(tmp_path, 'combined.json', combined)['path']
+    assert audit.assess(path, out)['candidates'][0]['status'] == 'eligible'
+    without_contract = dict(merged, dimensions=audit.template(inventory)['reviews'][0]['dimensions'])
+    assert audit.classify(subject, without_contract)['status'] == 'applicability_inconclusive'
+    merged['translationImpact']['cache_model']['evidence'].remove(subject['evidence']['target'])
+    with pytest.raises(ValueError, match='bound source and target'):
+        audit.classify(subject, merged)
 
 
 def test_qualification_refuses_changed_target_or_unbound_review(tmp_path, archived_batch):
