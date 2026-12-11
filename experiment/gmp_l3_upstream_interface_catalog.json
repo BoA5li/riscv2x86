@@ -1,0 +1,320 @@
+{
+  "scope": "Selected GMP 6.3.0 documented interfaces for the current function families; not an exhaustive API or contract list.",
+  "interfaces": [
+    {
+      "symbol": "__gmpz_tdiv_q",
+      "interface": "mpz_tdiv_q",
+      "contract": "https://gmplib.org/manual/Integer-Division"
+    },
+    {
+      "symbol": "__gmpz_tdiv_r",
+      "interface": "mpz_tdiv_r",
+      "contract": "https://gmplib.org/manual/Integer-Division"
+    },
+    {
+      "symbol": "__gmpz_tdiv_qr",
+      "interface": "mpz_tdiv_qr",
+      "contract": "https://gmplib.org/manual/Integer-Division"
+    },
+    {
+      "symbol": "__gmpz_tdiv_q_ui",
+      "interface": "mpz_tdiv_q_ui",
+      "contract": "https://gmplib.org/manual/Integer-Division"
+    },
+    {
+      "symbol": "__gmpz_tdiv_r_ui",
+      "interface": "mpz_tdiv_r_ui",
+      "contract": "https://gmplib.org/manual/Integer-Division"
+    },
+    {
+      "symbol": "__gmpz_tdiv_qr_ui",
+      "interface": "mpz_tdiv_qr_ui",
+      "contract": "https://gmplib.org/manual/Integer-Division"
+    },
+    {
+      "symbol": "__gmpz_fdiv_q",
+      "interface": "mpz_fdiv_q",
+      "contract": "https://gmplib.org/manual/Integer-Division"
+    },
+    {
+      "symbol": "__gmpz_fdiv_r",
+      "interface": "mpz_fdiv_r",
+      "contract": "https://gmplib.org/manual/Integer-Division"
+    },
+    {
+      "symbol": "__gmpz_fdiv_qr",
+      "interface": "mpz_fdiv_qr",
+      "contract": "https://gmplib.org/manual/Integer-Division"
+    },
+    {
+      "symbol": "__gmpz_cdiv_q",
+      "interface": "mpz_cdiv_q",
+      "contract": "https://gmplib.org/manual/Integer-Division"
+    },
+    {
+      "symbol": "__gmpz_cdiv_r",
+      "interface": "mpz_cdiv_r",
+      "contract": "https://gmplib.org/manual/Integer-Division"
+    },
+    {
+      "symbol": "__gmpz_cdiv_qr",
+      "interface": "mpz_cdiv_qr",
+      "contract": "https://gmplib.org/manual/Integer-Division"
+    },
+    {
+      "symbol": "__gmpz_mod",
+      "interface": "mpz_mod",
+      "contract": "https://gmplib.org/manual/Integer-Division"
+    },
+    {
+      "symbol": "__gmpz_mod_ui",
+      "interface": "mpz_mod_ui",
+      "contract": "https://gmplib.org/manual/Integer-Division"
+    },
+    {
+      "symbol": "__gmpz_divexact",
+      "interface": "mpz_divexact",
+      "contract": "https://gmplib.org/manual/Integer-Division"
+    },
+    {
+      "symbol": "__gmpz_divexact_ui",
+      "interface": "mpz_divexact_ui",
+      "contract": "https://gmplib.org/manual/Integer-Division"
+    },
+    {
+      "symbol": "__gmpn_tdiv_qr",
+      "interface": "mpn_tdiv_qr",
+      "contract": "https://gmplib.org/manual/Low_002dlevel-Functions"
+    },
+    {
+      "symbol": "__gmpn_divrem",
+      "interface": "mpn_divrem",
+      "contract": "https://gmplib.org/manual/Low_002dlevel-Functions"
+    },
+    {
+      "symbol": "__gmpn_divrem_1",
+      "interface": "mpn_divrem_1",
+      "contract": "https://gmplib.org/manual/Low_002dlevel-Functions"
+    },
+    {
+      "symbol": "__gmpn_mod_1",
+      "interface": "mpn_mod_1",
+      "contract": "https://gmplib.org/manual/Low_002dlevel-Functions"
+    },
+    {
+      "symbol": "__gmpn_divexact_1",
+      "interface": "mpn_divexact_1",
+      "contract": "https://gmplib.org/manual/Low_002dlevel-Functions"
+    },
+    {
+      "symbol": "__gmpn_get_str",
+      "interface": "mpn_get_str",
+      "contract": "https://gmplib.org/manual/Low_002dlevel-Functions"
+    },
+    {
+      "symbol": "__gmpn_set_str",
+      "interface": "mpn_set_str",
+      "contract": "https://gmplib.org/manual/Low_002dlevel-Functions"
+    },
+    {
+      "symbol": "__gmpn_sqrtrem",
+      "interface": "mpn_sqrtrem",
+      "contract": "https://gmplib.org/manual/Low_002dlevel-Functions"
+    },
+    {
+      "symbol": "__gmpn_sqr",
+      "interface": "mpn_sqr",
+      "contract": "https://gmplib.org/manual/Low_002dlevel-Functions"
+    },
+    {
+      "symbol": "__gmpn_sec_powm",
+      "interface": "mpn_sec_powm",
+      "contract": "https://gmplib.org/manual/Low_002dlevel-Functions"
+    },
+    {
+      "symbol": "__gmpn_sec_div_qr",
+      "interface": "mpn_sec_div_qr",
+      "contract": "https://gmplib.org/manual/Low_002dlevel-Functions"
+    },
+    {
+      "symbol": "__gmpn_sec_div_r",
+      "interface": "mpn_sec_div_r",
+      "contract": "https://gmplib.org/manual/Low_002dlevel-Functions"
+    },
+    {
+      "symbol": "__gmpz_powm",
+      "interface": "mpz_powm",
+      "contract": "https://gmplib.org/manual/Integer-Exponentiation"
+    },
+    {
+      "symbol": "__gmpz_powm_ui",
+      "interface": "mpz_powm_ui",
+      "contract": "https://gmplib.org/manual/Integer-Exponentiation"
+    },
+    {
+      "symbol": "__gmpz_powm_sec",
+      "interface": "mpz_powm_sec",
+      "contract": "https://gmplib.org/manual/Integer-Exponentiation"
+    },
+    {
+      "symbol": "__gmpz_pow_ui",
+      "interface": "mpz_pow_ui",
+      "contract": "https://gmplib.org/manual/Integer-Exponentiation"
+    },
+    {
+      "symbol": "__gmpz_ui_pow_ui",
+      "interface": "mpz_ui_pow_ui",
+      "contract": "https://gmplib.org/manual/Integer-Exponentiation"
+    },
+    {
+      "symbol": "__gmpz_sqrt",
+      "interface": "mpz_sqrt",
+      "contract": "https://gmplib.org/manual/Integer-Roots"
+    },
+    {
+      "symbol": "__gmpz_sqrtrem",
+      "interface": "mpz_sqrtrem",
+      "contract": "https://gmplib.org/manual/Integer-Roots"
+    },
+    {
+      "symbol": "__gmpz_root",
+      "interface": "mpz_root",
+      "contract": "https://gmplib.org/manual/Integer-Roots"
+    },
+    {
+      "symbol": "__gmpz_rootrem",
+      "interface": "mpz_rootrem",
+      "contract": "https://gmplib.org/manual/Integer-Roots"
+    },
+    {
+      "symbol": "__gmpz_perfect_power_p",
+      "interface": "mpz_perfect_power_p",
+      "contract": "https://gmplib.org/manual/Integer-Roots"
+    },
+    {
+      "symbol": "__gmpz_perfect_square_p",
+      "interface": "mpz_perfect_square_p",
+      "contract": "https://gmplib.org/manual/Integer-Roots"
+    },
+    {
+      "symbol": "__gmpz_invert",
+      "interface": "mpz_invert",
+      "contract": "https://gmplib.org/manual/Number-Theoretic-Functions"
+    },
+    {
+      "symbol": "__gmpz_gcd",
+      "interface": "mpz_gcd",
+      "contract": "https://gmplib.org/manual/Number-Theoretic-Functions"
+    },
+    {
+      "symbol": "__gmpz_gcdext",
+      "interface": "mpz_gcdext",
+      "contract": "https://gmplib.org/manual/Number-Theoretic-Functions"
+    },
+    {
+      "symbol": "__gmpz_fac_ui",
+      "interface": "mpz_fac_ui",
+      "contract": "https://gmplib.org/manual/Number-Theoretic-Functions"
+    },
+    {
+      "symbol": "__gmpz_probab_prime_p",
+      "interface": "mpz_probab_prime_p",
+      "contract": "https://gmplib.org/manual/Number-Theoretic-Functions"
+    },
+    {
+      "symbol": "__gmpz_nextprime",
+      "interface": "mpz_nextprime",
+      "contract": "https://gmplib.org/manual/Number-Theoretic-Functions"
+    },
+    {
+      "symbol": "__gmpz_get_str",
+      "interface": "mpz_get_str",
+      "contract": "https://gmplib.org/manual/Converting-Integers"
+    },
+    {
+      "symbol": "__gmpz_set_str",
+      "interface": "mpz_set_str",
+      "contract": "https://gmplib.org/manual/Assigning-Integers"
+    },
+    {
+      "symbol": "__gmpz_sizeinbase",
+      "interface": "mpz_sizeinbase",
+      "contract": "https://gmplib.org/manual/Miscellaneous-Integer-Functions"
+    },
+    {
+      "symbol": "__gmpz_inp_str",
+      "interface": "mpz_inp_str",
+      "contract": "https://gmplib.org/manual/I_002fO-of-Integers"
+    },
+    {
+      "symbol": "__gmpz_out_str",
+      "interface": "mpz_out_str",
+      "contract": "https://gmplib.org/manual/I_002fO-of-Integers"
+    },
+    {
+      "symbol": "__gmpq_get_str",
+      "interface": "mpq_get_str",
+      "contract": "https://gmplib.org/manual/Rational-Conversions"
+    },
+    {
+      "symbol": "__gmpf_get_str",
+      "interface": "mpf_get_str",
+      "contract": "https://gmplib.org/manual/Converting-Floats"
+    },
+    {
+      "symbol": "__gmpf_out_str",
+      "interface": "mpf_out_str",
+      "contract": "https://gmplib.org/manual/I_002fO-of-Floats"
+    },
+    {
+      "symbol": "__gmp_printf",
+      "interface": "gmp_printf",
+      "contract": "https://gmplib.org/manual/Formatted-Output-Functions"
+    },
+    {
+      "symbol": "__gmp_fprintf",
+      "interface": "gmp_fprintf",
+      "contract": "https://gmplib.org/manual/Formatted-Output-Functions"
+    },
+    {
+      "symbol": "__gmp_sprintf",
+      "interface": "gmp_sprintf",
+      "contract": "https://gmplib.org/manual/Formatted-Output-Functions"
+    },
+    {
+      "symbol": "__gmp_snprintf",
+      "interface": "gmp_snprintf",
+      "contract": "https://gmplib.org/manual/Formatted-Output-Functions"
+    },
+    {
+      "symbol": "__gmp_asprintf",
+      "interface": "gmp_asprintf",
+      "contract": "https://gmplib.org/manual/Formatted-Output-Functions"
+    },
+    {
+      "symbol": "__gmp_vprintf",
+      "interface": "gmp_vprintf",
+      "contract": "https://gmplib.org/manual/Formatted-Output-Functions"
+    },
+    {
+      "symbol": "__gmp_vfprintf",
+      "interface": "gmp_vfprintf",
+      "contract": "https://gmplib.org/manual/Formatted-Output-Functions"
+    },
+    {
+      "symbol": "__gmp_vsprintf",
+      "interface": "gmp_vsprintf",
+      "contract": "https://gmplib.org/manual/Formatted-Output-Functions"
+    },
+    {
+      "symbol": "__gmp_vsnprintf",
+      "interface": "gmp_vsnprintf",
+      "contract": "https://gmplib.org/manual/Formatted-Output-Functions"
+    },
+    {
+      "symbol": "__gmp_vasprintf",
+      "interface": "gmp_vasprintf",
+      "contract": "https://gmplib.org/manual/Formatted-Output-Functions"
+    }
+  ]
+}
