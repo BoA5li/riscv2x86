@@ -79,7 +79,7 @@ def _archive_members(raw):
     return result
 
 
-def elf_symbols(raw):
+def elf_symbols(raw, *, include_local_functions=False):
     def chunk(offset, size):
         if offset < 0 or size < 0 or offset+size > len(raw):
             raise ValueError('DEPENDENCY_ELF_RANGE_INVALID')
@@ -109,8 +109,10 @@ def elf_symbols(raw):
                 raise ValueError('DEPENDENCY_ELF_SYMBOL_NAME_INVALID')
             label = names[name:names.index(b'\0', name)].decode('utf-8')
             binding = info >> 4
-            if not label or binding == 0: continue
-            if binding not in (1, 2, 10) or shndx == 0xffff:
+            local_function = (binding == 0 and include_local_functions
+                              and (info & 15) == 2 and shndx != 0)
+            if not label or (binding == 0 and not local_function): continue
+            if binding not in (0, 1, 2, 10) or shndx == 0xffff:
                 raise ValueError('DEPENDENCY_ELF_SYMBOL_BINDING_UNSUPPORTED')
             if 0 < shndx < 0xff00 and shndx >= count:
                 raise ValueError('DEPENDENCY_ELF_SYMBOL_SECTION_INVALID')
