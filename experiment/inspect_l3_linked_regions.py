@@ -79,8 +79,11 @@ def main():
                 machine = elf['machine']
                 if machine != link['machine'] or elf['elfType'] not in (2, 3):
                     raise ValueError('Linked image machine or ELF type differs')
-                if machine not in decoders:
-                    decoders[machine] = inventory.decoder(machine)
+                # JSON object keys are strings. Use the stored key type before
+                # sealing so sorting is identical after reading the report back.
+                decoder_key = str(machine)
+                if decoder_key not in decoders:
+                    decoders[decoder_key] = inventory.decoder(machine)
                 for name in sorted(requests[owner]):
                     key = d.identity({'image': image, 'function': name})
                     if key not in entries:
