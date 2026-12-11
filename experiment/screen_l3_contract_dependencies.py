@@ -20,7 +20,7 @@ j = batch.audit
 def object_graph(objects, roots, label_fields):
     """Follow all possible providers of named references, including weak ones."""
     providers = defaultdict(set)
-    definitions, undefined, labels = {}, {}, {}
+    definitions, local_functions, undefined, labels = {}, {}, {}, {}
     issues = []
     for label, raw in objects:
         identity = tuple(label[key] for key in label_fields)
@@ -28,15 +28,18 @@ def object_graph(objects, roots, label_fields):
             raise ValueError('Duplicate object identity in dependency universe')
         labels[identity] = label
         try:
-            elf = elf_symbols(raw)
+            elf = elf_symbols(raw, include_local_functions=True)
         except (ValueError, UnicodeError) as exc:
             issues.append({'object': label, 'reason': str(exc)})
             continue
         definitions[identity] = {symbol['name'] for symbol in elf['definitions']
-                                 if symbol['type'] == 2}
+                                 if symbol['type'] == 2 and symbol['binding'] != 0}
+        local_functions[identity] = {symbol['name'] for symbol in elf['definitions']
+                                     if symbol['type'] == 2 and symbol['binding'] == 0}
         undefined[identity] = {symbol['name'] for symbol in elf['undefined']}
         for symbol in elf['definitions']:
-            providers[symbol['name']].add(identity)
+            if symbol['binding'] != 0:
+                providers[symbol['name']].add(identity)
     traces = {}
     missing = set()
     ambiguous = set()
@@ -66,6 +69,7 @@ def object_graph(objects, roots, label_fields):
                     queue.append(key)
     return {
         'labels': labels, 'traces': traces, 'definitions': definitions,
+        'localFunctions': local_functions,
         'summary': {
             'objectCount': len(labels), 'inspectedObjects': len(definitions),
             'reachableObjectCount': len(traces), 'presentRoots': sorted(available),
@@ -78,16 +82,22 @@ def object_graph(objects, roots, label_fields):
 def candidate_path(graph, key, function):
     if key not in graph['definitions']:
         return {'status': 'candidate_object_unchecked'}
-    if function not in graph['definitions'][key]:
-        return {'status': 'candidate_function_definition_unconfirmed'}
+    form = 'source_binding_and_candidate_object_only'
+    if function in graph['definitions'][key]:
+        form = 'external_function_symbol'
+    elif function in graph['localFunctions'][key]:
+        form = 'local_function_symbol'
     if key not in graph['traces']:
-        return {'status': 'no_named_dependency_detected'}
+        if graph['summary']['objectIssues'] or graph['summary']['missingRoots']:
+            return {'status': 'named_dependency_universe_incomplete', 'functionEvidence': form}
+        return {'status': 'no_named_dependency_detected', 'functionEvidence': form}
     path = []
     while key is not None:
         via, parent = graph['traces'][key]
         path.append({'symbol': via, 'object': graph['labels'][key]})
         key = parent
-    return {'status': 'named_dependency_detected', 'path': list(reversed(path))}
+    return {'status': 'named_dependency_detected', 'functionEvidence': form,
+            'path': list(reversed(path))}
 
 
 def read_reference(ref):
@@ -160,6 +170,8 @@ def collect(inventory, qualification, roster, campaign, root_sources, roots, sou
         row = by_context[context]
         if row['status'] != VERIFIED:
             raise ValueError('Static candidate membership is not qualified')
+        if not {item['occurrenceIdentity'] for item in instances} <= set(row['occurrenceIdentities']):
+            raise ValueError('Static qualification does not cover the frozen instances')
         result = {}
         for side in ('source', 'target'):
             archive = unique([ref for ref in value[side]['inputs']
@@ -193,7 +205,8 @@ def collect(inventory, qualification, roster, campaign, root_sources, roots, sou
                                 ('subjectIdentity', 'contextIdentity', 'route', 'line', 'column')},
                               'disposition': disposition, 'sides': sides})
         groups.append({'sourceFile': group['sourceFile'], 'enclosingFunction': function,
-                       'source': group['source'], 'instances': instances})
+                       'source': group['source'], 'sourceExcerpt': group['sourceExcerpt'],
+                       'instances': instances})
     return {
         'scope': 'captured_named_object_dependencies_only',
         'closedIndirectCallGraph': False, 'qualificationModified': False,
@@ -204,6 +217,20 @@ def collect(inventory, qualification, roster, campaign, root_sources, roots, sou
     }
 
 
+def contract_review_queue(report):
+    groups = []
+    for group in report['groups']:
+        pending = [row for row in group['instances']
+                   if row['disposition'] == 'review_function_contract_and_indirect_scope']
+        if pending:
+            groups.append({
+                'sourceFile': group['sourceFile'], 'enclosingFunction': group['enclosingFunction'],
+                'subjectIdentities': sorted(row['subjectIdentity'] for row in pending),
+                'boundary': '', 'dimensions': {},
+            })
+    return {'reviewer': '', 'groups': groups}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--inventory', required=True, type=Path)
@@ -212,6 +239,7 @@ def main():
     parser.add_argument('--contract-root', action='append', required=True)
     parser.add_argument('--contract-evidence', action='append', required=True, type=Path)
     parser.add_argument('--output', required=True, type=Path)
+    parser.add_argument('--review-queue', type=Path)
     args = parser.parse_args()
     try:
         inv_ref, inv = j.frozen_input(args.inventory, j.INVENTORY, 'inventoryIdentity')
@@ -228,6 +256,12 @@ def main():
                          args.source_root.resolve(strict=True))
         d.verify_snapshots([inv_ref, qual_ref, roster_ref, roster['campaign'], *roots])
         j.write(args.output, dict(report, inventory=inv_ref, qualification=qual_ref))
+        if args.review_queue:
+            queue = contract_review_queue(report)
+            j.write(args.review_queue, queue)
+            print(json.dumps({'contractReviewGroups': len(queue['groups']),
+                              'contractReviewCandidates': sum(len(row['subjectIdentities'])
+                                                               for row in queue['groups'])}))
         print(json.dumps(report['summary']))
         print(args.output.resolve())
         return 0
