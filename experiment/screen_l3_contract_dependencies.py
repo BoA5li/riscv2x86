@@ -17,7 +17,7 @@ d = batch.audit.d
 j = batch.audit
 
 
-def object_graph(objects, roots, label_fields):
+def object_graph(objects, roots, label_fields, interfaces=()):
     """Follow all possible providers of named references, including weak ones."""
     providers = defaultdict(set)
     definitions, local_functions, undefined, labels = {}, {}, {}, {}
@@ -40,6 +40,27 @@ def object_graph(objects, roots, label_fields):
         for symbol in elf['definitions']:
             if symbol['binding'] != 0:
                 providers[symbol['name']].add(identity)
+    traces, available, missing, ambiguous = named_traces(providers, definitions, undefined, roots)
+    by_interface = {}
+    for symbol in sorted(interfaces):
+        paths, present, _, aliases = named_traces(providers, definitions, undefined, {symbol})
+        by_interface[symbol] = {'traces': paths, 'present': bool(present),
+                                'ambiguousSymbols': sorted(aliases)}
+    return {
+        'labels': labels, 'traces': traces, 'definitions': definitions,
+        'localFunctions': local_functions, 'interfaces': by_interface,
+        'summary': {
+            'objectCount': len(labels), 'inspectedObjects': len(definitions),
+            'reachableObjectCount': len(traces), 'presentRoots': sorted(available),
+            'missingRoots': sorted(roots - available), 'externalSymbols': sorted(missing),
+            'ambiguousSymbols': sorted(ambiguous), 'objectIssues': issues,
+            'interfaceRootsPresent': sorted(key for key, value in by_interface.items() if value['present']),
+            'interfaceRootsMissing': sorted(key for key, value in by_interface.items() if not value['present']),
+        },
+    }
+
+
+def named_traces(providers, definitions, undefined, roots):
     traces = {}
     missing = set()
     ambiguous = set()
@@ -67,16 +88,16 @@ def object_graph(objects, roots, label_fields):
                 if key not in traces:
                     traces[key] = (symbol, current)
                     queue.append(key)
-    return {
-        'labels': labels, 'traces': traces, 'definitions': definitions,
-        'localFunctions': local_functions,
-        'summary': {
-            'objectCount': len(labels), 'inspectedObjects': len(definitions),
-            'reachableObjectCount': len(traces), 'presentRoots': sorted(available),
-            'missingRoots': sorted(roots - available), 'externalSymbols': sorted(missing),
-            'ambiguousSymbols': sorted(ambiguous), 'objectIssues': issues,
-        },
-    }
+    return traces, available, missing, ambiguous
+
+
+def trace_path(labels, traces, key):
+    path = []
+    while key is not None:
+        via, parent = traces[key]
+        path.append({'symbol': via, 'object': labels[key]})
+        key = parent
+    return list(reversed(path))
 
 
 def candidate_path(graph, key, function):
@@ -91,13 +112,16 @@ def candidate_path(graph, key, function):
         if graph['summary']['objectIssues'] or graph['summary']['missingRoots']:
             return {'status': 'named_dependency_universe_incomplete', 'functionEvidence': form}
         return {'status': 'no_named_dependency_detected', 'functionEvidence': form}
-    path = []
-    while key is not None:
-        via, parent = graph['traces'][key]
-        path.append({'symbol': via, 'object': graph['labels'][key]})
-        key = parent
     return {'status': 'named_dependency_detected', 'functionEvidence': form,
-            'path': list(reversed(path))}
+            'path': trace_path(graph['labels'], graph['traces'], key)}
+
+
+def interface_references(graph, key):
+    return {
+        symbol: {'path': trace_path(graph['labels'], value['traces'], key),
+                 'ambiguousSymbols': value['ambiguousSymbols']}
+        for symbol, value in graph['interfaces'].items() if key in value['traces']
+    }
 
 
 def read_reference(ref):
@@ -107,7 +131,8 @@ def read_reference(ref):
     return content.raw
 
 
-def collect(inventory, qualification, roster, campaign, root_sources, roots, source_root):
+def collect(inventory, qualification, roster, campaign, root_sources, roots, source_root,
+            interfaces=()):
     pending, ungrouped = batch.pending_groups(inventory, qualification, source_root)
     tasks = j.index(roster['contexts'], lambda row: row['contextIdentity'])
     campaign_contexts = j.index(campaign['contexts'], lambda row: row['contextIdentity'])
@@ -118,7 +143,7 @@ def collect(inventory, qualification, roster, campaign, root_sources, roots, sou
         action = binding.capture_actions(campaign, side, {identity})[identity]
         link = d.captured_link(action)
         inputs = [(ref, read_reference(ref)) for ref in link['inputs']]
-        graph = object_graph(inputs, roots, ('argumentIndex', 'digest'))
+        graph = object_graph(inputs, roots, ('argumentIndex', 'digest'), interfaces)
         key = f'shared:{side}:{identity}'
         profiles[key] = {'library': link['originalOutput'], **graph['summary']}
         return key, graph
@@ -129,7 +154,7 @@ def collect(inventory, qualification, roster, campaign, root_sources, roots, sou
         members = archive_members(read_reference(ref), readonly=True)
         inputs = [({'name': item['name'], 'offset': item['headerOffset'],
                     'digest': item['digest']}, item['bytes']) for item in members]
-        graph = object_graph(inputs, roots, ('offset', 'digest'))
+        graph = object_graph(inputs, roots, ('offset', 'digest'), interfaces)
         key = f'archive:{digest}:{path}'
         profiles[key] = {'archive': ref, **graph['summary']}
         return key, graph
@@ -188,7 +213,8 @@ def collect(inventory, qualification, roster, campaign, root_sources, roots, sou
         instances = []
         for item in group['candidates']:
             try:
-                sides = {side: dict(candidate_path(graph, key, function), profile=profile)
+                sides = {side: dict(candidate_path(graph, key, function), profile=profile,
+                                    upstreamInterfaces=interface_references(graph, key))
                          for side, (profile, graph, key) in
                          context_sides(item['route'], item['contextIdentity']).items()}
             except (KeyError, ValueError, OSError, TypeError) as exc:
@@ -217,6 +243,68 @@ def collect(inventory, qualification, roster, campaign, root_sources, roots, sou
     }
 
 
+def upstream_interface_map(report, catalog):
+    inverse = {symbol: [] for symbol in catalog}
+    group_rows = []
+    totals = Counter()
+    for group in report['groups']:
+        counts = Counter()
+        by_instance = []
+        signatures = set()
+        group_key = {key: group[key] for key in ('sourceFile', 'enclosingFunction')}
+        for row in group['instances']:
+            source = set(row['sides'].get('source', {}).get('upstreamInterfaces', ()))
+            target = set(row['sides'].get('target', {}).get('upstreamInterfaces', ()))
+            if set(row['sides']) != {'source', 'target'} or any(
+                    side['status'] in ('candidate_object_unchecked', 'named_dependency_universe_incomplete')
+                    for side in row['sides'].values()):
+                status = 'route_or_graph_gap'
+            elif source != target:
+                status = 'asymmetric_interface_candidates'
+            elif not source:
+                status = 'no_catalogued_interface_candidate'
+            elif len(source) > 1:
+                status = 'multiple_paired_interface_candidates'
+            else:
+                status = 'one_paired_interface_candidate'
+            signatures.add((tuple(sorted(source)), tuple(sorted(target)), status))
+            counts[status] += 1
+            by_instance.append({**{key: row[key] for key in
+                                  ('subjectIdentity', 'contextIdentity', 'route')},
+                                'status': status, 'sourceInterfaces': sorted(source),
+                                'targetInterfaces': sorted(target)})
+        for symbol in sorted({key for row in by_instance
+                              for side in ('sourceInterfaces', 'targetInterfaces') for key in row[side]}):
+            hits = [row for row in by_instance
+                    if symbol in row['sourceInterfaces'] or symbol in row['targetInterfaces']]
+            inverse[symbol].append({**group_key, 'candidateCount': len(hits),
+                                    'pairedCount': sum(symbol in row['sourceInterfaces']
+                                                       and symbol in row['targetInterfaces']
+                                                       for row in hits)})
+        totals.update(counts)
+        group_rows.append(dict(group_key, statusCounts=dict(counts),
+                               contextDependent=len(signatures) > 1, instances=by_instance))
+    return {
+        'scope': 'catalogued_interface_candidates_in_captured_named_object_dependencies',
+        'qualificationModified': False, 'functionLevelCallGraphProven': False,
+        'summary': {'groups': len(group_rows), 'candidates': sum(totals.values()),
+                    'ungrouped': len(report['ungrouped']), 'byStatus': dict(totals),
+                    'groupsWithContextDifferences': sum(row['contextDependent'] for row in group_rows)},
+        'interfaces': [{**catalog[symbol], 'groups': inverse[symbol]} for symbol in sorted(catalog)],
+        'groups': group_rows, 'ungrouped': report['ungrouped'],
+    }
+
+
+def load_catalog(ref):
+    value = d.strict_json(read_reference(ref))
+    entries = j.index(value['interfaces'], lambda item: item['symbol'])
+    if (not entries or any(not all(isinstance(item.get(key), str) and item[key].strip()
+                                  for key in ('symbol', 'interface', 'contract'))
+                           for item in entries.values())):
+        raise ValueError('Interface catalogue needs symbols, names and contract references')
+    return entries
+
+
 def contract_review_queue(report):
     groups = []
     for group in report['groups']:
@@ -240,8 +328,12 @@ def main():
     parser.add_argument('--contract-evidence', action='append', required=True, type=Path)
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--review-queue', type=Path)
+    parser.add_argument('--interface-catalog', type=Path)
+    parser.add_argument('--interface-map', type=Path)
     args = parser.parse_args()
     try:
+        if bool(args.interface_catalog) != bool(args.interface_map):
+            raise ValueError('Supply --interface-catalog and --interface-map together')
         inv_ref, inv = j.frozen_input(args.inventory, j.INVENTORY, 'inventoryIdentity')
         qual_ref, qual = j.frozen_input(args.qualification, j.RESULT, 'qualificationIdentity')
         if qual['inventory'] != inv_ref:
@@ -251,11 +343,19 @@ def main():
             raise ValueError('Roster changed')
         campaign = d.strict_json(read_reference(roster['campaign']))
         d.checked(campaign, 'qualificationIdentity')
+        catalog_ref = d.snapshot(args.interface_catalog) if args.interface_catalog else None
+        interfaces = load_catalog(catalog_ref) if catalog_ref else {}
         roots = [d.snapshot(path) for path in args.contract_evidence]
         report = collect(inv, qual, roster, campaign, roots, set(args.contract_root),
-                         args.source_root.resolve(strict=True))
-        d.verify_snapshots([inv_ref, qual_ref, roster_ref, roster['campaign'], *roots])
+                         args.source_root.resolve(strict=True), interfaces)
+        d.verify_snapshots([inv_ref, qual_ref, roster_ref, roster['campaign'], *roots,
+                            *([catalog_ref] if catalog_ref else [])])
         j.write(args.output, dict(report, inventory=inv_ref, qualification=qual_ref))
+        if args.interface_map:
+            mapping = upstream_interface_map(report, interfaces)
+            j.write(args.interface_map, dict(mapping, inventory=inv_ref, qualification=qual_ref,
+                                             catalog=catalog_ref, evidence=d.snapshot(args.output)))
+            print(json.dumps({'upstreamInterfaceMap': mapping['summary']}))
         if args.review_queue:
             queue = contract_review_queue(report)
             j.write(args.review_queue, queue)
