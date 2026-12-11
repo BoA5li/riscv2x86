@@ -1,0 +1,106 @@
+{
+  "schemaVersion": "riscv2x86.l3-association-review.v1",
+  "reviewer": "GMP secure arithmetic association review",
+  "impactEvidenceIdentity": "sha256:85faea4e42923ce016dc79e217166c7fc0a1279ac5a97b8c4186757dcb17a0de",
+  "machineImpactEvidenceIdentity": "sha256:6c2d37d384531c01168a6ea6099ac152f79220be9906ed432200b7c6cd23a50c",
+  "groups": [
+    {
+      "groupIdentity": "sha256:f2e57f2c50f28445cfcdb5b2db2dfa263203322a9eb9fa23f97f19fcb6c558ae",
+      "subjectIdentities": [
+        "sha256:45a3e0e45ae1e5da5e51b1508366c7f84b998617acffac4d1edd8003e1c4b8f8",
+        "sha256:4f559aafa4c3b001704b1cea11f4db0b91e852370074b3b21d3fa0a7b6315560"
+      ],
+      "dimension": "cache_model",
+      "pathBasis": "The reviewed secure division boundary includes this remainder or quotient-and-remainder routine as recorded in the cache obligation.",
+      "relations": [
+        {
+          "kind": "data_flow",
+          "basis": "In each paired function, both translated multiply-high results feed the multiplier argument of submul_1 in the secure division update. This links the edits to protected processing without asserting a changed address or access trace."
+        }
+      ]
+    },
+    {
+      "groupIdentity": "sha256:c37e2d3937090727b2935b41435f75c661f21dec23be844fb1103c1373e01e32",
+      "subjectIdentities": [
+        "sha256:56d041533146323b8fc78e6b513640e0b388550a27c7b61ccbf6e078ac6e383b",
+        "sha256:a2a318d18aab11a729dafcf90cc5acc6e659af416e77921df951927366e852c6"
+      ],
+      "dimension": "cache_model",
+      "pathBasis": "The reviewed secure modular exponentiation boundary includes this square routine through the paired caller-relocation and build binding recorded in the cache obligation.",
+      "relations": [
+        {
+          "kind": "call",
+          "basis": "The paired route resolves the secure exponentiation square call to the candidate implementation."
+        },
+        {
+          "kind": "data_flow",
+          "basis": "The translated high half of the product is stored into the square result consumed by the secure exponentiation computation."
+        }
+      ]
+    },
+    {
+      "groupIdentity": "sha256:585c49e583173eb211fc75a1f96a2a721554f54f580e6b5010b12d14f4fe9c34",
+      "subjectIdentities": [
+        "sha256:e22cbbc754942f1cb28d49b3e45f2b25500a866638569a12da530d97abfe95eb",
+        "sha256:8fe0b59a9e0e503070e8575244d126f5f2c29b6e2d97e82b881d5ac9e2ce1e96"
+      ],
+      "dimension": "cache_model",
+      "pathBasis": "The reviewed secure division boundary includes this remainder or quotient-and-remainder routine as recorded in the cache obligation.",
+      "relations": [
+        {
+          "kind": "data_flow",
+          "basis": "In each paired function, both translated multiply-high results feed the multiplier argument of submul_1 in the secure division update. This links the edits to protected processing without asserting a changed address or access trace."
+        }
+      ]
+    },
+    {
+      "groupIdentity": "sha256:662fe2b32b6c1932b1e6dcaf609ddbbc90709f79b4ae8aac5d66c34cc1f31d0f",
+      "subjectIdentities": [
+        "sha256:b375d0dc7260b5bcfc42b3caf5350d71d3de87d75b03ecd79a7c1faf228a48f0",
+        "sha256:c0bd537e623cc1572c21bc795ac1cff71d9e1776aee0a7659849e4578ccc94f5"
+      ],
+      "dimension": "cache_model",
+      "pathBasis": "The reviewed secure division boundary includes this remainder or quotient-and-remainder routine as recorded in the cache obligation.",
+      "relations": [
+        {
+          "kind": "data_flow",
+          "basis": "In each paired function, both translated multiply-high results feed the multiplier argument of submul_1 in the secure division update. This links the edits to protected processing without asserting a changed address or access trace."
+        }
+      ]
+    },
+    {
+      "groupIdentity": "sha256:5de73aec242b6151d7d03a32a684a11b84ed4c7b6c757e9ecfae6c5729dce709",
+      "subjectIdentities": [
+        "sha256:53e7004bd35876fee1d21e99a2e422ca2342eb8676f65df4465a8ebed2969992",
+        "sha256:4762eca2a585bb4d9f63d273124167a08f40f1f6dafd15b666110f79d8c9bd0b"
+      ],
+      "dimension": "cache_model",
+      "pathBasis": "The reviewed secure modular exponentiation boundary includes this square routine through the paired caller-relocation and build binding recorded in the cache obligation.",
+      "relations": [
+        {
+          "kind": "call",
+          "basis": "The paired route resolves the secure exponentiation square call to the candidate implementation."
+        },
+        {
+          "kind": "data_flow",
+          "basis": "The translated high half of the product is stored into the square result consumed by the secure exponentiation computation."
+        }
+      ]
+    },
+    {
+      "groupIdentity": "sha256:d7b449b6d453e38f84365b86972f61a4308a86d6ceb8ca9f24107bc81e310e01",
+      "subjectIdentities": [
+        "sha256:28bfba79de0636fd447287093a757fad38c1ac2465850d67192ccde6f6ff5102",
+        "sha256:1b8f69262771feff1b465336d8e58ce4c7883f2050c63efdb779d914bb8b5eae"
+      ],
+      "dimension": "cache_model",
+      "pathBasis": "The reviewed secure division boundary includes this remainder or quotient-and-remainder routine as recorded in the cache obligation.",
+      "relations": [
+        {
+          "kind": "data_flow",
+          "basis": "In each paired function, both translated multiply-high results feed the multiplier argument of submul_1 in the secure division update. This links the edits to protected processing without asserting a changed address or access trace."
+        }
+      ]
+    }
+  ]
+}
