@@ -14,10 +14,12 @@ from .l2_evidence_closure import (L2DimensionEvidence,provider_evidence_fields,
 from .translation_validation import ValidationLayerResult,ValidationLevel
 from .validation_status import ValidationStatus,PreservationMode
 
+from .atomic_extrema import EXTREMA_CONTRACTS, extrema_result
+
 DIMENSIONS=(L2Dimension.ATOMIC_MEMORY_ORDER,L2Dimension.LOGICAL_OPERANDS,
             L2Dimension.MEMORY_EFFECTS,L2Dimension.SHELL_SEMANTICS)
 VALUES=(0,1,0xffffffffffffffff,0x7fffffff,0x80000000,0xffffffff,0x7fffffffffffffff,0x8000000000000000)
-BUILTINS={'fetch_add':'c.builtin.atomic-fetch-add.u32-u64.v2',
+BUILTINS={**EXTREMA_CONTRACTS,'fetch_add':'c.builtin.atomic-fetch-add.u32-u64.v2',
     'fetch_and':'c.builtin.atomic-fetch-and.u32-u64.v2','fetch_or':'c.builtin.atomic-fetch-or.u32-u64.v2',
     'fetch_xor':'c.builtin.atomic-fetch-xor.u32-u64.v2','exchange':'c.builtin.atomic-exchange.u32-u64.v2'}
 
@@ -99,6 +101,8 @@ def atomic_events(stdout,atom):
         if 'observed_return_role' in atom:
             from .lrsc_semantics import stored_result
             expected=stored_result(operation,old,input_value,width)
+        elif operation in EXTREMA_CONTRACTS:
+            expected=extrema_result(operation,old,input_value,width)
         else:
             from .l3_atomic_semantics import result
             expected=result(operation,old,input_value,width)

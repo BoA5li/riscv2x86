@@ -217,6 +217,7 @@ class AtomicOperationFacts(_AuthorityPayload):
             invalid.append("wraparound_width_bits")
         if self.arithmetic_relation is not None and self.arithmetic_relation not in {
             "exchange", "add_mod_2n", "and_bits", "or_bits", "xor_bits",
+            "signed_min", "signed_max", "unsigned_min", "unsigned_max",
             "compare_exchange",
         }:
             invalid.append("arithmetic_relation")

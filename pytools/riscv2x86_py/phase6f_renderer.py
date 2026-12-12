@@ -527,7 +527,17 @@ def _render_contract(request: Phase6FRenderRequest, contract: RendererContract) 
                     return _failure(request,RenderReasonCode.CONSTRAINT_CONTRACT_INCONSISTENT,internal=True)
         if type(p.compiler_barrier_shell) is not bool or atomic_kind != p.compiler_barrier_shell:
             return _failure(request,RenderReasonCode.CONSTRAINT_CONTRACT_INCONSISTENT,internal=True)
-        if p.compiler_barrier_shell:
+        from .atomic_extrema import COMPARE_EXCHANGE, EXTREMA_CONTRACTS, render_retry
+        if atomic_contract is not None and atomic_contract.semantic_contract_id in EXTREMA_CONTRACTS.values():
+            from .phase6f_contract_registry import _atomic_public_builtin_recipe
+            expected = _atomic_public_builtin_recipe(a)
+            if (expected is None or p != expected[1] or p.builtin_identifier != COMPARE_EXCHANGE
+                    or len(args) != 3):
+                return _failure(request, RenderReasonCode.CONSTRAINT_CONTRACT_INCONSISTENT, internal=True)
+            text = render_retry(atomic_contract, args[0], args[1], result, args[2])
+            if text is None:
+                return _failure(request, RenderReasonCode.CONSTRAINT_CONTRACT_INCONSISTENT, internal=True)
+        elif p.compiler_barrier_shell:
             text = '{ __atomic_signal_fence(__ATOMIC_SEQ_CST); ' + text + ' __atomic_signal_fence(__ATOMIC_SEQ_CST); }'
         return RenderedReplacement(RenderedReplacementKind.C_BUILTIN, p, text, (), a.source_model_id, a.plan.plan_id, ctx.renderer_id, ctx.renderer_version)
     if kind is RendererContractKind.HELPER_CALL and isinstance(p, HelperCallRecipe):

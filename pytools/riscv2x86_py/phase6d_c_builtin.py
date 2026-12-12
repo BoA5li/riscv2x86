@@ -26,6 +26,15 @@ def prove(r):
                 c.memory_constraint.required_atomic_width_bits != atom.width_bits or
                 c.memory_constraint.required_alignment_bytes != atom.alignment_bytes):
             return reject(r, SemanticProofReasonCode.ATOMIC_UNPRESERVED)
+        from .atomic_extrema import COMPARE_EXCHANGE, EXTREMA_CONTRACTS, EXTREMA_RELATIONS
+        if atom.rmw_operation is not None and atom.rmw_operation.value in EXTREMA_RELATIONS:
+            operation = atom.rmw_operation.value
+            if (contract.failure_ordering != "relaxed"
+                    or getattr(c.memory_constraint.atomic_failure_ordering, "value", None) != "relaxed"
+                    or contract.builtin_identifier != COMPARE_EXCHANGE
+                    or contract.semantic_contract_id != EXTREMA_CONTRACTS[operation]
+                    or contract.arithmetic_relation != EXTREMA_RELATIONS[operation]):
+                return reject(r, SemanticProofReasonCode.ATOMIC_UNPRESERVED)
         if atom.register_width_bits and atom.register_width_bits!=s.xlen:
             return reject(r,SemanticProofReasonCode.BINDING_UNSAFE)
         if atom.kind.value=='read_modify_write':

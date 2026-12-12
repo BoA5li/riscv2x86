@@ -3778,6 +3778,7 @@ def _translate_phase6_proof_pipeline(
     if not isinstance(selection_policy, Phase6ESelectionPolicy):
         return _unsupported(context, reason="selection policy is invalid", reason_code="TR_INVALID_PHASE6E_SELECTION_POLICY")
 
+    from .atomic_extrema import EXTREMA_CONTRACTS
     catalog = target_semantic_catalog or TargetSemanticCatalog(
         supported_plan_kinds=frozenset(TargetLoweringKind),
         semantic_contract_ids=frozenset({
@@ -3807,6 +3808,7 @@ def _translate_phase6_proof_pipeline(
             "c.builtin.atomic-fetch-or.u32-u64.v2",
             "c.builtin.atomic-fetch-xor.u32-u64.v2",
             "c.builtin.atomic-exchange.u32-u64.v2",
+            *EXTREMA_CONTRACTS.values(),
             "c.builtin.atomic-signal-fence.compiler-barrier.seq-cst.v1",
             "x86.gnu-att.lrsc.locked-cas.multi-output.v1",
             "x86.gnu-att.atomic.lock-xadd.u32-u64.seq-cst.v1",

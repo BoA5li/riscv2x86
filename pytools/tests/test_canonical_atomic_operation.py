@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import pytest
 
 from riscv2x86_py.atomic_metadata_ingress import decode_atomic_operation
-from riscv2x86_py.cfg import CFGResult
+from riscv2x86_py.cfg import CFGResult, build_cfg_from_blocks
 from riscv2x86_py.candidate_plans import generate_candidate_plans
 from riscv2x86_py.pcode_ir import CanonicalAtomicOperation, from_lifted
 from riscv2x86_py.phase6c_constraints import TargetEnvironment, derive_target_constraints
@@ -72,41 +72,68 @@ def test_non_atomic_pcode_shape_cannot_claim_atomicity():
     assert summary.has_return is None
 
 
-def _atomic_model(*, alignment=8, target_feature=True):
+def _atomic_model(*, alignment=8, target_feature=True, funct5=0, width=64, aq=True, rl=True, discard=False):
     address = SimpleNamespace(space="register", offset=11, size=8, name="a1")
     value = SimpleNamespace(space="register", offset=10, size=8, name="a0")
+    from riscv2x86_py.atomic_extrema import EXTREMA_RELATIONS
+
+    decoded = decode_atomic_operation(
+        _amo_word(funct5=funct5, width=width, aq=aq, rl=rl, rd=0 if discard else 10).to_bytes(4, "little"), xlen_bits=64)
+    relation = EXTREMA_RELATIONS.get(decoded.operation_kind, "add_mod_2n")
     class Insn:
         addr = 0
         size = 4
         asm_mnem = "diagnostic-only"
         asm_body = ""
-        atomic_operation = decode_atomic_operation(
-            _amo_word(aq=True, rl=True).to_bytes(4, "little"), xlen_bits=64,
-        )
+        atomic_operation = decoded
         raw_ops = [
             SimpleNamespace(opcode="LOAD", inputs=[SimpleNamespace(space="const", offset=0, size=8, name=""), address], output=value),
             SimpleNamespace(opcode="INT_ADD", inputs=[value, value], output=value),
             SimpleNamespace(opcode="STORE", inputs=[SimpleNamespace(space="const", offset=0, size=8, name=""), address, value], output=None),
         ]
-    blocks, summary = from_lifted([Insn()])
+    if funct5:
+        import pypcode
+        from riscv2x86_py.ghidra_pythonrun_bridge import PythonRunRegisterNameResolver
+        from riscv2x86_py.lift import lift
+
+        context = pypcode.Context("RISCV:LE:64:default")
+        registers = {("register", context.registers[name].offset, size): name
+                     for name in ("a0", "a1") for size in (4, 8)}
+        encoded = _amo_word(funct5=funct5, width=width, aq=aq, rl=rl, rd=0 if discard else 10).to_bytes(4, "little")
+        lifted = lift(encoded, xlen=64, register_name_resolver=PythonRunRegisterNameResolver(registers),
+                      require_authoritative_register_names=True)
+        assert lifted.ok, lifted.error
+        blocks, summary = from_lifted(lifted.insns)
+    else:
+        blocks, summary = from_lifted([Insn()])
     fragment = AsmFragment(
         rawAsmText="opaque diagnostic text", isVolatile=True, clobbers=["memory", "cc"],
         outputs=[AsmOperand(constraint="+r", exprText="old", isOutput=True)],
         inputs=[AsmOperand(constraint="r", exprText="ptr", isOutput=False)],
     )
+    if funct5:
+        from .test_native_instance_binding import example
+        _, report, _ = example()
+        type_facts = report["findings"][0]["fragment"]["outputs"][0]["compilerType"]
+        if discard:
+            fragment.outputs.clear()
+            fragment.inputs.insert(0, AsmOperand(constraint="r", exprText="old", compilerType=type_facts))
+        else:
+            fragment.outputs[0].compilerType = type_facts
     facts = TranslationRuntimeFacts(
         rv_to_operand_index={"a0": 0, "a1": 1},
         operand_width_bits={0: 64, 1: 64},
         atomic_memory_objects={1: AtomicMemoryObjectRuntimeFact(
             "parameter-object:ptr", "riscv.default-data-address-space", alignment,
-            "uint64_t", "authority:test-atomic", "fetch_add", "add_mod_2n", 64,
-            ("before:release", "after:acquire"),
+            f"uint{width}_t", "authority:test-atomic", decoded.operation_kind, relation, width,
+            (f"before:{decoded.ordering_before}", f"after:{decoded.ordering_after}"),
             "effect:atomic-read", "effect:atomic-write",
             "effect:address-space-relation",
         )},
     )
     return build_source_semantic_model(
-        fragment=fragment, blocks=blocks, cfg=CFGResult(ok=True), summary=summary,
+        fragment=fragment, blocks=blocks, cfg=build_cfg_from_blocks(blocks) if funct5 else CFGResult(ok=True),
+        summary=summary,
         xlen=64, runtime_facts=facts,
     )
 

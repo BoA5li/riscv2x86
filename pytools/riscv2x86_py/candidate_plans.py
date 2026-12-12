@@ -732,8 +732,9 @@ def _generate_atomic_candidates(
         ),
     ]
 
+    from .atomic_extrema import EXTREMA_RELATIONS
     for rank, operation in enumerate(
-        ("fetch_add", "fetch_and", "fetch_or", "fetch_xor", "exchange"),
+        ("fetch_add", "fetch_and", "fetch_or", "fetch_xor", "exchange", *EXTREMA_RELATIONS),
         start=12,
     ):
         candidates.append(_plan(

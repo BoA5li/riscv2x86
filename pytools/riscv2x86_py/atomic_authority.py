@@ -207,7 +207,9 @@ def atomic_runtime_object_from_compiler_authority(
         objects, declaration=declaration, source_digest=source_digest, width_bits=width_bits)
     alignment = memory_object["provenAlignmentBytes"]
     operation_kind = getattr(atomic_operation, "operation_kind", "")
+    from .atomic_extrema import EXTREMA_RELATIONS
     arithmetic = {
+        **EXTREMA_RELATIONS,
         "exchange": "exchange", "fetch_add": "add_mod_2n",
         "fetch_and": "and_bits", "fetch_or": "or_bits",
         "fetch_xor": "xor_bits",
@@ -306,7 +308,9 @@ def atomic_runtime_objects_from_bundle(
     index = payload.address_operand_index
     if index not in operand_indexes or payload.address_node_id != f"operand:{index}":
         raise SemanticAuthorityError("atomic address operand authority mismatch")
+    from .atomic_extrema import EXTREMA_RELATIONS
     expected_relation = {
+        **EXTREMA_RELATIONS,
         "exchange": "exchange", "fetch_add": "add_mod_2n",
         "fetch_and": "and_bits", "fetch_or": "or_bits",
         "fetch_xor": "xor_bits", "compare_exchange": "compare_exchange",

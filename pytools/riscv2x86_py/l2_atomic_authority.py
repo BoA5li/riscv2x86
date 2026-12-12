@@ -5,6 +5,8 @@ from collections.abc import Mapping
 from .compiler_value_flow import identity
 from .l2_effect_proof import effect_proof_facts_from_dict
 
+from .atomic_extrema import EXTREMA_RELATIONS
+
 SCHEMA='riscv2x86.l2-atomic-proof-facts.v2'
 
 
@@ -50,7 +52,9 @@ def validate_atomic_proof_facts(raw,approval,fragment_id):
     if (not isinstance(atom,Mapping) or atom.get('complete') is not True
             or atom.get('kind')!='read_modify_write' or atom.get('width_bits') not in {32,64}
             or atom.get('result_semantics') not in {'old_value','none'}
-            or atom.get('rmw_operation') not in {'fetch_add','fetch_and','fetch_or','fetch_xor','exchange'}
+            or atom.get('rmw_operation') not in {'fetch_add','fetch_and','fetch_or','fetch_xor','exchange', *EXTREMA_RELATIONS}
+            or (atom.get('rmw_operation') in EXTREMA_RELATIONS
+                and atom.get('arithmetic_relation') != EXTREMA_RELATIONS[atom['rmw_operation']])
             or not atom.get('authority_identity') or not atom.get('memory_object_identity')
             or atom.get('wraparound_width_bits')!=atom['width_bits']):
         raise ValueError('L2_ATOMIC_OPERATION_CONTRACT_INVALID')

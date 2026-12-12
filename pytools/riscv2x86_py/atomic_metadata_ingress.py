@@ -31,7 +31,10 @@ class DecodedAtomicOperation:
     result_extension: str = ""
 
 
+from .atomic_extrema import EXTREMA_ENCODINGS
+
 _RMW_KIND = {
+    **EXTREMA_ENCODINGS,
     0b00001: "exchange",
     0b00000: "fetch_add",
     0b00100: "fetch_xor",
@@ -59,7 +62,7 @@ def decode_atomic_operation(machine_bytes: bytes, *, xlen_bits: int) -> DecodedA
         return None
     operation_kind = _RMW_KIND.get((word >> 27) & 0x1f)
     if operation_kind is None:
-        # LR/SC, min/max and CAS-like sequences need their own typed contract.
+        # LR/SC and CAS-like sequences need their own typed contract.
         return None
     rd, rs1, rs2 = (word >> 7) & 0x1f, (word >> 15) & 0x1f, (word >> 20) & 0x1f
     aq, rl = bool(word & (1 << 26)), bool(word & (1 << 25))

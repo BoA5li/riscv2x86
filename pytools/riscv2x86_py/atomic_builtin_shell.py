@@ -5,9 +5,11 @@ from .compiler_operand_type import compiler_operand_type_from_dict
 from .l2_atomic_authority import validate_atomic_proof_facts
 from .l2_effect_proof import effect_proof_facts_from_dict
 
+from .atomic_extrema import EXTREMA_CONTRACTS
+
 SCHEMA='riscv2x86.atomic-builtin-shell.v1'
 SEMANTICS={f'c.builtin.atomic-{name}.u32-u64.v2' for name in
-           ('fetch-add','fetch-and','fetch-or','fetch-xor','exchange')}
+           ('fetch-add','fetch-and','fetch-or','fetch-xor','exchange')} | set(EXTREMA_CONTRACTS.values())
 
 
 def fnv(text):

@@ -1166,6 +1166,14 @@ def build_source_semantic_model(
         runtime_status = replace(runtime_status,
                                  rv_to_operand_index=MappingProxyType(canonical_bindings))
 
+    from .atomic_extrema import has_closed_lifter_branch
+    if has_closed_lifter_branch(blocks, summary.atomic_semantics):
+        summary = replace(
+            summary, has_branch=False, has_return=False, has_tail_call=False,
+            has_indirect_control_flow=False, has_timing_source=False,
+            has_cache_operation=False, has_speculation_control=False,
+        )
+
     control_flow = _build_control_flow_model(
         shell=shell,
         blocks=blocks,
@@ -3274,6 +3282,10 @@ class SourceAtomicRmwOperation(str, Enum):
     FETCH_OR = "fetch_or"
     FETCH_AND = "fetch_and"
     FETCH_XOR = "fetch_xor"
+    FETCH_MIN = "fetch_min"
+    FETCH_MAX = "fetch_max"
+    FETCH_MINU = "fetch_minu"
+    FETCH_MAXU = "fetch_maxu"
     EXCHANGE = "exchange"
 
 
@@ -3824,6 +3836,7 @@ class SourceAtomicOperationModel:
             raise ValueError("invalid atomic result_semantics")
         if self.arithmetic_relation is not None and self.arithmetic_relation not in {
             "exchange", "add_mod_2n", "and_bits", "or_bits", "xor_bits",
+            "signed_min", "signed_max", "unsigned_min", "unsigned_max",
             "compare_exchange",
         }:
             raise ValueError("invalid atomic arithmetic relation")
@@ -6090,6 +6103,10 @@ def _build_atomic_operation_model(
         "fetch_and": SourceAtomicRmwOperation.FETCH_AND,
         "fetch_or": SourceAtomicRmwOperation.FETCH_OR,
         "fetch_xor": SourceAtomicRmwOperation.FETCH_XOR,
+        "fetch_min": SourceAtomicRmwOperation.FETCH_MIN,
+        "fetch_max": SourceAtomicRmwOperation.FETCH_MAX,
+        "fetch_minu": SourceAtomicRmwOperation.FETCH_MINU,
+        "fetch_maxu": SourceAtomicRmwOperation.FETCH_MAXU,
     }
     rmw_operation = operation_map.get(
         getattr(structured_atomic, "operation_kind", None)
@@ -6132,7 +6149,9 @@ def _build_atomic_operation_model(
         ("atomic.compare-exchange-requires-lrsc-sequence-authority",)
         if operation_name == "compare_exchange" else ()
     )
+    from .atomic_extrema import EXTREMA_RELATIONS
     expected_relation = {
+        **EXTREMA_RELATIONS,
         "exchange": "exchange", "fetch_add": "add_mod_2n",
         "fetch_and": "and_bits", "fetch_or": "or_bits",
         "fetch_xor": "xor_bits",

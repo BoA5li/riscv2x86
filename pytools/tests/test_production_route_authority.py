@@ -123,6 +123,25 @@ def test_compiler_decoder_join_materializes_atomic_object_without_guessing_text(
     assert result[1].address_space_relation_identity
 
 
+@pytest.mark.parametrize(("kind", "relation"), [
+    ("fetch_min", "signed_min"), ("fetch_max", "signed_max"),
+    ("fetch_minu", "unsigned_min"), ("fetch_maxu", "unsigned_max"),
+])
+def test_extrema_compiler_decoder_join_keeps_signedness(kind, relation):
+    atomic = _atomic()
+    atomic.operation_kind = kind
+    authority = _compiler_authority()
+    runtime = TranslationRuntimeFacts(rv_to_operand_index={"a0": 0, "a1": 1},
+                                      operand_width_bits={0: 64, 1: 64})
+    result = atomic_runtime_object_from_compiler_authority(
+        authority, fragment_id="source.c:7:3", source_digest=authority["sourceDigest"],
+        begin_offset=100, end_offset=140, runtime_facts=runtime,
+        atomic_operation=atomic,
+    )
+    assert result[1].operation_kind == kind
+    assert result[1].arithmetic_relation == relation
+
+
 @pytest.mark.parametrize("mutation", ["wrong-range", "not-pointer", "unaligned"])
 def test_compiler_decoder_join_fails_closed_on_unproved_object_binding(mutation):
     authority = _compiler_authority(carrier_kind=(

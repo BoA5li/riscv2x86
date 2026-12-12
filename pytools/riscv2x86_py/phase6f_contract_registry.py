@@ -928,7 +928,9 @@ _ORDER_CONSTANTS = {
 
 def _atomic_public_builtin_recipe(approved: ApprovedTargetLoweringPlan):
     """Render only a fully derived public __atomic contract."""
+    from .atomic_extrema import COMPARE_EXCHANGE, EXTREMA_CONTRACTS, EXTREMA_RELATIONS
     rmw_ids = {
+        *EXTREMA_CONTRACTS.values(),
         "c.builtin.atomic-fetch-add.u32-u64.v2",
         "c.builtin.atomic-fetch-and.u32-u64.v2",
         "c.builtin.atomic-fetch-or.u32-u64.v2",
@@ -946,7 +948,7 @@ def _atomic_public_builtin_recipe(approved: ApprovedTargetLoweringPlan):
     if (contract.builtin_identifier not in {
             "__atomic_load_n", "__atomic_store_n", "__atomic_fetch_add",
             "__atomic_fetch_and", "__atomic_fetch_or", "__atomic_fetch_xor",
-            "__atomic_exchange_n"} or
+            "__atomic_exchange_n", COMPARE_EXCHANGE} or
             contract.width_bits not in {32, 64} or
             contract.alignment_bytes is None or
             contract.alignment_bytes < contract.width_bits // 8 or
@@ -956,7 +958,7 @@ def _atomic_public_builtin_recipe(approved: ApprovedTargetLoweringPlan):
             not contract.authority_identity or
             contract.wraparound_width_bits != contract.width_bits or
             contract.arithmetic_relation not in {
-                "exchange", "add_mod_2n", "and_bits", "or_bits", "xor_bits"
+                "exchange", "add_mod_2n", "and_bits", "or_bits", "xor_bits", *EXTREMA_RELATIONS.values()
             } or
             not memory.requires_atomic_ordering or
             not memory.requires_compiler_barrier or
@@ -965,6 +967,14 @@ def _atomic_public_builtin_recipe(approved: ApprovedTargetLoweringPlan):
             memory.required_atomic_width_bits != contract.width_bits or
             memory.required_alignment_bytes != contract.alignment_bytes):
         return None
+    if contract.semantic_contract_id in EXTREMA_CONTRACTS.values():
+        operation = next(name for name, identifier in EXTREMA_CONTRACTS.items()
+                         if identifier == contract.semantic_contract_id)
+        if (contract.failure_ordering != "relaxed"
+                or getattr(memory.atomic_failure_ordering, "value", None) != "relaxed"
+                or contract.builtin_identifier != COMPARE_EXCHANGE
+                or contract.arithmetic_relation != EXTREMA_RELATIONS[operation]):
+            return None
     order = CBuiltinArgument(literal=_ORDER_CONSTANTS[contract.success_ordering])
     if contract.semantic_contract_id == "c.builtin.atomic-load-n.u32-u64.v2":
         if (contract.result_operand_index is None or
@@ -1277,9 +1287,16 @@ def _virtual_scalar_frame_recipe(approved):
     )
 
 
+from .atomic_extrema import EXTREMA_CONTRACTS
+
 GPR_INTEGER_RENDERER_CONTRACT_REGISTRY = RendererContractRegistry(
     registry_id="phase6f.target-contracts", version="helper-abi-contract-registry-v1",
     entries=(
+        *(RegisteredRendererContract(
+            contract, TargetLoweringKind.C_BUILTIN, contract.removesuffix(".v2"),
+            _atomic_public_builtin_recipe, "c_builtin_constraint",
+            frozenset({"compiler:atomic-builtin"}),
+        ) for contract in EXTREMA_CONTRACTS.values()),
         RegisteredRendererContract("virtual-private-frame.c.scalar-v1",
             TargetLoweringKind.VIRTUAL_PRIVATE_FRAME,"virtual-private-frame.c.scalar-v1",
             _virtual_scalar_frame_recipe, "virtual_private_frame_constraint"),

@@ -75,7 +75,11 @@ _ORDER_CONSTANTS = {
 
 _LOAD_CONTRACT_ID = "c.builtin.atomic-load-n.u32-u64.v2"
 _STORE_CONTRACT_ID = "c.builtin.atomic-store-n.u32-u64.v2"
+from ..atomic_extrema import COMPARE_EXCHANGE, EXTREMA_RELATIONS
+
 _RMW_CONTRACTS = {
+    **{SourceAtomicRmwOperation(name): (COMPARE_EXCHANGE, name.replace("_", "-"))
+       for name in EXTREMA_RELATIONS},
     SourceAtomicRmwOperation.FETCH_ADD: ("__atomic_fetch_add", "fetch-add"),
     SourceAtomicRmwOperation.FETCH_AND: ("__atomic_fetch_and", "fetch-and"),
     SourceAtomicRmwOperation.FETCH_OR: ("__atomic_fetch_or", "fetch-or"),
@@ -231,6 +235,7 @@ def _derive_atomic_contract(source_model, candidate_plan):
                               if atom.result_operand_index is not None else None),
             semantic_contract_id=semantic_id,
             builtin_identifier=builtin,
+            failure_ordering="relaxed" if builtin == COMPARE_EXCHANGE else None,
             input_carrier_width_bits=value.width_bits,
             result_carrier_width_bits=0 if result is None else result.width_bits,
             input_truncation='low_bits' if value.width_bits>atom.width_bits else 'none',
@@ -268,6 +273,8 @@ def derive_c_builtin_constraints(source_model: SourceSemanticModel, candidate_pl
             required_atomic_width_bits=contract.width_bits,
             required_alignment_bytes=contract.alignment_bytes,
             atomic_success_ordering=ordering,
+            atomic_failure_ordering=(SourceMemoryOrdering(contract.failure_ordering)
+                                     if contract.failure_ordering is not None else None),
         )
     elif source_model.barrier.present:
         barrier = source_model.barrier

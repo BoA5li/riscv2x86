@@ -50,7 +50,7 @@ class CanonicalAtomicOperation:
     def __post_init__(self) -> None:
         if self.operation_kind not in {
             "exchange", "fetch_add", "fetch_and", "fetch_or", "fetch_xor",
-            "compare_exchange",
+            "compare_exchange", "fetch_min", "fetch_max", "fetch_minu", "fetch_maxu",
         }:
             raise ValueError("unsupported canonical atomic operation")
         if self.width_bits not in {32, 64}:
