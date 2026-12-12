@@ -1,0 +1,71 @@
+{
+  "schemaVersion": "riscv2x86.l3-test-entry-review.v1",
+  "entryEvidenceIdentity": "sha256:7c4abfdb376111e8b14d15494f8bd5754dc93c224cf9877920dc5b5f7a84c45a",
+  "reviewer": "GMP 6.3.0 captured ordinary functional test scope review",
+  "tests": [
+    {
+      "testEntry": "t-mod_1",
+      "testSource": "tests/mpn/t-mod_1.c",
+      "allowedPaths": {
+        "__gmpn_mod_1s_4p_cps": [
+          "__gmpn_mod_1s_4p_cps"
+        ],
+        "__gmpn_mod_1_1p": [
+          "__gmpn_mod_1_1p"
+        ],
+        "__gmpn_mod_1_1p_cps": [
+          "__gmpn_mod_1_1p_cps"
+        ],
+        "__gmpn_mod_1s_2p": [
+          "__gmpn_mod_1s_2p"
+        ],
+        "__gmpn_mod_1s_2p_cps": [
+          "__gmpn_mod_1s_2p_cps"
+        ],
+        "__gmpn_mod_1s_3p": [
+          "__gmpn_mod_1s_3p"
+        ],
+        "__gmpn_mod_1s_3p_cps": [
+          "__gmpn_mod_1s_3p_cps"
+        ]
+      },
+      "requiredSourceMarkers": [
+        "refmpn_mod_1",
+        "mpn_mod_1s_4p_cps"
+      ],
+      "excludedSourceMarkers": [
+        "mpn_sec_",
+        "mpz_powm_sec"
+      ],
+      "boundary": "The captured t-mod_1 arithmetic checks compare remainder results and exercise precomputation helpers. Scope is the recorded static functional test and registered L3 experiment only.",
+      "notRequired": {
+        "cache_model": "The paired functional test and registered scope do not declare a cache-access requirement for the reviewed ordinary test path.",
+        "performance_trend": "The reviewed functional test and registered scope do not declare a performance trend for this path.",
+        "execution_mechanism": "The reviewed functional test and registered scope do not declare a required execution mechanism for this path."
+      }
+    },
+    {
+      "testEntry": "t-invert",
+      "testSource": "tests/mpn/t-invert.c",
+      "allowedPaths": {
+        "__gmpn_invert": [
+          "__gmpn_invert"
+        ]
+      },
+      "requiredSourceMarkers": [
+        "invert_valid",
+        "mpn_invert"
+      ],
+      "excludedSourceMarkers": [
+        "mpn_sec_",
+        "mpz_powm_sec"
+      ],
+      "boundary": "The captured t-invert checks the ordinary inversion result. Scope is the recorded static functional test and registered L3 experiment only.",
+      "notRequired": {
+        "cache_model": "The paired functional test and registered scope do not declare a cache-access requirement for the reviewed ordinary test path.",
+        "performance_trend": "The reviewed functional test and registered scope do not declare a performance trend for this path.",
+        "execution_mechanism": "The reviewed functional test and registered scope do not declare a required execution mechanism for this path."
+      }
+    }
+  ]
+}
