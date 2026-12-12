@@ -12,6 +12,7 @@ import prepare_gmp_l3_cache_admission as admission
 import resolve_gmp_l3_pilot_sites as sites
 from riscv2x86_py import l3_function_cache_pattern as cache
 from riscv2x86_py import l3_qemu_backend
+from riscv2x86_py.l3_trace_support import Elf
 
 audit, d, require = admission.audit, admission.d, admission.require
 SIDES = admission.SIDES
@@ -45,16 +46,15 @@ def parse_output(text):
                   'lineBytes': 64, 'modeledInitialState': 'empty_per_call'}
 
 
-def parse_trace(text, side, cookie, bias, entry, layout):
+def parse_trace(text, side, cookie, bias, entry, after, layout):
     rows = [line.split() for line in text.splitlines()]
     arch = 'riscv64' if side == 'source' else 'x86_64'
     require(rows and rows[0] == ['H', arch, f'{cookie:x}'], 'Trace header or token differs')
-    samples, return_pcs, events = [], [], None
+    samples, events = [], None
     state, event_count = 'A', 0
     for row_index, row in enumerate(rows[1:], 1):
         i = len(samples)
         if row == ['F', '2', str(event_count), '0'] and i == 2 and state == 'A' and row_index == len(rows) - 1:
-            require(return_pcs[0] == return_pcs[1], 'Pilot samples returned to different caller instructions')
             return samples
         require(bool(row) and i < 2 and (row[0] == 'M' or row[0] == state), 'Incomplete or unordered function trace')
         require(len(row) >= 2 and row[1] == str(i), 'Trace sample index differs')
@@ -75,9 +75,9 @@ def parse_trace(text, side, cookie, bias, entry, layout):
                            'size': size, 'access': 'write' if row[5] == 'W' else 'read'})
             event_count += 1
         elif row[0] == 'E':
-            require(len(row) == 4 and int(row[2], 16) > 0 and int(row[3], 16) == 3 and events,
-                    'A group site or the observed memory stream is missing')
-            return_pcs.append(int(row[2], 16))
+            require(len(row) == 4 and int(row[2], 16) == after,
+                    'Probe did not reach the pinned post-call checkpoint')
+            require(int(row[3], 16) == 3 and events, 'A group site or the observed memory stream is missing')
             samples.append({'operandIdentity': expected_remainder(i)[0],
                             'setupIdentity': d.identity({'loadBias': bias, **layout}), 'events': events})
             state = 'A'
@@ -97,18 +97,24 @@ def run_side(side, row, backend, plugin, cookie, root, timeout):
     compiler = backend[side + 'Compiler']
     flags = ['-march=rv64gc', '-mabi=lp64d'] if side == 'source' else []
     require(build([compiler, *flags, '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-O2',
-                   str(harness), '-ldl', '-o', str(binary)], root) == (0, None), 'Harness build failed')
+                   '-fno-pie', '-no-pie', str(harness), '-ldl', '-o', str(binary)], root) == (0, None),
+            'Harness build failed')
+    harness_ref, harness_content = d.snapshot_content(binary)
+    harness_elf = d.parse(harness_content, readonly=True)
+    require(harness_elf['elfType'] == 2 and harness_elf['machine'] == admission.machine.MACHINES[side],
+            'Expected the fixed-address harness for this architecture')
+    elf = Elf(binary)
+    after, _, section, _ = elf.symbol('gmp_l3_after_division')
+    start, size, call_section, _ = elf.symbol('invoke_division')
+    require(start < after < start + size and section == call_section, 'Invalid post-call checkpoint')
     artifact = fact['linkedArtifact']
     interval = fact['linkedRanges'][DIVIDE][0]
     text, argv = sites.linked_disassembly(artifact, fact['tool'], side, DIVIDE, interval)
     require(fact['linkedSites'] == sites.multiply_sites(text, side), 'Linked site encodings differ')
-    ret = sorted({int(m[1], 16) for line in text.splitlines() if (m := sites.INSN.match(line))
-                  and (m[3] in ('ret', 'retq') or side == 'source' and m[3] == 'jr' and m[4] == 'ra')})
-    require(bool(ret), 'No decoded return boundary')
     trace = root / 'function-trace.log'
     require(all(',' not in str(p) for p in (plugin, trace)), 'Ambiguous plugin path')
     offsets = ':'.join(f"{s['address']:x}" for s in fact['linkedSites'])
-    options = (f'{plugin},root={interval[0]:x},returns={":".join(f"{pc:x}" for pc in ret)},'
+    options = (f'{plugin},root={interval[0]:x},after={after:x},'
                f'sites={offsets},cookie={cookie:x},output={trace}')
     command = [backend[side + 'Executor'], *backend[side + 'RunnerArguments'], '-plugin', options,
                str(binary), artifact['path'], f'{cookie:x}']
@@ -117,9 +123,10 @@ def run_side(side, row, backend, plugin, cookie, root, timeout):
     require(code == 0 and failure is None and not (probe / 'stderr.log').read_bytes(), 'Function probe did not complete cleanly')
     bias, layout = parse_output((probe / 'stdout.log').read_text())
     require(trace.stat().st_size <= 16 * 1024 * 1024, 'Function trace exceeds read budget')
-    samples = parse_trace(trace.read_text(), side, cookie, bias, interval[0], layout)
+    samples = parse_trace(trace.read_text(), side, cookie, bias, interval[0], after, layout)
+    d.verify_snapshot(harness_ref)
     return samples, {'linkedArtifact': artifact, 'loadBias': bias, 'layout': layout, 'root': interval,
-                     'returnSites': ret, 'linkedDisassemblyCommand': argv, 'comparisonInputs': [
+                     'postCallCheckpoint': after, 'linkedDisassemblyCommand': argv, 'comparisonInputs': [
                          d.snapshot(p) for p in (binary, trace, root / 'build-log/execution.json',
                            probe / 'execution.json', probe / 'stdout.log', probe / 'stderr.log')]}
 
@@ -166,7 +173,7 @@ def main():
                        d.snapshot(plugin), d.snapshot(root / 'build-log/execution.json')],
             'subjectIdentity': row['subjectIdentity'], 'editGroupSubjectIdentities': row['editGroupSubjectIdentities'],
             'reports': reports, 'errors': errors, 'comparison': comparison,
-            'claimScope': 'same-layout_two-input_modeled-line-pattern_for_shared_division_edit_group',
+            'claimScope': 'same-layout_two-input_modeled-line-pattern_from_pi1_entry_through_wrapper_return',
             'physicalMicroarchitectureClaimed': False, 'formalValidationResult': False}, 'pilotResultIdentity')
         output = root / 'pilot-result.json'
         audit.write(output, result)
