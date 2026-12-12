@@ -63,6 +63,24 @@ static void loadOperands(const llvm::json::Object *obj,
         if (!o) continue;
 
         AsmOperand op;
+        if (auto s = o->getString("compilerFixedRegister")) op.compilerFixedRegister = s->str();
+        if (auto *fixed = o->getObject("compilerFixedRegisterDeclaration")) {
+            auto &fact = op.fixedRegisterDeclaration;
+            if (auto v = fixed->getString("scope")) fact.scope = v->str();
+            if (auto v = fixed->getString("spellingFile")) fact.spellingFile = v->str();
+            if (auto v = fixed->getInteger("declarationBegin")) fact.declarationBegin = static_cast<int>(*v);
+            if (auto v = fixed->getInteger("declarationEnd")) fact.declarationEnd = static_cast<int>(*v);
+            if (auto v = fixed->getInteger("labelBegin")) fact.labelBegin = static_cast<int>(*v);
+            if (auto v = fixed->getInteger("labelEnd")) fact.labelEnd = static_cast<int>(*v);
+            if (auto v = fixed->getInteger("functionAsmCount"))
+                if (*v > 0) fact.functionAsmCount = static_cast<unsigned>(*v);
+            if (auto v = fixed->getInteger("currentAsmReferences"))
+                if (*v > 0) fact.currentAsmReferences = static_cast<unsigned>(*v);
+            if (auto v = fixed->getInteger("otherAsmReferences"))
+                if (*v > 0) fact.otherAsmReferences = static_cast<unsigned>(*v);
+            if (auto v = fixed->getBoolean("asmUseInventoryComplete")) fact.asmUseInventoryComplete = *v;
+            if (auto v = fixed->getString("declarationText")) fact.declarationText = v->str();
+        }
         if (auto s = o->getString("constraint"))      op.constraint = s->str();
         if (auto s = o->getString("exprText"))        op.exprText = s->str();
         if (auto s = o->getString("symbolicName"))    op.symbolicName = s->str();

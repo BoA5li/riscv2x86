@@ -27,6 +27,15 @@ struct AsmOperand {
     bool isEarlyClobber = false;
     CompilerType compilerType;
     CompilerType compilerAddressType;
+    std::string compilerFixedRegister;
+    struct FixedRegisterDeclaration {
+        std::string scope, spellingFile, declarationText;
+        int declarationBegin = -1, declarationEnd = -1;
+        int labelBegin = -1, labelEnd = -1;
+        unsigned functionAsmCount = 0;
+        unsigned currentAsmReferences = 0, otherAsmReferences = 0;
+        bool asmUseInventoryComplete = false;
+    } fixedRegisterDeclaration;
 };
 
 // asm 片段类型

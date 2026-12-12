@@ -4657,7 +4657,7 @@ def _runtime_operand_semantics(
             read_before_write=access is SourceOperandAccess.READ_WRITE,
             tied_to_source_operand_index=tie,
             early_clobber=operand.is_early_clobber,
-            fixed_register_name=None,
+            fixed_register_name=operand.compiler_fixed_register or None,
             expression=expression,
             lvalue=lvalue,
             address=(SourceAddressBinding(

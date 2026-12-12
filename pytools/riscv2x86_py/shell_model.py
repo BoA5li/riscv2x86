@@ -165,6 +165,7 @@ class SourceAsmOperandModel:
     is_tied: bool
     is_early_clobber: bool
     compiler_type: object | None = None
+    compiler_fixed_register: str = ""
 
     @property
     def has_constraint(self) -> bool:
@@ -218,6 +219,7 @@ class SourceAsmOperandModel:
                 getattr(operand, "isEarlyClobber", False)
             ),
             compiler_type=compiler_type,
+            compiler_fixed_register=_text(getattr(operand, "compilerFixedRegister", "")),
         )
 
 

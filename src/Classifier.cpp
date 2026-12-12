@@ -20,6 +20,15 @@ using namespace riscv2x86;
 
 namespace {
 
+std::string operandFixedRegister(const Expr *expr) {
+    const auto *ref = dyn_cast<DeclRefExpr>(expr->IgnoreParenImpCasts());
+    const auto *var = ref ? dyn_cast<VarDecl>(ref->getDecl()) : nullptr;
+    if (!var || var->getStorageClass() != SC_Register)
+        return {};
+    const auto *label = var->getAttr<AsmLabelAttr>();
+    return label ? label->getLabel().str() : std::string{};
+}
+
 AsmOperand::CompilerType operandCompilerType(const Expr *expr, ASTContext &ctx) {
     AsmOperand::CompilerType out;
     const auto type = expr->getType().getCanonicalType();
@@ -339,6 +348,85 @@ static std::optional<unsigned> getOperandWidthBits(const Expr *E,
     return static_cast<unsigned>(widthBits);
 }
 
+// Report physical source ranges only for declarations with unambiguous
+// spelling in the fragment's file. A label range is evidence, not an edit.
+void extractFixedRegisterDeclaration(AsmOperand &op, const Expr *expr,
+                                     const GCCAsmStmt *stmt, ASTContext &ctx) {
+    if (op.compilerFixedRegister.empty())
+        return;
+    const auto *ref = cast<DeclRefExpr>(expr->IgnoreParenImpCasts());
+    const auto *var = cast<VarDecl>(ref->getDecl());
+    const auto *label = var->getAttr<AsmLabelAttr>();
+    auto &fact = op.fixedRegisterDeclaration;
+    fact.scope = var->isLocalVarDecl() ? "local" : "nonlocal";
+    auto &sm = ctx.getSourceManager();
+    const auto begin = var->getBeginLoc(), end = var->getEndLoc();
+    const auto labelBegin = label->getRange().getBegin(), labelEnd = label->getRange().getEnd();
+    const auto fragmentBegin = stmt->getBeginLoc();
+    const auto inFile = [&](SourceLocation loc) {
+        return loc.isValid() && loc.isFileID() && fragmentBegin.isFileID()
+            && sm.getFileID(loc) == sm.getFileID(fragmentBegin);
+    };
+    if (inFile(begin) && inFile(end) && inFile(labelBegin) && inFile(labelEnd)) {
+        const auto file = sm.getFilename(begin);
+        if (!file.empty()) {
+            fact.spellingFile = file.str();
+            fact.declarationBegin = static_cast<int>(sm.getFileOffset(begin));
+            fact.declarationEnd = static_cast<int>(getTokenEndOffset(end, sm, ctx.getLangOpts()));
+            fact.labelBegin = static_cast<int>(sm.getFileOffset(labelBegin));
+            fact.labelEnd = static_cast<int>(getTokenEndOffset(labelEnd, sm, ctx.getLangOpts()));
+            fact.declarationText = getBufferSliceByOffsets(
+                begin, sm, fact.declarationBegin, fact.declarationEnd);
+        }
+    }
+
+    const auto *function = dyn_cast<FunctionDecl>(var->getDeclContext());
+    if (!function || !function->hasBody())
+        return;
+    class DeclarationReferences : public RecursiveASTVisitor<DeclarationReferences> {
+    public:
+        explicit DeclarationReferences(const VarDecl *declaration)
+            : declaration(declaration->getCanonicalDecl()) {}
+        bool VisitDeclRefExpr(DeclRefExpr *reference) {
+            const auto *referenced = dyn_cast<VarDecl>(reference->getDecl());
+            if (referenced && referenced->getCanonicalDecl() == declaration)
+                ++count;
+            return true;
+        }
+        const VarDecl *declaration;
+        unsigned count = 0;
+    };
+
+    class AsmUseInventory : public RecursiveASTVisitor<AsmUseInventory> {
+    public:
+        AsmUseInventory(const VarDecl *declaration, const AsmStmt *current)
+            : declaration(declaration), current(current) {}
+        bool VisitAsmStmt(AsmStmt *assembly) {
+            ++count;
+            DeclarationReferences references(declaration);
+            references.TraverseStmt(assembly);
+            if (assembly == current) {
+                seenCurrent = true;
+                currentReferences += references.count;
+            } else {
+                otherReferences += references.count;
+            }
+            return true;
+        }
+        const VarDecl *declaration;
+        const AsmStmt *current;
+        unsigned count = 0, currentReferences = 0, otherReferences = 0;
+        bool seenCurrent = false;
+    } inventory(var, stmt);
+
+    const bool traversed = inventory.TraverseStmt(function->getBody());
+    fact.functionAsmCount = inventory.count;
+    fact.currentAsmReferences = inventory.currentReferences;
+    fact.otherAsmReferences = inventory.otherReferences;
+    fact.asmUseInventoryComplete = traversed && inventory.seenCurrent
+        && inventory.currentReferences != 0;
+}
+
 AsmFragment extractGCCAsm(const GCCAsmStmt *S, ASTContext &Ctx) {
     AsmFragment frag;
     SourceManager &SM = Ctx.getSourceManager();
@@ -377,6 +465,8 @@ AsmFragment extractGCCAsm(const GCCAsmStmt *S, ASTContext &Ctx) {
 
         if (const Expr *E = S->getOutputExpr(i)) {
             op.compilerType = operandCompilerType(E, Ctx);
+            op.compilerFixedRegister = operandFixedRegister(E);
+            extractFixedRegisterDeclaration(op, E, S, Ctx);
             const Expr *addressExpr = E->IgnoreParens();
             if (const auto *deref = dyn_cast<UnaryOperator>(addressExpr)) {
                 if (deref->getOpcode() == UO_Deref)
@@ -410,6 +500,8 @@ AsmFragment extractGCCAsm(const GCCAsmStmt *S, ASTContext &Ctx) {
 
         if (const Expr *E = S->getInputExpr(i)) {
             op.compilerType = operandCompilerType(E, Ctx);
+            op.compilerFixedRegister = operandFixedRegister(E);
+            extractFixedRegisterDeclaration(op, E, S, Ctx);
             const Expr *addressExpr = E->IgnoreParens();
             if (const auto *deref = dyn_cast<UnaryOperator>(addressExpr)) {
                 if (deref->getOpcode() == UO_Deref)

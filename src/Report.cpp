@@ -230,6 +230,20 @@ void ClassificationReport::dumpJSON(const std::string &path) const {
                        << "\",\"isOutput\":" << (o.isOutput ? "true" : "false")
                        << ",\"isTied\":" << (o.isTied ? "true" : "false")
                        << ",\"isEarlyClobber\":" << (o.isEarlyClobber ? "true" : "false")
+                       << ",\"compilerFixedRegister\":\"" << escape(o.compilerFixedRegister) << "\""
+                       << ",\"compilerFixedRegisterDeclaration\":{\"scope\":\""
+                       << escape(o.fixedRegisterDeclaration.scope)
+                       << "\",\"spellingFile\":\"" << escape(o.fixedRegisterDeclaration.spellingFile)
+                       << "\",\"declarationBegin\":" << o.fixedRegisterDeclaration.declarationBegin
+                       << ",\"declarationEnd\":" << o.fixedRegisterDeclaration.declarationEnd
+                       << ",\"labelBegin\":" << o.fixedRegisterDeclaration.labelBegin
+                       << ",\"labelEnd\":" << o.fixedRegisterDeclaration.labelEnd
+                       << ",\"functionAsmCount\":" << o.fixedRegisterDeclaration.functionAsmCount
+                       << ",\"currentAsmReferences\":" << o.fixedRegisterDeclaration.currentAsmReferences
+                       << ",\"otherAsmReferences\":" << o.fixedRegisterDeclaration.otherAsmReferences
+                       << ",\"asmUseInventoryComplete\":"
+                       << (o.fixedRegisterDeclaration.asmUseInventoryComplete ? "true" : "false")
+                       << ",\"declarationText\":\"" << escape(o.fixedRegisterDeclaration.declarationText) << "\"}"
                        << ",\"compilerType\":{\"schemaVersion\":\""
                        << (o.compilerType.isFloating ? "riscv2x86.clang-operand-type.v2" : "riscv2x86.clang-operand-type.v1") << "\""
                        << (o.compilerType.isFloating ? ",\"isFloating\":true,\"floatingFormat\":\"" + escape(o.compilerType.floatingFormat) + "\"" : "")

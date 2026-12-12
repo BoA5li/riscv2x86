@@ -158,6 +158,8 @@ class AsmOperand:
     isEarlyClobber: bool = False
     compilerType: Dict[str, Any] = field(default_factory=dict)
     compilerAddressType: Dict[str, Any] = field(default_factory=dict)
+    compilerFixedRegister: str = ""
+    compilerFixedRegisterDeclaration: Dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass

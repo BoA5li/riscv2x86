@@ -57,6 +57,42 @@ class SourceAbiEffectModel:
     caller_saved_effects_complete:bool; callee_saved_effects_complete:bool; pic_plt_tls_effects_complete:bool; unwind_effects_complete:bool
     variadic_or_aggregate_abi:bool; complete:bool; missing_fact_codes:tuple[str,...]=()
 
+def _constant_call_destination(prefix, destination):
+    """Replay a closed straight-line definition of the call destination."""
+    from .pcode_ir import VarKind
+    from .program_machine_indirect import _calculate
+
+    values = {}
+
+    def read(var):
+        if var.kind is VarKind.CONST and type(var.offset) is int and 0 < var.size <= 8:
+            return frozenset({var.offset % (1 << (8 * var.size))})
+        return values.get(var)
+
+    for op in prefix:
+        if op.opcode == "IMARK":
+            continue
+        out = op.output
+        if (op.opcode not in {"COPY", "INT_ADD", "INT_AND"} or out is None
+                or out.kind is not VarKind.UNIQUE or not 0 < out.size <= 8):
+            return None
+        args = [read(var) for var in op.inputs]
+        result = _calculate(op.opcode, [{"size": var.size} for var in op.inputs], args, out.size)
+        for var in tuple(values):
+            if (var.space == out.space and var.offset < out.offset + out.size
+                    and out.offset < var.offset + var.size):
+                del values[var]
+        if result is not None:
+            values[out] = result
+
+    candidates = read(destination)
+    if candidates is not None and len(candidates) == 1:
+        address = next(iter(candidates))
+        if address > 0 and address % 2 == 0:
+            return str(address)
+    return None
+
+
 def collect_canonical_call_sites(*, blocks, cfg) -> tuple[CanonicalCallSite,...]:
     """Inventory canonical CALL/CALLIND ops with stable block/op identities."""
     sites=[]; nodes={} if cfg is None else getattr(cfg,"nodes",{})
@@ -68,13 +104,10 @@ def collect_canonical_call_sites(*, blocks, cfg) -> tuple[CanonicalCallSite,...]
             direct=code=="CALL" and len(target)==1
             regs=tuple((v.name or "").lower() for v in op.inputs if getattr(getattr(v,"kind",None),"value",None)=="reg" and (v.name or ""))
             output=() if op.output is None or not (op.output.name or "") else ((op.output.name or "").lower(),)
-            indirect_identity = None
-            if code == "CALLIND" and op.inputs:
-                destination = op.inputs[0]
-                if (getattr(getattr(destination, "kind", None), "value", None) == "const"
-                        and type(destination.offset) is int and destination.offset > 0
-                        and destination.offset % 2 == 0):
-                    indirect_identity = str(destination.offset)
+            indirect_identity = (
+                _constant_call_destination(block.ops[:index], op.inputs[0])
+                if code == "CALLIND" and op.inputs else None
+            )
             continuation_internal = not bool(getattr(node, "has_unknown_target", False))
             if code == "CALLIND":
                 # The unknown callee edge and the return edge are distinct.

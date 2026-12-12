@@ -66,3 +66,15 @@ def test_constant_indirect_call_requires_matching_abi_target():
         )
         assert not effects.complete
         assert "abi-call.indirect-target" in effects.missing_fact_codes
+
+
+def test_indirect_value_flow_requires_closed_side_effect_free_prefix():
+    from riscv2x86_py.abi_effects import _constant_call_destination
+    from riscv2x86_py.pcode_ir import Op, Var, VarKind
+
+    constant = Var(VarKind.CONST, "const", 0x2000, 8)
+    temporary = Var(VarKind.UNIQUE, "unique", 0, 8)
+    architectural = Var(VarKind.REG, "register", 16, 8, "a6")
+    assert _constant_call_destination([Op(0, "COPY", temporary, [constant])], temporary) == "8192"
+    assert _constant_call_destination([], temporary) is None
+    assert _constant_call_destination([Op(0, "COPY", architectural, [constant])], architectural) is None

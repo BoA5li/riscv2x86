@@ -129,8 +129,8 @@ def _rendered_asm_has_plus_a(text: str) -> bool:
 
 # ---------------- 操作数占位符渲染 ----------------
 
-def _operand_placeholder(op, idx: int) -> str:
-    reg = _PLACEHOLDER_REGS_INT[idx % len(_PLACEHOLDER_REGS_INT)]
+def _operand_placeholder(op, idx: int, *, register: str | None = None) -> str:
+    reg = register or _PLACEHOLDER_REGS_INT[idx % len(_PLACEHOLDER_REGS_INT)]
     c = (getattr(op, "constraint", "") or "").strip()
     normalized = c.replace("=", "").replace("+", "").replace("&", "").replace("%", "")
 
@@ -391,6 +391,43 @@ def _split_asm_statements(line: str) -> List[str]:
 
     return out
 
+def _allocate_fixed_operand_registers(frag, operands, aliases):
+    """Reserve source GPRs before allocating ordinary placeholders."""
+    from .runtime_facts import canonicalize_riscv_register_name as canonical
+
+    if not any(op.compilerFixedRegister for op in operands):
+        return {}
+    pool = {canonical(register): register for register in _PLACEHOLDER_REGS_INT}
+    clobbers = {canonical(register) for register in frag.clobbers}
+    registers = {}
+    owners = {}
+    for index, operand in enumerate(operands):
+        spelling = operand.compilerFixedRegister
+        if not spelling:
+            continue
+        name = canonical(spelling) if re.fullmatch(r"[a-z][a-z0-9]*", spelling) else ""
+        if name not in pool or name in clobbers:
+            raise ValueError(f"COMPILER_FIXED_REGISTER_UNAVAILABLE: operand {index}")
+        root = aliases[index]
+        if operand.isOutput and root != index:
+            raise ValueError(f"COMPILER_FIXED_REGISTER_OUTPUT_TIE_INVALID: operand {index}")
+        if root != index and (not operands[root].isOutput or not operand.constraint.isdecimal()
+                              or operands[root].constraint not in {"=r", "=&r"}):
+            raise ValueError(f"COMPILER_FIXED_REGISTER_INPUT_TIE_INVALID: operand {index}")
+        if operands[root].constraint not in {"r", "=r", "+r", "=&r", "+&r"}:
+            raise ValueError(f"COMPILER_FIXED_REGISTER_CONSTRAINT_UNSUPPORTED: operand {index}")
+        if owners.setdefault(name, root) != root or registers.setdefault(root, pool[name]) != pool[name]:
+            raise ValueError(f"COMPILER_FIXED_REGISTER_CONFLICT: operand {index}")
+    free = iter(register for name, register in pool.items() if name not in owners and name not in clobbers)
+    for root in dict.fromkeys(aliases):
+        if root not in registers and operands[root].constraint not in {"i", "n"}:
+            register = next(free, None)
+            if register is None:
+                raise ValueError("COMPILER_FIXED_REGISTER_ALLOCATION_EXHAUSTED")
+            registers[root] = register
+    return registers
+
+
 def materialize_template(frag: AsmFragment) -> MaterializedInlineAsm:
     """
     将 C/GCC 风格 inline asm 模板转换为可供 RISC-V llvm-mc 装配的
@@ -415,6 +452,7 @@ def materialize_template(frag: AsmFragment) -> MaterializedInlineAsm:
     text = frag.rawAsmText or ""
     operands = list(frag.outputs) + list(frag.inputs)
     operand_aliases = _build_operand_aliases(operands)
+    fixed_registers = _allocate_fixed_operand_registers(frag, operands, operand_aliases)
 
     # GNU asm-goto placeholders are not ordinary named operands.  Materialize
     # them into private local labels so llvm-mc/lifting can observe the branch
@@ -542,9 +580,8 @@ def materialize_template(frag: AsmFragment) -> MaterializedInlineAsm:
                         op_pos += 1
                         return str(value)
 
-                    reg = _PLACEHOLDER_REGS_INT[
-                        canonical_n % len(_PLACEHOLDER_REGS_INT)
-                    ]
+                    reg = (fixed_registers[canonical_n] if fixed_registers else
+                           _PLACEHOLDER_REGS_INT[canonical_n % len(_PLACEHOLDER_REGS_INT)])
 
                     # ------------------------------------------------------
                     # 权威 binding 只能在这里记录。
@@ -581,6 +618,7 @@ def materialize_template(frag: AsmFragment) -> MaterializedInlineAsm:
                         rendered = _operand_placeholder(
                             operands[canonical_n],
                             canonical_n,
+                            register=reg,
                         )
 
                 else:

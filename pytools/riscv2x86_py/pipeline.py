@@ -830,6 +830,24 @@ def _phase7_shell_semantics_blockers(f: Finding, tr) -> List[str]:
         getattr(tr, "replacement", None)
     ))
 
+    fixed_operands = [
+        op for op in (*frag.outputs, *frag.inputs) if getattr(op, "compilerFixedRegister", "")
+    ]
+    if fixed_operands:
+        reasons.append("COMPILER_FIXED_REGISTER_TARGET_BINDING_REQUIRED")
+        for operand in fixed_operands:
+            declaration = getattr(operand, "compilerFixedRegisterDeclaration", {})
+            other = declaration.get("otherAsmReferences") if isinstance(declaration, dict) else None
+            if (type(other) is not int or other < 0
+                    or declaration.get("asmUseInventoryComplete") is not True):
+                reason = "COMPILER_FIXED_REGISTER_ASM_USE_INVENTORY_REQUIRED"
+            elif other:
+                reason = "COMPILER_FIXED_REGISTER_SHARED_ASM_DECLARATION"
+            else:
+                continue
+            if reason not in reasons:
+                reasons.append(reason)
+
     goto_labels = list(
         _read_field(frag, "gotoLabels", "goto_labels", default=[]) or []
     )
