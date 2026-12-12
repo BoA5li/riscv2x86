@@ -1,0 +1,69 @@
+{
+  "schemaVersion": "riscv2x86.l3-direct-scope-review.v1",
+  "reviewer": "GMP 6.3.0 ordinary root and quotient scope review",
+  "contractRoots": [
+    "__gmpn_sec_div_qr",
+    "__gmpn_sec_div_r",
+    "__gmpn_sec_powm",
+    "__gmpz_powm_sec"
+  ],
+  "interfaces": [
+    {
+      "sourceFile": "mpn/generic/div_q.c",
+      "symbol": "__gmpn_div_q",
+      "contract": "https://gmplib.org/manual/Integer-Roots; https://gmplib.org/manual/Integer-Division",
+      "boundary": "Recorded ordinary integer roots and truncated quotient routes with paired named-call witnesses. Scope is the declared GMP 6.3.0 L3 experiment, not all possible callers.",
+      "ordinaryPaths": {
+        "__gmpz_root": [
+          "__gmpz_root",
+          "__gmpn_rootrem",
+          "__gmpn_div_q"
+        ],
+        "__gmpz_rootrem": [
+          "__gmpz_rootrem",
+          "__gmpn_rootrem",
+          "__gmpn_div_q"
+        ],
+        "__gmpz_tdiv_q": [
+          "__gmpz_tdiv_q",
+          "__gmpn_div_q"
+        ]
+      },
+      "notRequired": {
+        "cache_model": "The public contracts for integer roots and truncated quotient prescribe arithmetic results without a cache-access obligation in the recorded ordinary scope. The registered secure-root screen found no named dependency in the paired builds.",
+        "performance_trend": "The reviewed root and quotient contracts and the recorded experiment declare no performance trend for these routes.",
+        "execution_mechanism": "The reviewed contracts and the recorded experiment declare no execution mechanism requirement for these routes."
+      }
+    },
+    {
+      "sourceFile": "mpn/generic/sbpi1_div_q.c",
+      "symbol": "__gmpn_sbpi1_div_q",
+      "contract": "https://gmplib.org/manual/Integer-Roots; https://gmplib.org/manual/Integer-Division",
+      "boundary": "Recorded ordinary integer roots and truncated quotient routes with paired named-call witnesses. Scope is the declared GMP 6.3.0 L3 experiment, not all possible callers.",
+      "ordinaryPaths": {
+        "__gmpz_root": [
+          "__gmpz_root",
+          "__gmpn_rootrem",
+          "__gmpn_div_q",
+          "__gmpn_sbpi1_div_q"
+        ],
+        "__gmpz_rootrem": [
+          "__gmpz_rootrem",
+          "__gmpn_rootrem",
+          "__gmpn_div_q",
+          "__gmpn_sbpi1_div_q"
+        ],
+        "__gmpz_tdiv_q": [
+          "__gmpz_tdiv_q",
+          "__gmpn_div_q",
+          "__gmpn_sbpi1_div_q"
+        ]
+      },
+      "notRequired": {
+        "cache_model": "The public contracts for integer roots and truncated quotient prescribe arithmetic results without a cache-access obligation in the recorded ordinary scope. The registered secure-root screen found no named dependency in the paired builds.",
+        "performance_trend": "The reviewed root and quotient contracts and the recorded experiment declare no performance trend for these routes.",
+        "execution_mechanism": "The reviewed contracts and the recorded experiment declare no execution mechanism requirement for these routes."
+      }
+    }
+  ]
+}
