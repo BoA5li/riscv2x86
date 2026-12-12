@@ -12,10 +12,11 @@ def build(*, blocks, runtime_status, operands, operation):
             or operation.kind is not SourceOperationKind.REGISTER_ONLY
             or operation.may_trap is not False):return None
     slots={o.source_operand_index:o for o in operands.operands}
-    outputs=[i for i,o in slots.items() if o.access is SourceOperandAccess.OUTPUT]
-    inputs=[i for i,o in slots.items() if o.access is SourceOperandAccess.INPUT]
+    outputs = [i for i, operand in slots.items() if operand.writes]
+    inputs = [i for i, operand in slots.items() if operand.reads
+              and operand.access in {SourceOperandAccess.INPUT, SourceOperandAccess.READ_WRITE}]
     widths={o.width_bits for o in slots.values()}
-    if (len(outputs)!=1 or len(inputs) not in (1, 2) or len(slots)!=1+len(inputs) or len(widths)!=1
+    if (len(outputs)!=1 or len(inputs) not in (1, 2) or set(slots) != set(outputs + inputs) or len(widths)!=1
             or next(iter(widths)) not in (32,64)
             or any(not o.compiler_integer_type_complete or o.kind is not SourceOperandKind.REGISTER or o.fixed_register_name
                    or o.tied_to_source_operand_index is not None for o in slots.values())):return None

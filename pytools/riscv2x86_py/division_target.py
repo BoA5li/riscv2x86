@@ -57,11 +57,11 @@ def lemma(kind):
     return solver.check() == z3.unsat
 
 
-def asm(kind):
+def asm(kind, lhs_slot=1, rhs_slot=2):
     width, signed, remainder = parameters(kind)
     suffix, lhs, rhs, low, high, scratch = (
-        ("q", "%1", "%2", "%%rax", "%%rdx", "%%rcx") if width == 64
-        else ("l", "%k1", "%k2", "%%eax", "%%edx", "%%ecx")
+        ("q", f"%{lhs_slot}", f"%{rhs_slot}", "%%rax", "%%rdx", "%%rcx") if width == 64
+        else ("l", f"%k{lhs_slot}", f"%k{rhs_slot}", "%%eax", "%%edx", "%%ecx")
     )
     lines = [f"mov{suffix} {lhs}, {low}", f"test{suffix} {rhs}, {rhs}", "jnz 1f"]
     if not remainder:

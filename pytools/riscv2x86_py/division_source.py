@@ -119,10 +119,11 @@ def build(*, blocks, runtime_status, operands, xlen):
 
     result = slot(output)
     roles = {op.source_operand_index: op.access for op in operands.operands if op.width_bits == 64}
-    if (used != definitions.keys() or result is None or len({result, *inputs}) != 3
-            or roles != {result: SourceOperandAccess.OUTPUT,
-                         inputs[0]: SourceOperandAccess.INPUT, inputs[1]: SourceOperandAccess.INPUT}
-            or len(operands.operands) != 3):
+    expected = dict.fromkeys(inputs, SourceOperandAccess.INPUT)
+    expected[result] = (SourceOperandAccess.READ_WRITE if result in inputs
+                        else SourceOperandAccess.OUTPUT)
+    if (used != definitions.keys() or result is None or len(set(inputs)) != 2
+            or roles != expected or len(operands.operands) != len(expected)):
         return None
     kind = SourceValueOperationKind(("word_" if word else "") + name)
     return SourceValueOperationModel(kind, tuple(inputs), result, True)

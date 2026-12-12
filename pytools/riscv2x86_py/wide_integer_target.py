@@ -105,13 +105,15 @@ def applicability_failures(model):
     ]
     by_index = {operand.source_operand_index: operand for operand in model.operands.operands}
     order = (operation.result_operand_index, *operation.input_operand_indexes)
-    if len(set(order)) != expected_inputs + 1 or set(order) != set(by_index):
+    result_reads_input = operation.result_operand_index in operation.input_operand_indexes
+    if (len(set(operation.input_operand_indexes)) != expected_inputs
+            or set(order) != set(by_index)):
         return (*failures, 'operand_index_binding_mismatch')
     width = by_index[order[0]].width_bits
     allowed_widths = (64,) if operation.kind.value in WORD_OPERATIONS or operation.kind.value in division_target.KINDS else (32, 64)
     if width not in allowed_widths or model.xlen != width:
         failures.append('output_width_unsupported')
-    for index in order:
+    for index in dict.fromkeys(order):
         operand = by_index[index]
         prefix = f'operand:{index}:'
         failures.extend(prefix + reason for reason, failed in (
@@ -122,7 +124,9 @@ def applicability_failures(model):
             ('tied_operand_unsupported', operand.tied_to_source_operand_index is not None),
         ) if failed)
         if index == order[0]:
-            if (operand.access is not SourceOperandAccess.OUTPUT or operand.lvalue is None
+            expected_access = (SourceOperandAccess.READ_WRITE if result_reads_input
+                               else SourceOperandAccess.OUTPUT)
+            if (operand.access is not expected_access or operand.lvalue is None
                     or not operand.lvalue.is_modifiable or not operand.lvalue.c_type_id):
                 failures.append(prefix + 'modifiable_typed_output_required')
             # The GNU renderer retains this write-only lvalue as one output
@@ -131,6 +135,10 @@ def applicability_failures(model):
             compiler_type = shell_operands[index].compiler_type if index < len(shell_operands) else None
             if compiler_type is None or not compiler_type.side_effect_free:
                 failures.append(prefix + 'output_side_effect_freedom_unconfirmed')
+            if result_reads_input and (
+                    not operand.read_before_write or not operand.compiler_expression_evaluation_complete
+                    or operand.expression is None or not operand.expression.is_repeatable):
+                failures.append(prefix + 'read_write_lvalue_evaluation_unproved')
         else:
             if not operand.compiler_expression_evaluation_complete:
                 failures.append(prefix + 'compiler_expression_evaluation_incomplete')
@@ -143,8 +151,9 @@ def applicability_failures(model):
                 failures.append(prefix + 'input_repeatability_unconfirmed')
             if operand.early_clobber:
                 failures.append(prefix + 'input_early_clobber_unsupported')
-    if len(operation.input_operand_indexes) == 2:
-        identity = (0, 1, 2)
+    identity = tuple(range(len(by_index)))
+    if len(operation.input_operand_indexes) == 2 and not result_reads_input:
+        # Only distinct standalone inputs may be permuted.
         swap = list(identity)
         first, second = operation.input_operand_indexes
         if first not in identity or second not in identity:
@@ -160,7 +169,7 @@ def applicability_failures(model):
                 for perm in model.operand_permutations
             ):
                 failures.append('operand_permutation_unsupported')
-    elif model.operand_permutations != (tuple(range(expected_inputs + 1)),):
+    elif model.operand_permutations != (identity,):
         failures.append("operand_permutation_unsupported")
     return tuple(failures)
 
@@ -189,11 +198,14 @@ def derive(s,plan,env):
     operands=[];target=[]
     for o in s.operands.operands:
         output=o.source_operand_index==s.value_operation.result_operand_index
-        role=X86OperandRole.OUTPUT if output else X86OperandRole.INPUT
+        read_write = output and o.source_operand_index in s.value_operation.input_operand_indexes
+        role = (X86OperandRole.READ_WRITE if read_write
+                else X86OperandRole.OUTPUT if output else X86OperandRole.INPUT)
+        target_role = (Role.READ_WRITE if read_write else Role.OUTPUT if output else Role.INPUT)
         typ=o.lvalue.c_type_id if output else o.expression.c_type_id
         operands.append(X86GprOperandContract(o.source_operand_index,role,o.width_bits,o.signedness.value,
             typ,'zero_extend' if o.width_bits==32 else 'preserve',early_clobber=o.early_clobber))
-        target.append(TargetOperandConstraint(o.source_operand_index,Role.OUTPUT if output else Role.INPUT,
+        target.append(TargetOperandConstraint(o.source_operand_index,target_role,
             frozenset({Class.GENERAL_REGISTER}),None,o.early_clobber,o.width_bits,o.signedness,False,None,'r'))
     clobbers = register_clobbers(s.value_operation.kind.value, s.value_operation.immediate_value)
     contract=X86GnuInlineAsmContract(tuple(operands),s.shell.is_volatile,True,'x86:gpr_inline_asm',
@@ -332,13 +344,20 @@ def recipe(approved):
     if (contract is None or approved.plan.metadata.get('renderer_semantic_contract_id') != contract
             or c.implicit_clobbers!=clobbers
             or not c.cc_clobber or not approved.constraints.preserve_cc_clobber):return None
-    outputs=[o for o in c.operands if o.role.value=='output'];inputs=[o for o in c.operands if o.role.value=='input']
+    outputs = [o for o in c.operands if o.role.value in {'output', 'read_write'}]
+    inputs = [o for o in c.operands if o.role.value in {'input', 'read_write'}]
     input_count = 0 if kind == "integer_literal" else (2 if immediate is None else 1)
     if len(outputs) != 1 or len(inputs) != input_count:return None
     # Bind the semantic input order explicitly; source slots need not be read
     # in numerical order in canonical p-code.
     order=approved.plan.metadata.get('semantic_input_indexes')
-    if not isinstance(order,tuple) or set(order)!={o.source_operand_index for o in inputs}:return None
+    if (not isinstance(order, tuple) or len(order) != input_count
+            or set(order) != {o.source_operand_index for o in inputs}):
+        return None
+    output_index = outputs[0].source_operand_index
+    emitted_inputs = tuple(index for index in order if index != output_index)
+    slot_by_index = {index: slot for slot, index in enumerate((output_index, *emitted_inputs))}
+    input_slots = tuple(slot_by_index[index] for index in order)
     if immediate is not None and kind not in WORD_OPERATIONS and kind != "integer_literal":
         return None
     width=outputs[0].width_bits
@@ -352,18 +371,18 @@ def recipe(approved):
     elif kind in division_target.KINDS:
         if width != 64:
             return None
-        text = division_target.asm(kind)
+        text = division_target.asm(kind, *input_slots)
     elif kind in WORD_OPERATIONS:
         if width != 64:
             return None
-        instructions = ['movl %k1, %%eax']
-        operand = '%k2'
+        instructions = [f'movl %k{input_slots[0]}, %%eax']
+        operand = f'%k{input_slots[1]}' if immediate is None else None
         if immediate is not None:
             if not valid_word_immediate(kind, immediate):
                 return None
             operand = f'${immediate}'
         elif kind in WORD_SHIFTS:
-            instructions.append('movl %k2, %%ecx')
+            instructions.append(f'movl %k{input_slots[1]}, %%ecx')
             operand = '%%cl'
         instructions.extend((f'{WORD_OPERATIONS[kind]} {operand}, %%eax', 'movslq %%eax, %0'))
         text = '\n'.join(instructions)
@@ -371,8 +390,8 @@ def recipe(approved):
         if width not in (32, 64):
             return None
         suffix, left, right, output, accumulator, high, scratch = (
-            ('q', '%1', '%2', '%0', '%%rax', '%%rdx', '%%rcx') if width == 64
-            else ('l', '%k1', '%k2', '%k0', '%%eax', '%%edx', '%%ecx')
+            ('q', f'%{input_slots[0]}', f'%{input_slots[1]}', '%0', '%%rax', '%%rdx', '%%rcx') if width == 64
+            else ('l', f'%k{input_slots[0]}', f'%k{input_slots[1]}', '%k0', '%%eax', '%%edx', '%%ecx')
         )
         text = '\n'.join((
             f'mov{suffix} {left}, {accumulator}',
@@ -385,8 +404,8 @@ def recipe(approved):
             f'add{suffix} {scratch}, {high}',
             f'mov{suffix} {high}, {output}',
         ))
-    elif width==64:text=f'movq %1, %%rax\n{multiply}q %2\nmovq %%rdx, %0'
-    elif width==32:text=f'movl %k1, %%eax\n{multiply}l %k2\nmovl %%edx, %k0'
+    elif width==64:text=f'movq %{input_slots[0]}, %%rax\n{multiply}q %{input_slots[1]}\nmovq %%rdx, %0'
+    elif width==32:text=f'movl %k{input_slots[0]}, %%eax\n{multiply}l %k{input_slots[1]}\nmovl %%edx, %k0'
     else:return None
     return RendererContractKind.GNU_INLINE_ASM,GnuInlineAsmRecipe(text,
-        (outputs[0].source_operand_index,),order,register_clobbers=clobbers)
+        (output_index,),emitted_inputs,register_clobbers=clobbers)
