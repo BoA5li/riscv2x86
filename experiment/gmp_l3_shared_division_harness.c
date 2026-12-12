@@ -12,6 +12,11 @@ _Static_assert(sizeof(unsigned long) == 8 && sizeof(long) == 8, "GMP LP64 requir
 typedef void (*divide_fn)(unsigned long *, long, const unsigned long *, long, unsigned long *);
 typedef long (*itch_fn)(long, long);
 
+#ifdef GMP_L3_ARCHIVE
+extern void __gmpn_sec_div_r(unsigned long *, long, const unsigned long *, long, unsigned long *);
+extern long __gmpn_sec_div_r_itch(long, long);
+#endif
+
 static _Alignas(64) unsigned long dividend[8], divisor[2], scratch[256];
 
 /* A fixed checkpoint in the non-PIE harness, reached after the public
@@ -26,12 +31,24 @@ static void invoke_division(divide_fn divide)
 
 int main(int argc, char **argv)
 {
+#ifdef GMP_L3_ARCHIVE
+    if (argc != 2)
+        return 2;
+    const char *cookie_text = argv[1];
+#else
     if (argc != 3)
         return 2;
+    const char *cookie_text = argv[2];
+#endif
     char *end = NULL;
-    uint64_t cookie = strtoull(argv[2], &end, 16);
+    uint64_t cookie = strtoull(cookie_text, &end, 16);
     if (!cookie || *end)
         return 2;
+#ifdef GMP_L3_ARCHIVE
+    divide_fn divide = __gmpn_sec_div_r;
+    itch_fn itch = __gmpn_sec_div_r_itch;
+    uintptr_t bias = 0;
+#else
     void *library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
     if (!library) {
         fprintf(stderr, "%s\n", dlerror());
@@ -42,10 +59,11 @@ int main(int argc, char **argv)
     Dl_info image;
     if (!divide || !itch || !dladdr((void *)divide, &image) || strcmp(image.dli_fname, argv[1]))
         return 4;
+    uintptr_t bias = (uintptr_t)image.dli_fbase;
+#endif
     long limbs = itch(8, 2);
     if (limbs < 0 || limbs > 256)
         return 5;
-    uintptr_t bias = (uintptr_t)image.dli_fbase;
     printf("LAYOUT %" PRIxPTR " %" PRIxPTR " %" PRIxPTR " %" PRIxPTR " %ld\n", bias,
            (uintptr_t)dividend, (uintptr_t)divisor, (uintptr_t)scratch, limbs);
     for (unsigned int trial = 0; trial < 2; ++trial) {
