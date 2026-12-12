@@ -13,6 +13,7 @@ import resolve_gmp_l3_pilot_sites as sites
 from riscv2x86_py import l3_function_cache_pattern as cache
 from riscv2x86_py import l3_qemu_backend
 from riscv2x86_py.l3_trace_support import Elf
+from riscv2x86_py.native_archive_selection import member_contributions
 
 audit, d, require = admission.audit, admission.d, admission.require
 SIDES = admission.SIDES
@@ -29,12 +30,13 @@ def expected_remainder(trial):
     return operand, (value & ((1 << 64) - 1), value >> 64)
 
 
-def parse_output(text):
+def parse_output(text, *, static=False):
     lines = [line.split() for line in text.splitlines()]
     require(len(lines) == 3 and len(lines[0]) == 6 and lines[0][0] == 'LAYOUT', 'Harness layout unavailable')
     bias, numerator, denominator, scratch = (int(x, 16) for x in lines[0][1:5])
     scratch_size = int(lines[0][5])
-    require(bias > 0 and bias % 4096 == 0 and all(p > 0 and p % 64 == 0 for p in (numerator, denominator, scratch))
+    require((bias == 0 if static else bias > 0 and bias % 4096 == 0)
+            and all(p > 0 and p % 64 == 0 for p in (numerator, denominator, scratch))
             and len({numerator, denominator, scratch}) == 3 and 0 <= scratch_size <= 256,
             'Harness layout or scratch extent invalid')
     for i, row in enumerate(lines[1:]):
@@ -89,15 +91,67 @@ def build(command, cwd):
                                              cwd / 'build-log', 120)
 
 
-def run_side(side, row, backend, plugin, cookie, root, timeout):
+def archived_static_builds(pilot_report, row):
+    admission_ref = pilot_report['inputs'][0]
+    aref, plan = audit.frozen_input(admission_ref['path'],
+        'riscv2x86.gmp-l3-cache-admission-plan.v1', 'admissionPlanIdentity')
+    require(aref == admission_ref and row['subjectIdentity'] in plan['pilotSubjects'],
+            'Static rerun is outside the original pilot selection')
+    machine_ref = pilot_report['inputs'][2]
+    mref, machine_report = audit.frozen_input(machine_ref['path'], admission.screen.MACHINE,
+                                             'machineImpactEvidenceIdentity')
+    require(mref == machine_ref and mref in plan['inputs'], 'Machine evidence changed')
+    batch_ref = machine_report['batches']['static']
+    ref, batch = audit.frozen_input(batch_ref['path'], admission.machine.static.SCHEMA, 'batchResultIdentity')
+    require(ref == batch_ref and ref in plan['inputs'], 'Static evaluation batch differs')
+    planned = admission.screen.index(plan['candidates'], 'subjectIdentity')[row['subjectIdentity']]
+    require(planned['route'] == 'static' and planned['function'] == DIVIDE
+            and all(x['status'] == 'verified' and x['evidenceIdentity']
+                    for x in planned['prerequisiteLayers'].values()), 'Static prerequisite evidence is incomplete')
+    context = admission.screen.index(batch['contexts'], 'contextIdentity')[planned['contextIdentity']]
+    builds = context['builds']
+    require(context['L0']['status'] == 'verified' and context['L0']['evidenceIdentity'] == d.identity(builds),
+            'Archived static builds differ')
+    for side in SIDES:
+        require(row['sides'][side]['linkedArtifact'] == builds[side]['executable']
+                and planned['builds'][side]['object'] == builds[side]['object']
+                and planned['builds'][side]['input'] == builds[side]['input']
+                and DIVIDE in builds[side]['attributedFunctions'], 'Static comparison artifact differs')
+    d.verify_snapshots([aref, mref, ref, *(v[k] for v in builds.values()
+                                           for k in ('archive', 'input', 'object', 'executable'))])
+    return builds, [aref, mref, ref]
+
+
+def verify_archive_link(build_record, harness_elf, map_path, directory):
+    archive = build_record['archive']
+    ref, content = d.snapshot_content(archive['path'])
+    require(ref == archive and not any(name.startswith('libgmp.so') for name in harness_elf['needed']),
+            'Static harness archive or link dependencies differ')
+    evidence = member_contributions(ref, content.raw, map_path.read_text(), directory, harness_elf)
+    matches = [definition['finalSymbol'] for item in evidence['observedMemberSelections']
+               if item['memberDigest'] == build_record['object']['digest']
+               for definition in item['attributedDefinitions'] if definition['finalSymbol']['name'] == DIVIDE]
+    require(len(matches) == 1, 'Harness linker map does not attribute the function to the archived candidate object')
+    symbol = matches[0]
+    return [symbol['value'], symbol['value'] + symbol['size']]
+
+
+def run_side(side, row, backend, plugin, cookie, root, timeout, static_build=None):
     root.mkdir()
     fact = row['sides'][side]
     binary = root / 'divide-probe'
     harness = ROOT / 'experiment/gmp_l3_shared_division_harness.c'
     compiler = backend[side + 'Compiler']
     flags = ['-march=rv64gc', '-mabi=lp64d'] if side == 'source' else []
+    link_map = root / 'link.map'
+    link_args = ['-ldl']
+    if static_build:
+        flags.extend(['-DGMP_L3_ARCHIVE'])
+        if side == 'source':
+            flags.append('-Wl,--no-relax')
+        link_args = [static_build['archive']['path'], '-Xlinker', '-Map', '-Xlinker', str(link_map)]
     require(build([compiler, *flags, '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-O2',
-                   '-fno-pie', '-no-pie', str(harness), '-ldl', '-o', str(binary)], root) == (0, None),
+                   '-fno-pie', '-no-pie', str(harness), *link_args, '-o', str(binary)], root) == (0, None),
             'Harness build failed')
     harness_ref, harness_content = d.snapshot_content(binary)
     harness_elf = d.parse(harness_content, readonly=True)
@@ -111,22 +165,32 @@ def run_side(side, row, backend, plugin, cookie, root, timeout):
     interval = fact['linkedRanges'][DIVIDE][0]
     text, argv = sites.linked_disassembly(artifact, fact['tool'], side, DIVIDE, interval)
     require(fact['linkedSites'] == sites.multiply_sites(text, side), 'Linked site encodings differ')
+    linked = fact['linkedSites']
+    extra_refs = []
+    if static_build:
+        interval = verify_archive_link(static_build, harness_elf, link_map, root)
+        text, argv = sites.linked_disassembly(harness_ref, fact['tool'], side, DIVIDE, interval)
+        linked = sites.multiply_sites(text, side)
+        require(sites.paired_site_sets(fact['linkedSites'], linked, 2),
+                'Relinked static multiply sites differ from the original paired sites')
+        extra_refs.extend([static_build['archive'], static_build['object'], d.snapshot(link_map)])
     trace = root / 'function-trace.log'
     require(all(',' not in str(p) for p in (plugin, trace)), 'Ambiguous plugin path')
-    offsets = ':'.join(f"{s['address']:x}" for s in fact['linkedSites'])
+    offsets = ':'.join(f"{s['address']:x}" for s in linked)
     options = (f'{plugin},root={interval[0]:x},after={after:x},'
                f'sites={offsets},cookie={cookie:x},output={trace}')
+    program_args = [f'{cookie:x}'] if static_build else [artifact['path'], f'{cookie:x}']
     command = [backend[side + 'Executor'], *backend[side + 'RunnerArguments'], '-plugin', options,
-               str(binary), artifact['path'], f'{cookie:x}']
+               str(binary), *program_args]
     probe = root / 'probe-log'
     code, failure = admission.machine.project.command(command, root, {'LC_ALL': 'C'}, probe, timeout)
     require(code == 0 and failure is None and not (probe / 'stderr.log').read_bytes(), 'Function probe did not complete cleanly')
-    bias, layout = parse_output((probe / 'stdout.log').read_text())
+    bias, layout = parse_output((probe / 'stdout.log').read_text(), static=bool(static_build))
     require(trace.stat().st_size <= 16 * 1024 * 1024, 'Function trace exceeds read budget')
     samples = parse_trace(trace.read_text(), side, cookie, bias, interval[0], after, layout)
     d.verify_snapshot(harness_ref)
     return samples, {'linkedArtifact': artifact, 'loadBias': bias, 'layout': layout, 'root': interval,
-                     'postCallCheckpoint': after, 'linkedDisassemblyCommand': argv, 'comparisonInputs': [
+                     'postCallCheckpoint': after, 'linkedDisassemblyCommand': argv, 'comparisonInputs': extra_refs + [
                          d.snapshot(p) for p in (binary, trace, root / 'build-log/execution.json',
                            probe / 'execution.json', probe / 'stdout.log', probe / 'stderr.log')]}
 
@@ -135,17 +199,19 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ('pilot-sites', 'backend', 'output'):
         parser.add_argument('--' + key, type=Path, required=True)
+    parser.add_argument('--route', choices=('shared', 'static'), default='shared')
     parser.add_argument('--timeout', type=int, default=120)
     args = parser.parse_args()
     try:
         require(1 <= args.timeout <= 600, 'Invalid timeout')
         pref, plan = audit.frozen_input(args.pilot_sites, 'riscv2x86.gmp-l3-pilot-linked-sites.v1',
                                         'pilotLinkedSitesIdentity')
-        selected = [row for row in plan['pilots'] if row['route'] == 'shared' and row['function'] == DIVIDE]
-        require(len(selected) == 1, 'Expected one shared secure remainder pilot')
+        selected = [row for row in plan['pilots'] if row['route'] == args.route and row['function'] == DIVIDE]
+        require(len(selected) == 1, 'Expected one secure remainder pilot for the chosen route')
         row = selected[0]
         require(all(row['sides'][s]['status'] == 'byte_matched_group_sites' for s in SIDES),
-                'Shared pilot linked sites are incomplete')
+                'Pilot linked sites are incomplete')
+        archived, extra = archived_static_builds(plan, row) if args.route == 'static' else ({}, [])
         bref = d.snapshot(args.backend)
         backend = l3_qemu_backend.validate_backend(bref['path'])
         headers = [Path(path) for path in backend['files'] if path.endswith('/include/qemu/qemu-plugin.h')]
@@ -161,16 +227,17 @@ def main():
         cookie = 0xBA0000000000 | secrets.randbits(40)
         for side in SIDES:
             try:
-                traces[side], reports[side] = run_side(side, row, backend, plugin, cookie, root / side, args.timeout)
+                traces[side], reports[side] = run_side(side, row, backend, plugin, cookie, root / side,
+                                                       args.timeout, archived.get(side))
             except (OSError, TypeError, KeyError, ValueError, subprocess.SubprocessError) as exc:
                 errors[side] = str(exc)
         comparison = cache.compare(traces, line_bytes={s: 64 for s in SIDES}) if not errors else None
         d.verify_snapshots([pref, bref, *(r for v in reports.values()
                             for r in [v['linkedArtifact'], *v['comparisonInputs']])])
         l3_qemu_backend.validate_backend(bref['path'])
-        result = d.seal({'schemaVersion': 'riscv2x86.gmp-l3-shared-division-pilot.v1',
+        result = d.seal({'schemaVersion': 'riscv2x86.gmp-l3-' + args.route + '-division-pilot.v1',
             'inputs': [pref, bref, d.snapshot(source), d.snapshot(ROOT / 'experiment/gmp_l3_shared_division_harness.c'),
-                       d.snapshot(plugin), d.snapshot(root / 'build-log/execution.json')],
+                       d.snapshot(plugin), d.snapshot(root / 'build-log/execution.json'), *extra],
             'subjectIdentity': row['subjectIdentity'], 'editGroupSubjectIdentities': row['editGroupSubjectIdentities'],
             'reports': reports, 'errors': errors, 'comparison': comparison,
             'claimScope': 'same-layout_two-input_modeled-line-pattern_from_pi1_entry_through_wrapper_return',
@@ -184,7 +251,7 @@ def main():
         print(output)
         return 0 if not errors else 3
     except (OSError, KeyError, TypeError, ValueError) as exc:
-        print(f'GMP shared division L3 pilot error: {exc}', file=sys.stderr)
+        print(f'GMP division L3 pilot error: {exc}', file=sys.stderr)
         return 2
 
 
