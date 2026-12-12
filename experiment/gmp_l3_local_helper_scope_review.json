@@ -1,0 +1,747 @@
+{
+  "schemaVersion": "riscv2x86.l3-direct-scope-review.v1",
+  "reviewer": "GMP 6.3.0 review of ordinary API and local helper paths",
+  "contractRoots": [
+    "__gmpn_sec_div_qr",
+    "__gmpn_sec_div_r",
+    "__gmpn_sec_powm",
+    "__gmpz_powm_sec"
+  ],
+  "interfaces": [
+    {
+      "sourceFile": "mpn/generic/dcpi1_div_qr.c",
+      "symbol": "__gmpn_dcpi1_div_qr",
+      "allowBoundLocalTail": true,
+      "contract": "https://gmplib.org/manual/Converting-Floats | https://gmplib.org/manual/Converting-Integers | https://gmplib.org/manual/Formatted-Output-Functions | https://gmplib.org/manual/I_002fO-of-Floats | https://gmplib.org/manual/I_002fO-of-Integers | https://gmplib.org/manual/Integer-Division | https://gmplib.org/manual/Integer-Exponentiation | https://gmplib.org/manual/Integer-Roots | https://gmplib.org/manual/Low_002dlevel-Functions | https://gmplib.org/manual/Number-Theoretic-Functions | https://gmplib.org/manual/Rational-Conversions",
+      "boundary": "Verified function call paths from reviewed ordinary public GMP 6.3.0 APIs to the candidate implementation, limited to the captured contexts and registered L3 scope.",
+      "ordinaryPaths": {
+        "__gmp_asprintf": [
+          "__gmp_asprintf",
+          "__gmp_vasprintf",
+          "__gmp_doprnt",
+          "__gmp_doprnt_mpf2",
+          "__gmpf_get_str",
+          "__gmpn_tdiv_qr",
+          "__gmpn_dcpi1_div_qr"
+        ],
+        "__gmp_fprintf": [
+          "__gmp_fprintf",
+          "__gmp_doprnt",
+          "__gmp_doprnt_mpf2",
+          "__gmpf_get_str",
+          "__gmpn_tdiv_qr",
+          "__gmpn_dcpi1_div_qr"
+        ],
+        "__gmp_printf": [
+          "__gmp_printf",
+          "__gmp_doprnt",
+          "__gmp_doprnt_mpf2",
+          "__gmpf_get_str",
+          "__gmpn_tdiv_qr",
+          "__gmpn_dcpi1_div_qr"
+        ],
+        "__gmp_snprintf": [
+          "__gmp_snprintf",
+          "__gmp_doprnt",
+          "__gmp_doprnt_mpf2",
+          "__gmpf_get_str",
+          "__gmpn_tdiv_qr",
+          "__gmpn_dcpi1_div_qr"
+        ],
+        "__gmp_sprintf": [
+          "__gmp_sprintf",
+          "__gmp_doprnt",
+          "__gmp_doprnt_mpf2",
+          "__gmpf_get_str",
+          "__gmpn_tdiv_qr",
+          "__gmpn_dcpi1_div_qr"
+        ],
+        "__gmp_vasprintf": [
+          "__gmp_vasprintf",
+          "__gmp_doprnt",
+          "__gmp_doprnt_mpf2",
+          "__gmpf_get_str",
+          "__gmpn_tdiv_qr",
+          "__gmpn_dcpi1_div_qr"
+        ],
+        "__gmp_vfprintf": [
+          "__gmp_vfprintf",
+          "__gmp_doprnt",
+          "__gmp_doprnt_mpf2",
+          "__gmpf_get_str",
+          "__gmpn_tdiv_qr",
+          "__gmpn_dcpi1_div_qr"
+        ],
+        "__gmp_vprintf": [
+          "__gmp_vprintf",
+          "__gmp_doprnt",
+          "__gmp_doprnt_mpf2",
+          "__gmpf_get_str",
+          "__gmpn_tdiv_qr",
+          "__gmpn_dcpi1_div_qr"
+        ],
+        "__gmp_vsnprintf": [
+          "__gmp_vsnprintf",
+          "__gmp_doprnt",
+          "__gmp_doprnt_mpf2",
+          "__gmpf_get_str",
+          "__gmpn_tdiv_qr",
+          "__gmpn_dcpi1_div_qr"
+        ],
+        "__gmp_vsprintf": [
+          "__gmp_vsprintf",
+          "__gmp_doprnt",
+          "__gmp_doprnt_mpf2",
+          "__gmpf_get_str",
+          "__gmpn_tdiv_qr",
+          "__gmpn_dcpi1_div_qr"
+        ],
+        "__gmpf_get_str": [
+          "__gmpf_get_str",
+          "__gmpn_tdiv_qr",
+          "__gmpn_dcpi1_div_qr"
+        ],
+        "__gmpf_out_str": [
+          "__gmpf_out_str",
+          "__gmpf_get_str",
+          "__gmpn_tdiv_qr",
+          "__gmpn_dcpi1_div_qr"
+        ],
+        "__gmpn_divrem": [
+          "__gmpn_divrem",
+          "__gmpn_tdiv_qr",
+          "__gmpn_dcpi1_div_qr"
+        ],
+        "__gmpn_get_str": [
+          "__gmpn_get_str",
+          "__gmpn_tdiv_qr",
+          "__gmpn_dcpi1_div_qr"
+        ],
+        "__gmpn_sqrtrem": [
+          "__gmpn_sqrtrem",
+          "__gmpn_dcpi1_divappr_q",
+          "__gmpn_dcpi1_div_qr_n"
+        ],
+        "__gmpn_tdiv_qr": [
+          "__gmpn_tdiv_qr",
+          "__gmpn_dcpi1_div_qr"
+        ],
+        "__gmpq_get_str": [
+          "__gmpq_get_str",
+          "__gmpz_get_str",
+          "__gmpn_get_str",
+          "__gmpn_tdiv_qr",
+          "__gmpn_dcpi1_div_qr"
+        ],
+        "__gmpz_cdiv_q": [
+          "__gmpz_cdiv_q",
+          "__gmpz_tdiv_qr",
+          "__gmpn_tdiv_qr",
+          "__gmpn_dcpi1_div_qr"
+        ],
+        "__gmpz_cdiv_qr": [
+          "__gmpz_cdiv_qr",
+          "__gmpz_tdiv_qr",
+          "__gmpn_tdiv_qr",
+          "__gmpn_dcpi1_div_qr"
+        ],
+        "__gmpz_cdiv_r": [
+          "__gmpz_cdiv_r",
+          "__gmpz_tdiv_r",
+          "__gmpn_tdiv_qr",
+          "__gmpn_dcpi1_div_qr"
+        ],
+        "__gmpz_fdiv_q": [
+          "__gmpz_fdiv_q",
+          "__gmpz_tdiv_qr",
+          "__gmpn_tdiv_qr",
+          "__gmpn_dcpi1_div_qr"
+        ],
+        "__gmpz_fdiv_qr": [
+          "__gmpz_fdiv_qr",
+          "__gmpz_tdiv_qr",
+          "__gmpn_tdiv_qr",
+          "__gmpn_dcpi1_div_qr"
+        ],
+        "__gmpz_fdiv_r": [
+          "__gmpz_fdiv_r",
+          "__gmpz_tdiv_r",
+          "__gmpn_tdiv_qr",
+          "__gmpn_dcpi1_div_qr"
+        ],
+        "__gmpz_gcd": [
+          "__gmpz_gcd",
+          "__gmpn_gcd",
+          "__gmpn_tdiv_qr",
+          "__gmpn_dcpi1_div_qr"
+        ],
+        "__gmpz_gcdext": [
+          "__gmpz_gcdext",
+          "__gmpn_gcdext",
+          "__gmpn_tdiv_qr",
+          "__gmpn_dcpi1_div_qr"
+        ],
+        "__gmpz_get_str": [
+          "__gmpz_get_str",
+          "__gmpn_get_str",
+          "__gmpn_tdiv_qr",
+          "__gmpn_dcpi1_div_qr"
+        ],
+        "__gmpz_invert": [
+          "__gmpz_invert",
+          "__gmpz_gcdext",
+          "__gmpn_gcdext",
+          "__gmpn_tdiv_qr",
+          "__gmpn_dcpi1_div_qr"
+        ],
+        "__gmpz_mod": [
+          "__gmpz_mod",
+          "__gmpz_tdiv_r",
+          "__gmpn_tdiv_qr",
+          "__gmpn_dcpi1_div_qr"
+        ],
+        "__gmpz_nextprime": [
+          "__gmpz_nextprime",
+          "__gmpz_millerrabin",
+          "__gmpz_powm_ui",
+          "__gmpn_dcpi1_div_qr"
+        ],
+        "__gmpz_out_str": [
+          "__gmpz_out_str",
+          "__gmpn_get_str",
+          "__gmpn_tdiv_qr",
+          "__gmpn_dcpi1_div_qr"
+        ],
+        "__gmpz_perfect_square_p": [
+          "__gmpz_perfect_square_p",
+          "__gmpn_perfect_square_p",
+          "__gmpn_sqrtrem",
+          "__gmpn_dcpi1_divappr_q",
+          "__gmpn_dcpi1_div_qr_n"
+        ],
+        "__gmpz_powm": [
+          "__gmpz_powm",
+          "__gmpn_tdiv_qr",
+          "__gmpn_dcpi1_div_qr"
+        ],
+        "__gmpz_powm_ui": [
+          "__gmpz_powm_ui",
+          "__gmpn_dcpi1_div_qr"
+        ],
+        "__gmpz_probab_prime_p": [
+          "__gmpz_probab_prime_p",
+          "__gmpz_millerrabin",
+          "__gmpz_powm_ui",
+          "__gmpn_dcpi1_div_qr"
+        ],
+        "__gmpz_root": [
+          "__gmpz_root",
+          "__gmpn_rootrem",
+          "__gmpn_div_q",
+          "__gmpn_dcpi1_divappr_q",
+          "__gmpn_dcpi1_div_qr_n"
+        ],
+        "__gmpz_rootrem": [
+          "__gmpz_rootrem",
+          "__gmpn_rootrem",
+          "__gmpn_div_q",
+          "__gmpn_dcpi1_divappr_q",
+          "__gmpn_dcpi1_div_qr_n"
+        ],
+        "__gmpz_sqrt": [
+          "__gmpz_sqrt",
+          "__gmpn_sqrtrem",
+          "__gmpn_dcpi1_divappr_q",
+          "__gmpn_dcpi1_div_qr_n"
+        ],
+        "__gmpz_sqrtrem": [
+          "__gmpz_sqrtrem",
+          "__gmpn_sqrtrem",
+          "__gmpn_dcpi1_divappr_q",
+          "__gmpn_dcpi1_div_qr_n"
+        ],
+        "__gmpz_tdiv_q": [
+          "__gmpz_tdiv_q",
+          "__gmpn_div_q",
+          "__gmpn_dcpi1_divappr_q",
+          "__gmpn_dcpi1_div_qr_n"
+        ],
+        "__gmpz_tdiv_qr": [
+          "__gmpz_tdiv_qr",
+          "__gmpn_tdiv_qr",
+          "__gmpn_dcpi1_div_qr"
+        ],
+        "__gmpz_tdiv_r": [
+          "__gmpz_tdiv_r",
+          "__gmpn_tdiv_qr",
+          "__gmpn_dcpi1_div_qr"
+        ]
+      },
+      "notRequired": {
+        "cache_model": "The reviewed interfaces describe ordinary arithmetic, conversion, or I/O. No cache-access obligation is declared for these paths in this experiment. The registered secure-root screen found no named dependency in either build.",
+        "performance_trend": "The ordinary API contracts and recorded experiment declare no performance trend for these paired paths.",
+        "execution_mechanism": "The ordinary API contracts and recorded experiment declare no required execution mechanism for these paired paths."
+      }
+    },
+    {
+      "sourceFile": "mpn/generic/get_str.c",
+      "symbol": "mpn_bc_get_str",
+      "allowBoundLocalTail": true,
+      "contract": "https://gmplib.org/manual/Converting-Floats | https://gmplib.org/manual/Converting-Integers | https://gmplib.org/manual/Formatted-Output-Functions | https://gmplib.org/manual/I_002fO-of-Floats | https://gmplib.org/manual/I_002fO-of-Integers | https://gmplib.org/manual/Low_002dlevel-Functions | https://gmplib.org/manual/Rational-Conversions",
+      "boundary": "Verified function call paths from reviewed ordinary public GMP 6.3.0 APIs to the candidate implementation, limited to the captured contexts and registered L3 scope.",
+      "ordinaryPaths": {
+        "__gmp_asprintf": [
+          "__gmp_asprintf",
+          "__gmp_vasprintf",
+          "__gmp_doprnt",
+          "__gmpz_get_str",
+          "__gmpn_get_str"
+        ],
+        "__gmp_fprintf": [
+          "__gmp_fprintf",
+          "__gmp_doprnt",
+          "__gmpz_get_str",
+          "__gmpn_get_str"
+        ],
+        "__gmp_printf": [
+          "__gmp_printf",
+          "__gmp_doprnt",
+          "__gmpz_get_str",
+          "__gmpn_get_str"
+        ],
+        "__gmp_snprintf": [
+          "__gmp_snprintf",
+          "__gmp_doprnt",
+          "__gmpz_get_str",
+          "__gmpn_get_str"
+        ],
+        "__gmp_sprintf": [
+          "__gmp_sprintf",
+          "__gmp_doprnt",
+          "__gmpz_get_str",
+          "__gmpn_get_str"
+        ],
+        "__gmp_vasprintf": [
+          "__gmp_vasprintf",
+          "__gmp_doprnt",
+          "__gmpz_get_str",
+          "__gmpn_get_str"
+        ],
+        "__gmp_vfprintf": [
+          "__gmp_vfprintf",
+          "__gmp_doprnt",
+          "__gmpz_get_str",
+          "__gmpn_get_str"
+        ],
+        "__gmp_vprintf": [
+          "__gmp_vprintf",
+          "__gmp_doprnt",
+          "__gmpz_get_str",
+          "__gmpn_get_str"
+        ],
+        "__gmp_vsnprintf": [
+          "__gmp_vsnprintf",
+          "__gmp_doprnt",
+          "__gmpz_get_str",
+          "__gmpn_get_str"
+        ],
+        "__gmp_vsprintf": [
+          "__gmp_vsprintf",
+          "__gmp_doprnt",
+          "__gmpz_get_str",
+          "__gmpn_get_str"
+        ],
+        "__gmpf_get_str": [
+          "__gmpf_get_str",
+          "__gmpn_get_str"
+        ],
+        "__gmpf_out_str": [
+          "__gmpf_out_str",
+          "__gmpf_get_str",
+          "__gmpn_get_str"
+        ],
+        "__gmpn_get_str": [
+          "__gmpn_get_str"
+        ],
+        "__gmpq_get_str": [
+          "__gmpq_get_str",
+          "__gmpz_get_str",
+          "__gmpn_get_str"
+        ],
+        "__gmpz_get_str": [
+          "__gmpz_get_str",
+          "__gmpn_get_str"
+        ],
+        "__gmpz_out_str": [
+          "__gmpz_out_str",
+          "__gmpn_get_str"
+        ]
+      },
+      "notRequired": {
+        "cache_model": "The reviewed interfaces describe ordinary arithmetic, conversion, or I/O. No cache-access obligation is declared for these paths in this experiment. The registered secure-root screen found no named dependency in either build.",
+        "performance_trend": "The ordinary API contracts and recorded experiment declare no performance trend for these paired paths.",
+        "execution_mechanism": "The ordinary API contracts and recorded experiment declare no required execution mechanism for these paired paths."
+      }
+    },
+    {
+      "sourceFile": "mpn/generic/invertappr.c",
+      "symbol": "mpn_bc_invertappr",
+      "allowBoundLocalTail": true,
+      "contract": "https://gmplib.org/manual/Converting-Floats | https://gmplib.org/manual/Converting-Integers | https://gmplib.org/manual/Formatted-Output-Functions | https://gmplib.org/manual/I_002fO-of-Floats | https://gmplib.org/manual/I_002fO-of-Integers | https://gmplib.org/manual/Integer-Division | https://gmplib.org/manual/Integer-Exponentiation | https://gmplib.org/manual/Integer-Roots | https://gmplib.org/manual/Low_002dlevel-Functions | https://gmplib.org/manual/Number-Theoretic-Functions | https://gmplib.org/manual/Rational-Conversions",
+      "boundary": "Verified function call paths from reviewed ordinary public GMP 6.3.0 APIs to the candidate implementation, limited to the captured contexts and registered L3 scope.",
+      "ordinaryPaths": {
+        "__gmp_asprintf": [
+          "__gmp_asprintf",
+          "__gmp_vasprintf",
+          "__gmp_doprnt",
+          "__gmp_doprnt_mpf2",
+          "__gmpf_get_str",
+          "__gmpn_tdiv_qr",
+          "__gmpn_mu_div_qr",
+          "__gmpn_invertappr"
+        ],
+        "__gmp_fprintf": [
+          "__gmp_fprintf",
+          "__gmp_doprnt",
+          "__gmp_doprnt_mpf2",
+          "__gmpf_get_str",
+          "__gmpn_tdiv_qr",
+          "__gmpn_mu_div_qr",
+          "__gmpn_invertappr"
+        ],
+        "__gmp_printf": [
+          "__gmp_printf",
+          "__gmp_doprnt",
+          "__gmp_doprnt_mpf2",
+          "__gmpf_get_str",
+          "__gmpn_tdiv_qr",
+          "__gmpn_mu_div_qr",
+          "__gmpn_invertappr"
+        ],
+        "__gmp_snprintf": [
+          "__gmp_snprintf",
+          "__gmp_doprnt",
+          "__gmp_doprnt_mpf2",
+          "__gmpf_get_str",
+          "__gmpn_tdiv_qr",
+          "__gmpn_mu_div_qr",
+          "__gmpn_invertappr"
+        ],
+        "__gmp_sprintf": [
+          "__gmp_sprintf",
+          "__gmp_doprnt",
+          "__gmp_doprnt_mpf2",
+          "__gmpf_get_str",
+          "__gmpn_tdiv_qr",
+          "__gmpn_mu_div_qr",
+          "__gmpn_invertappr"
+        ],
+        "__gmp_vasprintf": [
+          "__gmp_vasprintf",
+          "__gmp_doprnt",
+          "__gmp_doprnt_mpf2",
+          "__gmpf_get_str",
+          "__gmpn_tdiv_qr",
+          "__gmpn_mu_div_qr",
+          "__gmpn_invertappr"
+        ],
+        "__gmp_vfprintf": [
+          "__gmp_vfprintf",
+          "__gmp_doprnt",
+          "__gmp_doprnt_mpf2",
+          "__gmpf_get_str",
+          "__gmpn_tdiv_qr",
+          "__gmpn_mu_div_qr",
+          "__gmpn_invertappr"
+        ],
+        "__gmp_vprintf": [
+          "__gmp_vprintf",
+          "__gmp_doprnt",
+          "__gmp_doprnt_mpf2",
+          "__gmpf_get_str",
+          "__gmpn_tdiv_qr",
+          "__gmpn_mu_div_qr",
+          "__gmpn_invertappr"
+        ],
+        "__gmp_vsnprintf": [
+          "__gmp_vsnprintf",
+          "__gmp_doprnt",
+          "__gmp_doprnt_mpf2",
+          "__gmpf_get_str",
+          "__gmpn_tdiv_qr",
+          "__gmpn_mu_div_qr",
+          "__gmpn_invertappr"
+        ],
+        "__gmp_vsprintf": [
+          "__gmp_vsprintf",
+          "__gmp_doprnt",
+          "__gmp_doprnt_mpf2",
+          "__gmpf_get_str",
+          "__gmpn_tdiv_qr",
+          "__gmpn_mu_div_qr",
+          "__gmpn_invertappr"
+        ],
+        "__gmpf_get_str": [
+          "__gmpf_get_str",
+          "__gmpn_tdiv_qr",
+          "__gmpn_mu_div_qr",
+          "__gmpn_invertappr"
+        ],
+        "__gmpf_out_str": [
+          "__gmpf_out_str",
+          "__gmpf_get_str",
+          "__gmpn_tdiv_qr",
+          "__gmpn_mu_div_qr",
+          "__gmpn_invertappr"
+        ],
+        "__gmpn_divrem": [
+          "__gmpn_divrem",
+          "__gmpn_tdiv_qr",
+          "__gmpn_mu_div_qr",
+          "__gmpn_invertappr"
+        ],
+        "__gmpn_get_str": [
+          "__gmpn_get_str",
+          "__gmpn_tdiv_qr",
+          "__gmpn_mu_div_qr",
+          "__gmpn_invertappr"
+        ],
+        "__gmpn_sqrtrem": [
+          "__gmpn_sqrtrem",
+          "__gmpn_mu_divappr_q",
+          "__gmpn_invertappr"
+        ],
+        "__gmpn_tdiv_qr": [
+          "__gmpn_tdiv_qr",
+          "__gmpn_mu_div_qr",
+          "__gmpn_invertappr"
+        ],
+        "__gmpq_get_str": [
+          "__gmpq_get_str",
+          "__gmpz_get_str",
+          "__gmpn_get_str",
+          "__gmpn_tdiv_qr",
+          "__gmpn_mu_div_qr",
+          "__gmpn_invertappr"
+        ],
+        "__gmpz_cdiv_q": [
+          "__gmpz_cdiv_q",
+          "__gmpz_tdiv_qr",
+          "__gmpn_tdiv_qr",
+          "__gmpn_mu_div_qr",
+          "__gmpn_invertappr"
+        ],
+        "__gmpz_cdiv_qr": [
+          "__gmpz_cdiv_qr",
+          "__gmpz_tdiv_qr",
+          "__gmpn_tdiv_qr",
+          "__gmpn_mu_div_qr",
+          "__gmpn_invertappr"
+        ],
+        "__gmpz_cdiv_r": [
+          "__gmpz_cdiv_r",
+          "__gmpz_tdiv_r",
+          "__gmpn_tdiv_qr",
+          "__gmpn_mu_div_qr",
+          "__gmpn_invertappr"
+        ],
+        "__gmpz_fdiv_q": [
+          "__gmpz_fdiv_q",
+          "__gmpz_tdiv_qr",
+          "__gmpn_tdiv_qr",
+          "__gmpn_mu_div_qr",
+          "__gmpn_invertappr"
+        ],
+        "__gmpz_fdiv_qr": [
+          "__gmpz_fdiv_qr",
+          "__gmpz_tdiv_qr",
+          "__gmpn_tdiv_qr",
+          "__gmpn_mu_div_qr",
+          "__gmpn_invertappr"
+        ],
+        "__gmpz_fdiv_r": [
+          "__gmpz_fdiv_r",
+          "__gmpz_tdiv_r",
+          "__gmpn_tdiv_qr",
+          "__gmpn_mu_div_qr",
+          "__gmpn_invertappr"
+        ],
+        "__gmpz_gcd": [
+          "__gmpz_gcd",
+          "__gmpn_gcd",
+          "__gmpn_tdiv_qr",
+          "__gmpn_mu_div_qr",
+          "__gmpn_invertappr"
+        ],
+        "__gmpz_gcdext": [
+          "__gmpz_gcdext",
+          "__gmpn_gcdext",
+          "__gmpn_tdiv_qr",
+          "__gmpn_mu_div_qr",
+          "__gmpn_invertappr"
+        ],
+        "__gmpz_get_str": [
+          "__gmpz_get_str",
+          "__gmpn_get_str",
+          "__gmpn_tdiv_qr",
+          "__gmpn_mu_div_qr",
+          "__gmpn_invertappr"
+        ],
+        "__gmpz_invert": [
+          "__gmpz_invert",
+          "__gmpz_gcdext",
+          "__gmpn_gcdext",
+          "__gmpn_tdiv_qr",
+          "__gmpn_mu_div_qr",
+          "__gmpn_invertappr"
+        ],
+        "__gmpz_mod": [
+          "__gmpz_mod",
+          "__gmpz_tdiv_r",
+          "__gmpn_tdiv_qr",
+          "__gmpn_mu_div_qr",
+          "__gmpn_invertappr"
+        ],
+        "__gmpz_nextprime": [
+          "__gmpz_nextprime",
+          "__gmpz_millerrabin",
+          "__gmpz_powm_ui",
+          "__gmpn_mu_div_qr",
+          "__gmpn_invertappr"
+        ],
+        "__gmpz_out_str": [
+          "__gmpz_out_str",
+          "__gmpn_get_str",
+          "__gmpn_tdiv_qr",
+          "__gmpn_mu_div_qr",
+          "__gmpn_invertappr"
+        ],
+        "__gmpz_perfect_square_p": [
+          "__gmpz_perfect_square_p",
+          "__gmpn_perfect_square_p",
+          "__gmpn_sqrtrem",
+          "__gmpn_mu_divappr_q",
+          "__gmpn_invertappr"
+        ],
+        "__gmpz_powm": [
+          "__gmpz_powm",
+          "__gmpn_tdiv_qr",
+          "__gmpn_mu_div_qr",
+          "__gmpn_invertappr"
+        ],
+        "__gmpz_powm_ui": [
+          "__gmpz_powm_ui",
+          "__gmpn_mu_div_qr",
+          "__gmpn_invertappr"
+        ],
+        "__gmpz_probab_prime_p": [
+          "__gmpz_probab_prime_p",
+          "__gmpz_millerrabin",
+          "__gmpz_powm_ui",
+          "__gmpn_mu_div_qr",
+          "__gmpn_invertappr"
+        ],
+        "__gmpz_root": [
+          "__gmpz_root",
+          "__gmpn_rootrem",
+          "__gmpn_div_q",
+          "__gmpn_mu_divappr_q",
+          "__gmpn_invertappr"
+        ],
+        "__gmpz_rootrem": [
+          "__gmpz_rootrem",
+          "__gmpn_rootrem",
+          "__gmpn_div_q",
+          "__gmpn_mu_divappr_q",
+          "__gmpn_invertappr"
+        ],
+        "__gmpz_sqrt": [
+          "__gmpz_sqrt",
+          "__gmpn_sqrtrem",
+          "__gmpn_mu_divappr_q",
+          "__gmpn_invertappr"
+        ],
+        "__gmpz_sqrtrem": [
+          "__gmpz_sqrtrem",
+          "__gmpn_sqrtrem",
+          "__gmpn_mu_divappr_q",
+          "__gmpn_invertappr"
+        ],
+        "__gmpz_tdiv_q": [
+          "__gmpz_tdiv_q",
+          "__gmpn_div_q",
+          "__gmpn_mu_divappr_q",
+          "__gmpn_invertappr"
+        ],
+        "__gmpz_tdiv_qr": [
+          "__gmpz_tdiv_qr",
+          "__gmpn_tdiv_qr",
+          "__gmpn_mu_div_qr",
+          "__gmpn_invertappr"
+        ],
+        "__gmpz_tdiv_r": [
+          "__gmpz_tdiv_r",
+          "__gmpn_tdiv_qr",
+          "__gmpn_mu_div_qr",
+          "__gmpn_invertappr"
+        ]
+      },
+      "notRequired": {
+        "cache_model": "The reviewed interfaces describe ordinary arithmetic, conversion, or I/O. No cache-access obligation is declared for these paths in this experiment. The registered secure-root screen found no named dependency in either build.",
+        "performance_trend": "The ordinary API contracts and recorded experiment declare no performance trend for these paired paths.",
+        "execution_mechanism": "The ordinary API contracts and recorded experiment declare no required execution mechanism for these paired paths."
+      }
+    },
+    {
+      "sourceFile": "mpn/generic/sqrtrem.c",
+      "symbol": "mpn_divappr_q",
+      "allowBoundLocalTail": true,
+      "contract": "https://gmplib.org/manual/Integer-Roots | https://gmplib.org/manual/Low_002dlevel-Functions | https://gmplib.org/manual/Number-Theoretic-Functions",
+      "boundary": "Verified function call paths from reviewed ordinary public GMP 6.3.0 APIs to the candidate implementation, limited to the captured contexts and registered L3 scope.",
+      "ordinaryPaths": {
+        "__gmpn_sqrtrem": [
+          "__gmpn_sqrtrem"
+        ],
+        "__gmpz_nextprime": [
+          "__gmpz_nextprime",
+          "__gmpz_sqrt",
+          "__gmpn_sqrtrem"
+        ],
+        "__gmpz_perfect_square_p": [
+          "__gmpz_perfect_square_p",
+          "__gmpn_perfect_square_p",
+          "__gmpn_sqrtrem"
+        ],
+        "__gmpz_probab_prime_p": [
+          "__gmpz_probab_prime_p",
+          "__gmpz_millerrabin",
+          "__gmpz_stronglucas",
+          "__gmpn_sqrtrem"
+        ],
+        "__gmpz_root": [
+          "__gmpz_root",
+          "__gmpn_rootrem",
+          "__gmpn_sqrtrem"
+        ],
+        "__gmpz_rootrem": [
+          "__gmpz_rootrem",
+          "__gmpn_rootrem",
+          "__gmpn_sqrtrem"
+        ],
+        "__gmpz_sqrt": [
+          "__gmpz_sqrt",
+          "__gmpn_sqrtrem"
+        ],
+        "__gmpz_sqrtrem": [
+          "__gmpz_sqrtrem",
+          "__gmpn_sqrtrem"
+        ]
+      },
+      "notRequired": {
+        "cache_model": "The reviewed interfaces describe ordinary arithmetic, conversion, or I/O. No cache-access obligation is declared for these paths in this experiment. The registered secure-root screen found no named dependency in either build.",
+        "performance_trend": "The ordinary API contracts and recorded experiment declare no performance trend for these paired paths.",
+        "execution_mechanism": "The ordinary API contracts and recorded experiment declare no required execution mechanism for these paired paths."
+      }
+    }
+  ]
+}
