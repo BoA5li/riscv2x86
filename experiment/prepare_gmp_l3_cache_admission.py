@@ -59,6 +59,46 @@ def selection(qual, impact, built):
     return selected
 
 
+@lru_cache(maxsize=None)
+def static_l1_replay(spec_path, spec_digest, source_ref, target_ref, receipt_key):
+    spec_ref = d.snapshot(spec_path)
+    require(spec_ref['digest'] == spec_digest, 'Static L1 specification changed')
+    spec = machine.read_ref(spec_ref)
+    artifacts = [
+        machine.static.ProgramArtifact(side, path, 'executable', digest)
+        for side, (path, digest) in zip(SIDES, (source_ref, target_ref))
+    ]
+    root = Path(spec_path).parent / 'observations'
+    retained = d.snapshot(root / 'observations.json')
+    run = machine.project.rederive_observations(spec, *artifacts, root)
+    require(run == machine.read_ref(retained), 'Replayed static L1 observations differ')
+    result = machine.static.finite.assess(spec, run)
+    require(d.identity(result) == receipt_key and result['status'] == 'verified',
+            'Replayed static L1 comparison differs')
+    return retained
+
+
+def static_l1_admission(layer, builds):
+    if layer['status'] != 'verified' or layer.get('evidenceIdentity'):
+        return layer, []
+    spec_ref = layer['executionSpec']
+    logs = layer['observationFiles']
+    d.verify_snapshots([spec_ref, *logs])
+    comparison = layer['comparison']
+    comparison_key = d.identity(comparison)
+    retained = static_l1_replay(spec_ref['path'], spec_ref['digest'], *(
+        (builds[s]['executable']['path'], builds[s]['executable']['digest']) for s in SIDES
+    ), comparison_key)
+    require(retained in logs, 'Static L1 observation is not part of the archived receipt')
+    d.verify_snapshots([spec_ref, *logs])
+    identity = d.identity({'receiptKind': 'replayed_static_finite_l1_for_cache_admission',
+                           'executionSpec': spec_ref, 'observation': retained,
+                           'observationFiles': logs, 'comparisonIdentity': comparison_key,
+                           'executables': {s: builds[s]['executable'] for s in SIDES}})
+    return {**layer, 'evidenceIdentity': identity, 'receiptKind': 'replayed_static_finite_l1_for_cache_admission'}, [
+        spec_ref, *logs]
+
+
 def instance_layers(row, edit, group, contexts):
     context = contexts[row['route']][row['contextIdentity']]
     if row['route'] == 'static':
@@ -81,11 +121,15 @@ def instance_layers(row, edit, group, contexts):
     item = next(x for x in report['instances'] if all(x.get(k) == row[k] for k in machine.KEYS))
     if row['route'] == 'static':
         layers = {k: item[k] for k in LEVELS}
+        if layers['L0']['status'] == 'verified':
+            require(layers['L0']['evidenceIdentity'] == d.identity(context['builds']), 'Static L0 build receipt differs')
+        layers['L1'], l1_refs = static_l1_admission(layers['L1'], context['builds'])
+        refs.extend(l1_refs)
     else:
         matches = [a for a in item['formalAttempts'] if a['attemptArtifactId'] == edit['edit']['attemptArtifactId']]
         require(len(matches) == 1, 'Exact shared attempt not present in the captured report')
         layers = {r['level']: r for r in matches[0]['layers'] if r['level'] in LEVELS}
-    return {k: {name: layers.get(k, {}).get(name) for name in ('status', 'evidenceIdentity')}
+    return {k: {name: layers.get(k, {}).get(name) for name in ('status', 'evidenceIdentity', 'receiptKind')}
             for k in LEVELS}, refs
 
 
@@ -152,11 +196,13 @@ def write_plan(qual, impact, built, contexts, refs):
     for ref in preserved:
         require(unique.setdefault(ref['path'], ref) == ref, 'Conflicting retained artifact refs')
     d.verify_snapshots(unique.values())
+    verified_by_route = Counter(row['route'] for row in results if all(
+        r['status'] == 'verified' and r['evidenceIdentity'] for r in row['prerequisiteLayers'].values()))
     return d.seal({'schemaVersion': 'riscv2x86.gmp-l3-cache-admission-plan.v1', 'inputs': list(unique.values()),
                    'candidates': results, 'pilotSubjects': pilots,
                    'candidateCount': len(results), 'byRoute': dict(Counter(r['route'] for r in results)),
-                   'prerequisitesVerifiedCount': sum(all(r['status'] == 'verified' and r['evidenceIdentity']
-                       for r in row['prerequisiteLayers'].values()) for row in results),
+                   'prerequisitesVerifiedCount': sum(verified_by_route.values()),
+                   'prerequisitesVerifiedByRoute': dict(verified_by_route),
                    'linkedBoundaryResolvedCount': sum(not any(
                        reason.endswith('_linked_boundary_range_unresolved') for reason in row['reasonCodes'])
                        for row in results),
@@ -187,7 +233,7 @@ def main():
         plan = write_plan(qual, impact, built, contexts, refs)
         audit.write(args.output, plan)
         print(json.dumps({k: plan[k] for k in ('candidateCount', 'byRoute', 'pilotSubjects',
-            'prerequisitesVerifiedCount', 'linkedBoundaryResolvedCount', 'admittedForFormalObservation',
+            'prerequisitesVerifiedCount', 'prerequisitesVerifiedByRoute', 'linkedBoundaryResolvedCount', 'admittedForFormalObservation',
             'observationExecuted')}))
         print(args.output.resolve())
         return 0
