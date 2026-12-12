@@ -1,0 +1,128 @@
+"""Recover total integer division from a closed, instruction-local p-code region."""
+
+from .pcode_ir import VarKind
+
+DIVISION_OPS = {
+    "INT_DIV": "unsigned_quotient",
+    "INT_SDIV": "signed_quotient",
+    "INT_REM": "unsigned_remainder",
+    "INT_SREM": "signed_remainder",
+}
+
+
+def build(*, blocks, runtime_status, operands, xlen):
+    from .source_model import (
+        SourceOperandAccess, SourceValueOperationKind, SourceValueOperationModel,
+        canonicalize_riscv_register_name,
+    )
+
+    if xlen != 64 or len(blocks) != 1 or not runtime_status.structurally_valid or not operands.complete:
+        return None
+    block = blocks[0]
+    if len(block.instructions) != 1 or block.successors or block.call_targets:
+        return None
+    insn = block.instructions[0]
+    if insn.has_atomic or insn.has_call_or_return_op or insn.barrier_info or insn.has_unknown_barrier:
+        return None
+    ops = [op for op in insn.ops if op.opcode != "IMARK"]
+    parts = [i for i, op in enumerate(ops) if op.opcode == "CBRANCH"]
+    if len(parts) != 1:
+        return None
+    branch_index = parts[0]
+    if not branch_index or len(ops) not in (branch_index + 4, branch_index + 5):
+        return None
+    check, branch, zero, exit_, divide = ops[branch_index - 1:branch_index + 4]
+    name = DIVISION_OPS.get(divide.opcode)
+    if name is None or divide.output is None or len(divide.inputs) != 2:
+        return None
+    width = divide.output.size
+    if width not in (4, 8) or any(var.size != width for var in divide.inputs):
+        return None
+    word = width == 4
+    if len(ops) != branch_index + (5 if word else 4):
+        return None
+
+    output = ops[-1].output
+    if output is None or output.kind is not VarKind.REG or output.size != 8 or zero.output != output:
+        return None
+    if word:
+        extend = ops[-1]
+        if (extend.opcode != "INT_SEXT" or extend.inputs != [divide.output]
+                or divide.output.kind is not VarKind.UNIQUE):
+            return None
+    if (check.opcode != "INT_NOTEQUAL" or check.output is None
+            or check.output.kind is not VarKind.UNIQUE or check.output.size != 1
+            or len(check.inputs) != 2 or check.inputs[0] != divide.inputs[1]
+            or check.inputs[1].size != width or check.inputs[1].kind is not VarKind.CONST
+            or check.inputs[1].offset != 0):
+        return None
+    if (branch.output is not None or len(branch.inputs) != 2
+            or branch.inputs[0].kind is not VarKind.CONST or branch.inputs[0].offset != 3
+            or branch.inputs[1] != check.output):
+        return None
+    if (exit_.opcode != "BRANCH" or exit_.output is not None or len(exit_.inputs) != 1
+            or exit_.inputs[0].kind is not VarKind.MEM or exit_.inputs[0].space != "ram"
+            or exit_.inputs[0].offset != insn.addr + insn.size):
+        return None
+    if zero.opcode != "COPY" or len(zero.inputs) != 1 or zero.inputs[0].size != 8:
+        return None
+
+    # Only local aliases and the two possible zero-result computations may
+    # precede the guard. Track all definitions so an extra operation cannot
+    # be mistaken for this value-only region.
+    definitions = {}
+    for op in ops[:branch_index - 1]:
+        if (op.output is None or op.output.kind is not VarKind.UNIQUE
+                or op.output in definitions or len(op.inputs) != 1):
+            return None
+        definitions[op.output] = op
+    if check.output in definitions or (word and divide.output in definitions):
+        return None
+    used = set()
+
+    def resolve(var, opcode):
+        op = definitions.get(var)
+        if op is None or op.opcode != opcode:
+            return None
+        used.add(var)
+        return op.inputs[0]
+
+    registers = {canonicalize_riscv_register_name(key): value
+                 for key, value in runtime_status.rv_to_operand_index.items()}
+
+    def slot(var):
+        if var is not None and var.kind is VarKind.REG:
+            return registers.get(canonicalize_riscv_register_name(var.name))
+        return None
+
+    inputs = []
+    for var in divide.inputs:
+        if var.kind is VarKind.UNIQUE:
+            var = resolve(var, "COPY")
+        if var is None or var.size != width or slot(var) is None:
+            return None
+        inputs.append(slot(var))
+
+    zero_value = zero.inputs[0]
+    if name.endswith("quotient"):
+        if zero_value.kind is VarKind.UNIQUE:
+            origin = resolve(zero_value, "INT_NEGATE")
+            if origin is None or origin.size != 8 or origin.kind is not VarKind.CONST or origin.offset != 0:
+                return None
+        elif zero_value.kind is not VarKind.CONST or zero_value.offset % (1 << 64) != (1 << 64) - 1:
+            return None
+    elif word:
+        if resolve(zero_value, "INT_SEXT") != divide.inputs[0]:
+            return None
+    elif slot(zero_value) != inputs[0]:
+        return None
+
+    result = slot(output)
+    roles = {op.source_operand_index: op.access for op in operands.operands if op.width_bits == 64}
+    if (used != definitions.keys() or result is None or len({result, *inputs}) != 3
+            or roles != {result: SourceOperandAccess.OUTPUT,
+                         inputs[0]: SourceOperandAccess.INPUT, inputs[1]: SourceOperandAccess.INPUT}
+            or len(operands.operands) != 3):
+        return None
+    kind = SourceValueOperationKind(("word_" if word else "") + name)
+    return SourceValueOperationModel(kind, tuple(inputs), result, True)

@@ -168,7 +168,7 @@ def test_phase6c_reports_the_exact_failed_wide_integer_operand_check(tmp_path):
 
 @pytest.mark.parametrize(("signed", "word"), [
     (False, None), (True, None), ("mixed", None), (False, "3b85c502"),
-    (False, "3bd5c540"),
+    (False, "3bd5c540"), (False, "33c5c502"), (False, "3bf5c502"),
 ])
 def test_original_pipeline_reaches_emitted_archive_with_real_lifter(tmp_path,monkeypatch,signed,word):
     from riscv2x86_py import pipeline
@@ -183,7 +183,8 @@ def test_original_pipeline_reaches_emitted_archive_with_real_lifter(tmp_path,mon
     if word is not None:
         fragment = finding['fragment']
         for field in ('asmText', 'rawAsmText'):
-            fragment[field] = fragment[field].replace('mulhu', 'mulw' if word == '3b85c502' else 'sraw')
+            fragment[field] = fragment[field].replace('mulhu', {'3b85c502': 'mulw', '3bd5c540': 'sraw',
+                                '33c5c502': 'div', '3bf5c502': 'remuw'}[word])
         fragment['inputs'][0]['constraint'] = 'r'
     input_path=tmp_path/'report.json';input_path.write_text(json.dumps(report))
     ctx=pypcode.Context('RISCV:LE:64:default');names={}
@@ -202,6 +203,8 @@ def test_original_pipeline_reaches_emitted_archive_with_real_lifter(tmp_path,mon
     assert archived.attempts[0].translation_outcome.value=='emitted',output.read_text()
     value=json.loads(output.read_text())['findings'][0]
     assert value['sourceModelDiagnostics']['valueOperationKind'] == (
+        'signed_quotient' if word == '33c5c502' else
+        'word_unsigned_remainder' if word == '3bf5c502' else
         'word_sar_sign_extend' if word == '3bd5c540' else
         'word_mul_sign_extend' if word is not None else
         'mixed_multiply_high' if signed == 'mixed' else

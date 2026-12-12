@@ -7,6 +7,8 @@ either. No C helper, stack access or hidden call is introduced.
 from functools import lru_cache
 import json
 
+from . import division_target
+
 CONTRACT='x86.gnu-att.gpr.unsigned-multiply-high.u32-u64.v1'
 SIGNED_CONTRACT = 'x86.gnu-att.gpr.signed-multiply-high.u32-u64.v1'
 MIXED_CONTRACT = 'x86.gnu-att.gpr.mixed-multiply-high.u32-u64.v1'
@@ -20,18 +22,21 @@ WORD_OPERATIONS = {
     'word_sar_sign_extend': 'sarl',
 }
 WORD_SHIFTS = frozenset({"word_shl_sign_extend", "word_shr_sign_extend", "word_sar_sign_extend"})
-ORDERED_OPERATIONS = frozenset({'mixed_multiply_high', *WORD_OPERATIONS})
+ORDERED_OPERATIONS = frozenset({'mixed_multiply_high', *WORD_OPERATIONS, *division_target.KINDS})
 CONTRACT_BY_OPERATION = {
     'unsigned_multiply_high': CONTRACT,
     'signed_multiply_high': SIGNED_CONTRACT,
     'mixed_multiply_high': MIXED_CONTRACT,
     **dict.fromkeys(WORD_OPERATIONS, WORD_CONTRACT),
+    **dict.fromkeys(division_target.KINDS, division_target.CONTRACT),
 }
 CLOBBERS=('rax','rdx')
 MIXED_CLOBBERS = (*CLOBBERS, 'rcx')
 
 
 def register_clobbers(kind, immediate=None):
+    if kind in division_target.KINDS:
+        return division_target.clobbers(kind)
     if kind in WORD_SHIFTS and immediate is None:
         return ("rax", "rcx")
     if kind in WORD_OPERATIONS:
@@ -96,7 +101,7 @@ def applicability_failures(model):
     if len(set(order)) != expected_inputs + 1 or set(order) != set(by_index):
         return (*failures, 'operand_index_binding_mismatch')
     width = by_index[order[0]].width_bits
-    allowed_widths = (64,) if operation.kind.value in WORD_OPERATIONS else (32, 64)
+    allowed_widths = (64,) if operation.kind.value in WORD_OPERATIONS or operation.kind.value in division_target.KINDS else (32, 64)
     if width not in allowed_widths or model.xlen != width:
         failures.append('output_width_unsupported')
     for index in order:
@@ -294,7 +299,9 @@ def prove(r):
         return reject(r,E.PLAN_CONTRACT_MISSING)
     kind = s.value_operation.kind.value
     width = s.operands.operands[0].width_bits
-    if kind in WORD_OPERATIONS:
+    if kind in division_target.KINDS:
+        proven = division_target.lemma(kind)
+    elif kind in WORD_OPERATIONS:
         proven = word_binary_lemma(kind)
     elif kind == "mixed_multiply_high":
         proven = mixed_bitvector_lemma(width)
@@ -325,7 +332,11 @@ def recipe(approved):
         return None
     width=outputs[0].width_bits
     multiply = 'imul' if kind == 'signed_multiply_high' else 'mul'
-    if kind in WORD_OPERATIONS:
+    if kind in division_target.KINDS:
+        if width != 64:
+            return None
+        text = division_target.asm(kind)
+    elif kind in WORD_OPERATIONS:
         if width != 64:
             return None
         instructions = ['movl %k1, %%eax']

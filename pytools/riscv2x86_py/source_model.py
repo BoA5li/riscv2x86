@@ -1223,6 +1223,14 @@ def build_source_semantic_model(
     read_only_csr_candidate = _build_read_only_csr_model(
         blocks=blocks, runtime_status=runtime_status, operands=operands,
     )
+    from .division_source import build as build_division
+    division = build_division(blocks=blocks, runtime_status=runtime_status,
+                              operands=operands, xlen=xlen)
+    if division is not None and (shell.has_asm_goto or shell.has_external_control_flow
+                                 or memory.reads_memory or memory.writes_memory
+                                 or memory.has_atomic or memory.has_memory_barrier
+                                 or memory.has_instruction_barrier):
+        division = None
     # A matched local select/jump or closed LR/SC region has no calls,
     # returns, indirect edges or separate microarchitecture operation.  Record these facts here at the Phase-6A
     # boundary instead of treating the summary producer's former
@@ -1240,6 +1248,20 @@ def build_source_semantic_model(
             runtime_facts=runtime_facts,
         )
         memory = _build_memory_model(analysis_summary, runtime_facts)
+
+    if division is not None:
+        # The checked p-code branch is internal to the value computation.
+        # Both paths have the same machine-level fallthrough.
+        analysis_summary = replace(
+            analysis_summary, has_branch=False, has_return=False, has_tail_call=False,
+            has_indirect_control_flow=False, has_timing_source=False,
+            has_cache_operation=False, has_speculation_control=False,
+        )
+        control_flow = replace(
+            control_flow, has_internal_branch=False, has_return=False,
+            has_indirect_control_flow=False, has_tail_call=False,
+            has_unknown_target=False, has_multiple_exits=False,
+        )
 
     microarch = _build_microarch_model(
         fragment=fragment, shell=shell, summary=analysis_summary,
@@ -1303,7 +1325,7 @@ def build_source_semantic_model(
             complete=operation.complete and privileged_state.complete,
         )
 
-    value_operation = _build_value_operation_model(
+    value_operation = division or _build_value_operation_model(
         blocks=blocks,
         runtime_status=runtime_status,
         operands=operands,
@@ -3171,6 +3193,14 @@ class SourceValueOperationKind(str, Enum):
     WORD_SHL_SIGN_EXTEND = "word_shl_sign_extend"
     WORD_SHR_SIGN_EXTEND = "word_shr_sign_extend"
     WORD_SAR_SIGN_EXTEND = "word_sar_sign_extend"
+    SIGNED_QUOTIENT = "signed_quotient"
+    SIGNED_REMAINDER = "signed_remainder"
+    UNSIGNED_QUOTIENT = "unsigned_quotient"
+    UNSIGNED_REMAINDER = "unsigned_remainder"
+    WORD_SIGNED_QUOTIENT = "word_signed_quotient"
+    WORD_SIGNED_REMAINDER = "word_signed_remainder"
+    WORD_UNSIGNED_QUOTIENT = "word_unsigned_quotient"
+    WORD_UNSIGNED_REMAINDER = "word_unsigned_remainder"
     ZERO_EXTEND = "zero_extend"
     TRUNCATE = "truncate"
     # This is deliberately a named, finite straight-line contract rather
