@@ -121,7 +121,9 @@ def applicability_failures(model):
             ('width_mismatch', operand.width_bits != width),
             ('compiler_integer_type_incomplete', not operand.compiler_integer_type_complete),
             ('fixed_register_unsupported', operand.fixed_register_name),
-            ('tied_operand_unsupported', operand.tied_to_source_operand_index is not None),
+            ('tied_operand_unsupported', operand.tied_to_source_operand_index is not None
+             and (index == order[0] or operand.tied_to_source_operand_index != order[0]
+                  or result_reads_input or by_index[order[0]].early_clobber)),
         ) if failed)
         if index == order[0]:
             expected_access = (SourceOperandAccess.READ_WRITE if result_reads_input
@@ -152,7 +154,8 @@ def applicability_failures(model):
             if operand.early_clobber:
                 failures.append(prefix + 'input_early_clobber_unsupported')
     identity = tuple(range(len(by_index)))
-    if len(operation.input_operand_indexes) == 2 and not result_reads_input:
+    if (len(operation.input_operand_indexes) == 2 and not result_reads_input
+            and not any(item.tied_to_source_operand_index is not None for item in by_index.values())):
         # Only distinct standalone inputs may be permuted.
         swap = list(identity)
         first, second = operation.input_operand_indexes
@@ -204,9 +207,11 @@ def derive(s,plan,env):
         target_role = (Role.READ_WRITE if read_write else Role.OUTPUT if output else Role.INPUT)
         typ=o.lvalue.c_type_id if output else o.expression.c_type_id
         operands.append(X86GprOperandContract(o.source_operand_index,role,o.width_bits,o.signedness.value,
-            typ,'zero_extend' if o.width_bits==32 else 'preserve',early_clobber=o.early_clobber))
+            typ,'zero_extend' if o.width_bits==32 else 'preserve',
+            tied_to_source_operand_index=o.tied_to_source_operand_index, early_clobber=o.early_clobber))
         target.append(TargetOperandConstraint(o.source_operand_index,target_role,
-            frozenset({Class.GENERAL_REGISTER}),None,o.early_clobber,o.width_bits,o.signedness,False,None,'r'))
+            frozenset({Class.GENERAL_REGISTER}),o.tied_to_source_operand_index,
+            o.early_clobber,o.width_bits,o.signedness,False,None,'r'))
     clobbers = register_clobbers(s.value_operation.kind.value, s.value_operation.immediate_value)
     contract=X86GnuInlineAsmContract(tuple(operands),s.shell.is_volatile,True,'x86:gpr_inline_asm',
         s.value_operation.kind,immediate_value=s.value_operation.immediate_value,implicit_clobbers=clobbers,operand_relation_identity=s.operand_relation_identity,

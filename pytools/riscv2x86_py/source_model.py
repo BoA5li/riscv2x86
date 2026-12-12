@@ -4228,6 +4228,20 @@ def _build_operand_model(
     # These three adapters are the only project-specific points that need
     # to be wired to TranslationRuntimeFacts.
     authoritative_bindings = _runtime_operand_bindings(runtime_facts)
+    from .gnu_operand_contract import parse_riscv_operand
+    for index, output in getattr(runtime_facts, "matched_input_outputs", {}).items():
+        if not (0 <= output < len(shell.outputs) <= index < len(shell.all_operands)):
+            continue
+        if index in authoritative_bindings or output not in authoritative_bindings:
+            continue
+        try:
+            tied = parse_riscv_operand(shell.all_operands[index].constraint, output=False)
+            target = parse_riscv_operand(shell.outputs[output].constraint, output=True)
+        except ValueError:
+            continue
+        if (tied.matching_output == output and target.role == "value"
+                and target.access == "output" and target.early_clobber is False):
+            authoritative_bindings[index] = authoritative_bindings[output]
     authoritative_widths = _runtime_operand_widths(runtime_facts)
     authoritative_semantics = _runtime_operand_semantics(
         runtime_facts,
@@ -4570,7 +4584,8 @@ def _runtime_operand_semantics(
         if index < 0 or index >= len(all_operands):
             continue
         operand = all_operands[index]
-        if operand.is_tied:
+        tie = runtime_facts.matched_input_outputs.get(index)
+        if operand.is_tied and tie is None:
             continue
         constraint = operand.constraint.strip()
         # This classification only recognizes the small GPR/immediate family
@@ -4640,7 +4655,7 @@ def _runtime_operand_semantics(
             reads=reads,
             writes=writes,
             read_before_write=access is SourceOperandAccess.READ_WRITE,
-            tied_to_source_operand_index=None,
+            tied_to_source_operand_index=tie,
             early_clobber=operand.is_early_clobber,
             fixed_register_name=None,
             expression=expression,

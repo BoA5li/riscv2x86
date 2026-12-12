@@ -1053,16 +1053,32 @@ def _phase7_shell_semantics_blockers(f: Finding, tr) -> List[str]:
             "early-clobber output constraint"
         )
 
-    # tied operand 与 early-clobber 不同。
-    #
-    # early-clobber 可通过 =&r / +&r 在 x86 replacement 中直接表达；
-    # tied operand 需要证明输入、输出共享同一 GCC operand，因此当前
-    # 若未实现显式验证仍保守拒绝。
     if has_tied_operand:
-        reasons.append(
-            "tied operand constraint present; current x86 inline-asm path "
-            "has no explicit preservation proof for it"
-        )
+        from .gnu_operand_relations import derive as derive_operand_relation
+        from .l2_effect_proof import effect_proof_facts_from_dict
+        from .wide_integer_target import CONTRACT_BY_OPERATION
+        approved_ties = False
+        try:
+            relation = derive_operand_relation(
+                [item.constraint for item in frag.outputs],
+                [item.constraint for item in frag.inputs],
+            )
+            ties = tuple(sorted(f"{row['operandIndex']}:{row['matchingOutput']}"
+                                for row in relation["operands"] if row["matchingOutput"] is not None))
+            facts = effect_proof_facts_from_dict(artifact["l2EffectProofFacts"])
+            approved_ties = (
+                bool(ties) and artifact.get("proofStatus") == "approved"
+                and artifact.get("rendererSemanticContractId") in CONTRACT_BY_OPERATION.values()
+                and artifact.get("sourceSliceDigest") == _approval_digest(frag.rawAsmText)
+                and artifact.get("replacementDigest") == _approval_digest(replacement)
+                and artifact.get("proofIdentity") == facts.proof_identity
+                and facts.complete and facts.shell_relation.complete
+                and facts.shell_relation.tied_operands == ties
+            )
+        except (KeyError, TypeError, ValueError):
+            pass
+        if not approved_ties:
+            reasons.append("tied operand constraint lacks a bound preservation proof")
 
     if is_volatile and "volatile" not in lower_repl:
         reasons.append(

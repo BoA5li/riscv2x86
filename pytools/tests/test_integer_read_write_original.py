@@ -84,15 +84,17 @@ def test_read_write_requires_proved_lvalue_evaluation(tmp_path):
     assert not wide_integer_target.applicable(model)
 
 
-def test_read_write_reaches_original_pipeline(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("tied", "function"), [(False, 2), (True, 2), (True, 4)])
+def test_read_write_reaches_original_pipeline(tmp_path, monkeypatch, tied, function):
     import json
 
     import pypcode
 
     from riscv2x86_py import pipeline
-    from riscv2x86_py.assemble import AssembleResult
+    from riscv2x86_py.assemble import AssembleResult, materialize_template
     from riscv2x86_py.ghidra_pythonrun_bridge import PythonRunRegisterNameResolver
-    from riscv2x86_py.runtime_facts import TranslationRuntimeFacts
+    from riscv2x86_py.runtime_facts import build_assembled_translation_runtime_facts
+    from riscv2x86_py.schema import load_report
     from riscv2x86_py.translation_attempt import load_translation_attempt_archive
     from .test_native_instance_binding import example
 
@@ -100,23 +102,58 @@ def test_read_write_reaches_original_pipeline(tmp_path, monkeypatch):
     finding = report["findings"][0]
     finding.update(fileName=str(tmp_path / "input.i"), hasRewriteRange=True)
     fragment = finding["fragment"]
-    asm = "mulhsu %0, %1, %0"
+    mnemonic = "mulhsu" if function == 2 else "div"
+    asm = f"{mnemonic} %0, %1, %0"
     fragment.update(fileName=finding["fileName"], id="read-write-product", rawAsmText=asm, asmText=asm)
-    fragment["outputs"][0]["constraint"] = "+r"
-    fragment["inputs"].pop()
+    fragment["outputs"][0]["constraint"] = "=r" if tied else "+r"
+    if tied:
+        fragment.update(rawAsmText=f"{mnemonic} %0, %1, %2", asmText=f"{mnemonic} %0, %1, %2")
+        fragment["inputs"][1].update(constraint="0", isTied=True)
+    else:
+        fragment["inputs"].pop()
     fragment["inputs"][0]["constraint"] = "r"
     path = tmp_path / "frontend.json"
     path.write_text(json.dumps(report))
     context = pypcode.Context("RISCV:LE:64:default")
-    registers = {("register", context.registers[name].offset, 8): name for name in ("a0", "a1")}
-    facts = TranslationRuntimeFacts(rv_to_operand_index={"a0": 0, "a1": 1},
-                                    operand_width_bits={0: 64, 1: 64})
+    materialized = materialize_template(load_report(str(path))[0].fragment)
+    facts = build_assembled_translation_runtime_facts(
+        operand_bindings=materialized.operand_bindings,
+        operand_width_bits={index: 64 for index in range(3 if tied else 2)},
+        matching_constraints={2: 0} if tied else {},
+    )
+    registers = {("register", context.registers[name].offset, 8): name
+                 for name in facts.rv_to_operand_index}
+    def reg(index):
+        name = next(key for key, value in facts.rv_to_operand_index.items() if index == value)
+        return (context.registers[name].offset - context.registers["zero"].offset) // 8
+    word = (1 << 25) | (reg(0) << 20) | (reg(1) << 15) | (function << 12) | (reg(0) << 7) | 0x33
     monkeypatch.setattr(pipeline, "assemble", lambda *args, **kwargs: AssembleResult(
-        True, bytes.fromhex(encoding(2, reverse=True)), [], translation_runtime_facts=facts,
+        True, word.to_bytes(4, "little"), [], translation_runtime_facts=facts,
     ))
     result = tmp_path / "translated.json"
     pipeline.run(str(path), str(result), register_name_resolver=PythonRunRegisterNameResolver(registers),
                  verify_enabled=False)
     archive = load_translation_attempt_archive(str(result) + ".attempts.json")
     assert [item.translation_outcome.value for item in archive.attempts] == ["emitted"]
-    assert '"+r"(hi)' in archive.attempts[0].candidate_replacement
+    output = archive.attempts[0].candidate_replacement
+    if tied:
+        assert '"=r"(hi)' in output and '"0"(right)' in output
+    else:
+        assert '"+r"(hi)' in output
+    cc = shutil.which("gcc")
+    if not cc:
+        pytest.skip("host GCC required")
+    source = tmp_path / "matching.c"
+    obj = tmp_path / "matching.so"
+    if tied:
+        source.write_text(f"unsigned long run(unsigned long left, unsigned long right) {{"
+                          f"unsigned long hi; {output} return hi; }}")
+    else:
+        source.write_text(f"unsigned long run(unsigned long left, unsigned long hi) {{"
+                          f"{output} return hi; }}")
+    subprocess.run([cc, "-shared", "-fPIC", "-O2", "-Wall", "-Werror", str(source), "-o", str(obj)],
+                   check=True, capture_output=True)
+    fn = ctypes.CDLL(str(obj)).run
+    fn.argtypes = [ctypes.c_uint64, ctypes.c_uint64]
+    fn.restype = ctypes.c_uint64
+    assert fn((1 << 64) - 8, 2) == (1 << 64) - (1 if function == 2 else 4)

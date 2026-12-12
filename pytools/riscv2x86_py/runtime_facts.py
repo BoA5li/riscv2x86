@@ -108,6 +108,7 @@ class TranslationRuntimeFacts:
     lrsc_sequence_evidence: LrScRuntimeEvidence | None = None
     # Set by the assembler from the unfiltered ELF relocation sections.
     text_relocations_absent: bool | None = None
+    matched_input_outputs: Mapping[int, int] = field(default_factory=dict)
 
     def __post_init__(self):
         if self.lrsc_sequence_evidence is not None:
@@ -497,6 +498,7 @@ def build_assembled_translation_runtime_facts(
     *,
     operand_bindings: Sequence[AsmOperandBinding],
     operand_width_bits: Mapping[int, int] | None = None,
+    matching_constraints: Mapping[int, int] | None = None,
 ) -> TranslationRuntimeFacts:
     """
     Phase 3 / Phase 4 使用的 facts 构造入口。
@@ -524,16 +526,34 @@ def build_assembled_translation_runtime_facts(
     即使最终汇编中使用的是 x10、x11、x2，p-code lowerer 也可通过
     canonicalize_riscv_register_name() 正确解析为 a0、a1、sp。
     """
+    normalized_widths = _normalize_assembler_width_map(operand_width_bits)
+    matching_constraints = matching_constraints or {}
+    registers = {}
+    if matching_constraints:
+        for binding in operand_bindings:
+            register, index = next(iter(_normalize_assembler_operand_bindings((binding,)).items()))
+            previous = registers.setdefault(index, register)
+            if previous != register:
+                raise TranslationFactsError("one asm operand has multiple materialized registers")
+    matched = {}
+    for source, output in matching_constraints.items():
+        if source not in registers and output not in registers:
+            continue
+        if (source == output or output in matching_constraints
+                or not registers.get(output) or registers.get(source) != registers[output]
+                or normalized_widths.get(source) is None
+                or normalized_widths.get(source) != normalized_widths.get(output)
+                or output in matched.values()):
+            raise TranslationFactsError("matching input lacks a unique equal-width materialized output")
+        matched[source] = output
     rv_to_operand_index = _normalize_assembler_operand_bindings(
-        operand_bindings
-    )
-    normalized_widths = _normalize_assembler_width_map(
-        operand_width_bits
+        [binding for binding in operand_bindings if binding.operand_index not in matched]
     )
 
     return TranslationRuntimeFacts(
         rv_to_operand_index=rv_to_operand_index,
         operand_width_bits=normalized_widths,
+        matched_input_outputs=matched,
     )
 
 
@@ -564,6 +584,7 @@ def translation_runtime_facts_to_dict(
            if facts.lrsc_sequence_evidence is not None else {}),
         "rvToOperandIndex": dict(facts.rv_to_operand_index),
         "operandWidthBits": dict(facts.operand_width_bits),
+        **({"matchedInputOutputs": dict(facts.matched_input_outputs)} if facts.matched_input_outputs else {}),
         "asmGotoMachineJoin": dict(facts.asm_goto_machine_join),
         "asmGotoConditionKind": facts.asm_goto_condition_kind,
         "asmGotoConditionOperandIndex": facts.asm_goto_condition_operand_index,
@@ -741,6 +762,8 @@ def translation_runtime_facts_from_dict(
         lrsc_sequence_evidence=sequence_evidence,
         rv_to_operand_index=rv_to_operand_index,
         operand_width_bits=operand_width_bits,
+        matched_input_outputs=_normalize_matching_bindings(
+            value.get("matchedInputOutputs", {}), rv_to_operand_index, operand_width_bits),
         asm_goto_condition_kind=asm_goto_condition_kind,
         asm_goto_condition_operand_index=asm_goto_condition_operand_index,
         instruction_stream_sync_noop_proven=instruction_stream_sync_noop_proven,
@@ -997,6 +1020,22 @@ def _empty_facts() -> TranslationRuntimeFacts:
         operand_width_bits={},
     )
 
+def _normalize_matching_bindings(raw, register_map, widths):
+    if not isinstance(raw, Mapping):
+        raise TranslationFactsError("matching inputs must be a mapping")
+    matched = {}
+    roots = set(register_map.values())
+    for raw_index, output in raw.items():
+        if isinstance(raw_index, bool) or not str(raw_index).isdecimal():
+            raise TranslationFactsError("invalid matching input index")
+        index = int(raw_index)
+        if (type(output) is not int or output not in roots or index in roots or index in matched
+                or output in matched.values() or index not in widths or widths[index] != widths.get(output)):
+            raise TranslationFactsError("invalid matching input/output association")
+        matched[index] = output
+    return matched
+
+
 def build_translation_runtime_facts(
     *,
     finding: Any,
@@ -1124,6 +1163,13 @@ def build_translation_runtime_facts(
                     "assembler normalization to a RISC-V register"
                 )
 
+    try:
+        matched = _normalize_matching_bindings(
+            _read_field(container, "matched_input_outputs", default={}),
+            rv_to_operand_index, operand_width_bits,
+        )
+    except TranslationFactsError as exc:
+        errors.append(str(exc))
     if errors:
         return TranslationRuntimeFactsResult(
             ok=False,
@@ -1182,5 +1228,6 @@ def build_translation_runtime_facts(
             asm_goto_condition_operand_index=_read_field(container,"asm_goto_condition_operand_index","asmGotoConditionOperandIndex",default=None),
             provenance=str(_read_field(container,"provenance",default="assembled") or "assembled"),
             text_relocations_absent=_read_field(container, "text_relocations_absent", default=None),
+            matched_input_outputs=matched,
         ),
     )

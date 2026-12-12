@@ -40,6 +40,7 @@ class CanonicalCallSite:
     block_address:int; operation_index:int; is_direct:bool; direct_target_identity:str|None
     argument_registers:tuple[str,...]; result_registers:tuple[str,...]
     reads_ra:bool; writes_ra:bool; continuation_internal:bool; complete:bool
+    resolved_indirect_target_identity: str | None = None
 
 @dataclass(frozen=True)
 class SourceCallEffect:
@@ -67,7 +68,27 @@ def collect_canonical_call_sites(*, blocks, cfg) -> tuple[CanonicalCallSite,...]
             direct=code=="CALL" and len(target)==1
             regs=tuple((v.name or "").lower() for v in op.inputs if getattr(getattr(v,"kind",None),"value",None)=="reg" and (v.name or ""))
             output=() if op.output is None or not (op.output.name or "") else ((op.output.name or "").lower(),)
-            sites.append(CanonicalCallSite(block.addr,index,direct,str(target[0]) if direct else None,regs,output,"ra" in regs or "x1" in regs,True,not bool(getattr(node,"has_unknown_target",False)),True))
+            indirect_identity = None
+            if code == "CALLIND" and op.inputs:
+                destination = op.inputs[0]
+                if (getattr(getattr(destination, "kind", None), "value", None) == "const"
+                        and type(destination.offset) is int and destination.offset > 0
+                        and destination.offset % 2 == 0):
+                    indirect_identity = str(destination.offset)
+            continuation_internal = not bool(getattr(node, "has_unknown_target", False))
+            if code == "CALLIND":
+                # The unknown callee edge and the return edge are distinct.
+                continuations = [
+                    address for address, kind in getattr(node, "successor_kinds", {}).items()
+                    if kind == "call_return" and address in nodes
+                ]
+                continuation_internal = len(continuations) == 1
+            sites.append(CanonicalCallSite(
+                block.addr, index, direct, str(target[0]) if direct else None,
+                regs, output, "ra" in regs or "x1" in regs, True,
+                continuation_internal, True,
+                indirect_identity,
+            ))
     return tuple(sorted(sites,key=lambda x:(x.block_address,x.operation_index)))
 
 def build_abi_effects(*, has_call:bool, bindings:tuple[SourceAbiCallBinding,...], call_sites:tuple[CanonicalCallSite,...]=(), returns_from_containing_function:bool=False) -> SourceAbiEffectModel|None:
@@ -86,8 +107,16 @@ def build_abi_effects(*, has_call:bool, bindings:tuple[SourceAbiCallBinding,...]
         args_ok=len(binding.argument_operand_indexes)==len(binding.argument_types)==len(binding.source_argument_locations)
         ret_ok=len(binding.return_operand_indexes)==len(binding.return_types)==len(binding.source_return_locations)
         locations_ok=all(x.complete and x.kind is AbiValueLocationKind.GPR and x.width_bits in {32,64} for x in binding.source_argument_locations+binding.source_return_locations)
-        target_ok=site.is_direct and (binding.canonical_target_identity is None or binding.canonical_target_identity==site.direct_target_identity)
-        if not target_ok: reasons.append("abi-call.direct-target-mismatch" if site.is_direct else "abi-call.indirect-target")
+        if site.is_direct:
+            target_ok = (binding.canonical_target_identity is None
+                         or binding.canonical_target_identity == site.direct_target_identity)
+        else:
+            # A wrapper for a single target requires agreement between the
+            # canonical destination and the explicit compiler ABI binding.
+            target_ok = (site.resolved_indirect_target_identity is not None
+                         and binding.canonical_target_identity == site.resolved_indirect_target_identity)
+        if not target_ok:
+            reasons.append("abi-call.direct-target-mismatch" if site.is_direct else "abi-call.indirect-target")
         if not args_ok: reasons.append("abi-call.argument-location-mismatch")
         if not ret_ok: reasons.append("abi-call.return-location-mismatch")
         if aggregate: reasons.append("abi-call.variadic-or-aggregate-unsupported")

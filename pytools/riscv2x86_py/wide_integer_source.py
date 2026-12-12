@@ -18,8 +18,7 @@ def build(*, blocks, runtime_status, operands, operation):
     widths={o.width_bits for o in slots.values()}
     if (len(outputs)!=1 or len(inputs) not in (1, 2) or set(slots) != set(outputs + inputs) or len(widths)!=1
             or next(iter(widths)) not in (32,64)
-            or any(not o.compiler_integer_type_complete or o.kind is not SourceOperandKind.REGISTER or o.fixed_register_name
-                   or o.tied_to_source_operand_index is not None for o in slots.values())):return None
+            or any(not o.compiler_integer_type_complete or o.kind is not SourceOperandKind.REGISTER or o.fixed_register_name for o in slots.values())):return None
     width=next(iter(widths));registers={}
     for name,index in runtime_status.rv_to_operand_index.items():
         key=canonicalize_riscv_register_name(name)
@@ -27,13 +26,19 @@ def build(*, blocks, runtime_status, operands, operation):
         registers[key]=index
     def slot(v):
         return registers.get(canonicalize_riscv_register_name(v.name)) if v.kind is VarKind.REG else None
+    read_alias = {operand.tied_to_source_operand_index: index for index, operand in slots.items()
+                  if operand.tied_to_source_operand_index is not None}
+    def input_slot(v):
+        index = slot(v)
+        return read_alias.get(index, index)
+
     values={};definitions={};semantic=set();register_writes=[]
     def read(v):
         if v in values:return values[v]
-        i=slot(v)
+        i=input_slot(v)
         return ('input',i) if i in inputs and v.size*8==width else None
     if width == 64:
-        word = build_word(blocks[0].ops, slot, outputs[0], inputs)
+        word = build_word(blocks[0].ops, slot, outputs[0], inputs, input_slot)
         if word is not None:
             return word
     if len(inputs) != 2:
@@ -92,7 +97,7 @@ def build(*, blocks, runtime_status, operands, operation):
     return SourceValueOperationModel(kind,
         indexes,outputs[0],True)
 
-def build_word(ops, slot, output, inputs):
+def build_word(ops, slot, output, inputs, input_slot):
     """Recognize a closed value graph whose only write sign-extends a word."""
     from .pcode_ir import VarKind
     from .source_model import SourceValueOperationKind as Kind, SourceValueOperationModel
@@ -121,7 +126,7 @@ def build_word(ops, slot, output, inputs):
             return values.get(var)
         if var.kind is VarKind.CONST and type(var.offset) is int:
             return ("constant", var.offset % (1 << (var.size * 8)))
-        index = slot(var)
+        index = input_slot(var)
         if index in inputs:
             return ("operand", index)
         return None

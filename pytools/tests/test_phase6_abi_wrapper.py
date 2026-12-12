@@ -42,3 +42,27 @@ def test_canonical_inventory_keeps_block_operation_identity():
     block=Block(0x1000,ops=[Op(0x1000,"CALL",a0,[a1])],call_targets=[0x2000])
     sites=collect_canonical_call_sites(blocks=[block],cfg=build_cfg_from_blocks([block]))
     assert sites == (CanonicalCallSite(0x1000,0,True,"8192",("a1",),("a0",),False,True,True,True),)
+
+
+def test_constant_indirect_call_requires_matching_abi_target():
+    from riscv2x86_py.pcode_ir import Block, Op, Var, VarKind
+
+    destination = Var(VarKind.CONST, "const", 0x2000, 8)
+    block = Block(0x1000, ops=[Op(0x1000, "CALLIND", None, [destination])])
+    from riscv2x86_py.cfg import CFGNode, CFGResult
+    cfg = CFGResult(ok=True, nodes={
+        0x1000: CFGNode(0x1000, 4, successor_kinds={0x1004: "call_return"}, has_unknown_target=True),
+        0x1004: CFGNode(0x1004, 4),
+    })
+    sites = collect_canonical_call_sites(blocks=[block], cfg=cfg)
+    effects = build_abi_effects(
+        has_call=True, bindings=(_binding(canonical_target_identity="8192"),), call_sites=sites,
+    )
+    assert effects.complete
+    assert not effects.calls[0].target.is_direct
+    for identity in (None, "8196"):
+        effects = build_abi_effects(
+            has_call=True, bindings=(_binding(canonical_target_identity=identity),), call_sites=sites,
+        )
+        assert not effects.complete
+        assert "abi-call.indirect-target" in effects.missing_fact_codes

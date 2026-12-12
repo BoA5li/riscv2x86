@@ -95,13 +95,20 @@ def build(*, blocks, runtime_status, operands, xlen):
             return registers.get(canonicalize_riscv_register_name(var.name))
         return None
 
+    read_alias = {item.tied_to_source_operand_index: item.source_operand_index
+                  for item in operands.operands if item.tied_to_source_operand_index is not None}
+
+    def input_slot(var):
+        index = slot(var)
+        return read_alias.get(index, index)
+
     inputs = []
     for var in divide.inputs:
         if var.kind is VarKind.UNIQUE:
             var = resolve(var, "COPY")
-        if var is None or var.size != width or slot(var) is None:
+        if var is None or var.size != width or input_slot(var) is None:
             return None
-        inputs.append(slot(var))
+        inputs.append(input_slot(var))
 
     zero_value = zero.inputs[0]
     if name.endswith("quotient"):
@@ -114,7 +121,7 @@ def build(*, blocks, runtime_status, operands, xlen):
     elif word:
         if resolve(zero_value, "INT_SEXT") != divide.inputs[0]:
             return None
-    elif slot(zero_value) != inputs[0]:
+    elif input_slot(zero_value) != inputs[0]:
         return None
 
     result = slot(output)

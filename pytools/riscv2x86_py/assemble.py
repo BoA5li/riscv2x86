@@ -37,6 +37,8 @@ class RelocEntry:
     addend: int = 0
     elf_sym_index: Optional[int] = None
     symbol_value: Optional[int] = None
+    # Exact ELF anchor, when a unique PCREL_HI20 was found.
+    pcrel_hi_offset: Optional[int] = None
 
 @dataclass(frozen=True)
 class MaterializedInlineAsm:
@@ -789,8 +791,6 @@ _RISCV_RELOC_NUM_TO_NAME = {
     51: "R_RISCV_RELAX",
 }
 
-_TEXT_REL_KINDS_HI = {"PCREL_HI20", "HI20"}
-_TEXT_REL_KINDS_LO = {"PCREL_LO12_I", "PCREL_LO12_S", "LO12_I", "LO12_S"}
 
 # 这些 relocation 可以直接表达 PC-relative 控制流目标。
 # 它们不能再像旧实现那样因为“不是 frag.symbols 外部符号”而被丢弃。
@@ -972,6 +972,7 @@ def _dedup_and_sort_relocs(relocs: List[RelocEntry]) -> List[RelocEntry]:
             r.addend,
             r.elf_sym_index,
             r.symbol_value,
+            r.pcrel_hi_offset,
         )
 
         if key in seen:
@@ -1114,142 +1115,38 @@ def _finalize_raw_relocs(
          auipc + addi / auipc + load-store 等现有 translator 流程。
     """
     name_to_frag_sym_index = _frag_symbol_name_map(frag)
-    sole_frag_sym_index = (
-        0 if len(getattr(frag, "symbols", []) or []) == 1 else None
-    )
-
-    # key: 已拼接 machine_code 中的 HI relocation offset
-    # value: frag.symbols 中的下标
-    hi_by_addr: Dict[int, int] = {}
-
-    # 同一个目标 text section 中的 HI relocation offsets。
-    hi_offsets_by_target: Dict[str, List[int]] = {}
-
-    def target_key(rr: _RawReloc) -> str:
-        if rr.target_sec_name:
-            return rr.target_sec_name
-        return f"#{rr.target_sec_idx}"
-
-    def display_symbol_name(rr: _RawReloc) -> Optional[str]:
-        """
-        section symbol 往往没有 ELF symbol name。此时使用 relocation
-        目标 section 名称作为可读且稳定的 fallback，例如 '.text'。
-        """
-        if rr.sym_name:
-            return rr.sym_name
-
-        if rr.sym_sec_idx is not None:
-            for sec_idx, sec_base in base_by_sec_idx.items():
-                if sec_idx == rr.sym_sec_idx:
-                    # 当前函数没有 elf 对象，无法从 index 反查真实 section name；
-                    # target_sec_name 对 .+N / .-N 的常见场景已经足够。
-                    break
-
-        return rr.target_sec_name or None
-
-    def frag_symbol_index_for_hi(rr: _RawReloc) -> Optional[int]:
-        """
-        HI20 优先按外部符号名称匹配 fragment symbol。
-
-        仅当 fragment 只有一个 symbol 且 HI symbol 是空/局部名时，才使用
-        唯一符号兜底。该策略不能直接套用于 BRANCH/JAL/LO12，否则会把
-        本地跳转或局部标签错误绑定到外部符号。
-        """
-        sym_index = name_to_frag_sym_index.get(rr.sym_name)
-        if sym_index is not None:
-            return sym_index
-
-        if sole_frag_sym_index is not None:
-            if not rr.sym_name or rr.sym_name.startswith(".L") or rr.sym_name.startswith("1"):
-                return sole_frag_sym_index
-
-        return None
-
-    def direct_frag_symbol_index(rr: _RawReloc) -> Optional[int]:
-        """
-        对 BRANCH/JAL/RVC_* / CALL 等直接 relocation，只按明确的名字映射。
-        不对本地 symbol 使用“唯一 fragment symbol”猜测。
-        """
-        return name_to_frag_sym_index.get(rr.sym_name)
-
-    # 第一阶段：收集可与 PCREL_LO12 配对的 HI relocation。
+    # PCREL_LO12 refers to the location of its HI20 relocation. The
+    # relocation's own symbol is an anchor, even when it has a name.
+    hi_by_location: Dict[Tuple[int, int], List[_RawReloc]] = {}
     for rr in raw:
-        if rr.kind not in _TEXT_REL_KINDS_HI:
-            continue
-
-        frag_sym_index = frag_symbol_index_for_hi(rr)
-        if frag_sym_index is None:
-            continue
-
-        hi_by_addr[rr.offset] = frag_sym_index
-        hi_offsets_by_target.setdefault(target_key(rr), []).append(rr.offset)
-
-    for offsets in hi_offsets_by_target.values():
-        offsets.sort()
+        if rr.kind == "PCREL_HI20":
+            hi_by_location.setdefault((rr.target_sec_idx, rr.offset), []).append(rr)
 
     out: List[RelocEntry] = []
 
     for rr in raw:
-        frag_sym_index: Optional[int] = None
+        symbol = rr
+        hi_offset = None
+        if rr.kind in {"PCREL_LO12_I", "PCREL_LO12_S"}:
+            section = rr.sym_sec_idx
+            base = base_by_sec_idx.get(section) if section is not None else None
+            anchors = ()
+            if base is not None and rr.sym_value is not None and rr.addend == 0:
+                anchors = hi_by_location.get((section, base + rr.sym_value), ())
+            symbol = anchors[0] if len(anchors) == 1 else None
+            if symbol is not None:
+                hi_offset = symbol.offset
 
-        if rr.kind in _TEXT_REL_KINDS_HI:
-            frag_sym_index = frag_symbol_index_for_hi(rr)
-
-        elif rr.kind in _TEXT_REL_KINDS_LO:
-            # LO relocation 若直接引用了 fragment 外部 symbol，优先使用它。
-            frag_sym_index = name_to_frag_sym_index.get(rr.sym_name)
-
-            # LLVM 经常让 PCREL_LO12 指向本地临时标签；该标签对应前面的
-            # AUIPC/HI20 位置。此时需反查该 HI20 归属的外部 fragment symbol。
-            if frag_sym_index is None and rr.sym_value is not None:
-                sec_base = None
-
-                if rr.sym_sec_idx is not None:
-                    sec_base = base_by_sec_idx.get(rr.sym_sec_idx)
-
-                if sec_base is None:
-                    sec_base = base_by_sec_idx.get(rr.target_sec_idx)
-
-                if sec_base is not None:
-                    # 对 section-relative local symbol，目标通常是：
-                    #   section_base + st_value + r_addend
-                    hi_abs_addr = sec_base + rr.sym_value + rr.addend
-                    frag_sym_index = hi_by_addr.get(hi_abs_addr)
-
-            # 常见 auipc + addi/load/store 紧邻配对。
-            if frag_sym_index is None:
-                frag_sym_index = hi_by_addr.get(rr.offset - 4)
-
-            # 非紧邻时，在同一 text section 中选择最近的前导 HI。
-            if frag_sym_index is None:
-                prev_hi = None
-                for hi_offset in hi_offsets_by_target.get(target_key(rr), []):
-                    if hi_offset < rr.offset:
-                        prev_hi = hi_offset
-                    else:
-                        break
-
-                if prev_hi is not None:
-                    frag_sym_index = hi_by_addr.get(prev_hi)
-
-        elif rr.kind in _TEXT_REL_KINDS_DIRECT_PCREL:
-            # .+N / .-N、局部 label、section-relative expression 都会走到这里。
-            # 即使无法映射到 frag.symbols，也必须保留 relocation。
-            frag_sym_index = direct_frag_symbol_index(rr)
-
-        else:
-            # 未来新增 relocation kind 的保守默认行为：
-            # 有明确外部符号名则映射；否则仍保留为内部 relocation。
-            frag_sym_index = name_to_frag_sym_index.get(rr.sym_name)
-
+        frag_sym_index = name_to_frag_sym_index.get(symbol.sym_name) if symbol is not None else None
         out.append(RelocEntry(
             offset=rr.offset,
             sym_index=frag_sym_index if frag_sym_index is not None else -1,
             kind=rr.kind,
-            symbol_name=display_symbol_name(rr),
+            symbol_name=rr.sym_name or rr.target_sec_name or None,
             addend=rr.addend,
             elf_sym_index=rr.elf_sym_index,
             symbol_value=rr.sym_value,
+            pcrel_hi_offset=hi_offset,
         ))
 
     return _dedup_and_sort_relocs(out)
@@ -1922,6 +1819,11 @@ def assemble(
         runtime_facts = build_assembled_translation_runtime_facts(
             operand_bindings=materialized.operand_bindings,
             operand_width_bits=dict(operand_width_bits or {}),
+            matching_constraints={
+                len(frag.outputs) + index: int(operand.constraint)
+                for index, operand in enumerate(frag.inputs)
+                if operand.constraint.isdecimal()
+            },
         )
         condition_kind, condition_operand = _asm_goto_condition_fact(frag)
         if condition_kind is not None:

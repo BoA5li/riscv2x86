@@ -72,13 +72,16 @@ def test_non_atomic_pcode_shape_cannot_claim_atomicity():
     assert summary.has_return is None
 
 
-def _atomic_model(*, alignment=8, target_feature=True, funct5=0, width=64, aq=True, rl=True, discard=False):
+def _atomic_model(*, alignment=8, target_feature=True, funct5=0, width=64, aq=True, rl=True, discard=False, separate_result=False):
     address = SimpleNamespace(space="register", offset=11, size=8, name="a1")
     value = SimpleNamespace(space="register", offset=10, size=8, name="a0")
     from riscv2x86_py.atomic_extrema import EXTREMA_RELATIONS
 
-    decoded = decode_atomic_operation(
-        _amo_word(funct5=funct5, width=width, aq=aq, rl=rl, rd=0 if discard else 10).to_bytes(4, "little"), xlen_bits=64)
+    result_register = 0 if discard else 12 if separate_result else 10
+    encoded = _amo_word(
+        funct5=funct5, width=width, aq=aq, rl=rl, rd=result_register,
+    ).to_bytes(4, "little")
+    decoded = decode_atomic_operation(encoded, xlen_bits=64)
     relation = EXTREMA_RELATIONS.get(decoded.operation_kind, "add_mod_2n")
     class Insn:
         addr = 0
@@ -98,8 +101,7 @@ def _atomic_model(*, alignment=8, target_feature=True, funct5=0, width=64, aq=Tr
 
         context = pypcode.Context("RISCV:LE:64:default")
         registers = {("register", context.registers[name].offset, size): name
-                     for name in ("a0", "a1") for size in (4, 8)}
-        encoded = _amo_word(funct5=funct5, width=width, aq=aq, rl=rl, rd=0 if discard else 10).to_bytes(4, "little")
+                     for name in ("a0", "a1", "a2") for size in (4, 8)}
         lifted = lift(encoded, xlen=64, register_name_resolver=PythonRunRegisterNameResolver(registers),
                       require_authoritative_register_names=True)
         assert lifted.ok, lifted.error
@@ -120,9 +122,14 @@ def _atomic_model(*, alignment=8, target_feature=True, funct5=0, width=64, aq=Tr
             fragment.inputs.insert(0, AsmOperand(constraint="r", exprText="old", compilerType=type_facts))
         else:
             fragment.outputs[0].compilerType = type_facts
+    register_bindings = {"a0": 0, "a1": 1}
+    if separate_result:
+        fragment.outputs[0].constraint = "=r"
+        fragment.inputs.append(AsmOperand(constraint="r", exprText="value", compilerType=type_facts))
+        register_bindings = {"a2": 0, "a1": 1, "a0": 2}
     facts = TranslationRuntimeFacts(
-        rv_to_operand_index={"a0": 0, "a1": 1},
-        operand_width_bits={0: 64, 1: 64},
+        rv_to_operand_index=register_bindings,
+        operand_width_bits={index: 64 for index in register_bindings.values()},
         atomic_memory_objects={1: AtomicMemoryObjectRuntimeFact(
             "parameter-object:ptr", "riscv.default-data-address-space", alignment,
             f"uint{width}_t", "authority:test-atomic", decoded.operation_kind, relation, width,
