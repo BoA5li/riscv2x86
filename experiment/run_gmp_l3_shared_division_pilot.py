@@ -48,7 +48,10 @@ def parse_output(text, *, static=False):
                   'lineBytes': 64, 'modeledInitialState': 'empty_per_call'}
 
 
-def parse_trace(text, side, cookie, bias, entry, after, layout):
+def parse_trace(text, side, cookie, bias, entry, after, layout, *,
+                expected_mask=3, operand_identity=None):
+    if operand_identity is None:
+        operand_identity = lambda i: expected_remainder(i)[0]
     rows = [line.split() for line in text.splitlines()]
     arch = 'riscv64' if side == 'source' else 'x86_64'
     require(rows and rows[0] == ['H', arch, f'{cookie:x}'], 'Trace header or token differs')
@@ -79,8 +82,9 @@ def parse_trace(text, side, cookie, bias, entry, after, layout):
         elif row[0] == 'E':
             require(len(row) == 4 and int(row[2], 16) == after,
                     'Probe did not reach the pinned post-call checkpoint')
-            require(int(row[3], 16) == 3 and events, 'A group site or the observed memory stream is missing')
-            samples.append({'operandIdentity': expected_remainder(i)[0],
+            require(int(row[3], 16) == expected_mask and events,
+                    f'Unexpected site mask for sample {i}: expected {expected_mask:x}, observed {row[3]}')
+            samples.append({'operandIdentity': operand_identity(i),
                             'setupIdentity': d.identity({'loadBias': bias, **layout}), 'events': events})
             state = 'A'
     raise ValueError('Function trace did not close both calls with a valid footer')
@@ -91,7 +95,7 @@ def build(command, cwd):
                                              cwd / 'build-log', 120)
 
 
-def archived_static_builds(pilot_report, row):
+def archived_static_builds(pilot_report, row, *, function=DIVIDE):
     admission_ref = pilot_report['inputs'][0]
     aref, plan = audit.frozen_input(admission_ref['path'],
         'riscv2x86.gmp-l3-cache-admission-plan.v1', 'admissionPlanIdentity')
@@ -105,7 +109,7 @@ def archived_static_builds(pilot_report, row):
     ref, batch = audit.frozen_input(batch_ref['path'], admission.machine.static.SCHEMA, 'batchResultIdentity')
     require(ref == batch_ref and ref in plan['inputs'], 'Static evaluation batch differs')
     planned = admission.screen.index(plan['candidates'], 'subjectIdentity')[row['subjectIdentity']]
-    require(planned['route'] == 'static' and planned['function'] == DIVIDE
+    require(planned['route'] == 'static' and planned['function'] == function == row['function']
             and all(x['status'] == 'verified' and x['evidenceIdentity']
                     for x in planned['prerequisiteLayers'].values()), 'Static prerequisite evidence is incomplete')
     context = admission.screen.index(batch['contexts'], 'contextIdentity')[planned['contextIdentity']]
@@ -116,13 +120,13 @@ def archived_static_builds(pilot_report, row):
         require(row['sides'][side]['linkedArtifact'] == builds[side]['executable']
                 and planned['builds'][side]['object'] == builds[side]['object']
                 and planned['builds'][side]['input'] == builds[side]['input']
-                and DIVIDE in builds[side]['attributedFunctions'], 'Static comparison artifact differs')
+                and function in builds[side]['attributedFunctions'], 'Static comparison artifact differs')
     d.verify_snapshots([aref, mref, ref, *(v[k] for v in builds.values()
                                            for k in ('archive', 'input', 'object', 'executable'))])
     return builds, [aref, mref, ref]
 
 
-def verify_archive_link(build_record, harness_elf, map_path, directory):
+def verify_archive_link(build_record, harness_elf, map_path, directory, *, function=DIVIDE):
     archive = build_record['archive']
     ref, content = d.snapshot_content(archive['path'])
     require(ref == archive and not any(name.startswith('libgmp.so') for name in harness_elf['needed']),
@@ -130,7 +134,7 @@ def verify_archive_link(build_record, harness_elf, map_path, directory):
     evidence = member_contributions(ref, content.raw, map_path.read_text(), directory, harness_elf)
     matches = [definition['finalSymbol'] for item in evidence['observedMemberSelections']
                if item['memberDigest'] == build_record['object']['digest']
-               for definition in item['attributedDefinitions'] if definition['finalSymbol']['name'] == DIVIDE]
+               for definition in item['attributedDefinitions'] if definition['finalSymbol']['name'] == function]
     require(len(matches) == 1, 'Harness linker map does not attribute the function to the archived candidate object')
     symbol = matches[0]
     return [symbol['value'], symbol['value'] + symbol['size']]
