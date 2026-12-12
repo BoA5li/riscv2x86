@@ -1,20 +1,85 @@
 #!/usr/bin/env python3
-"""Replay ordinary-API scope decisions for directly bound L3 candidates."""
+"""Replay L3 scope decisions for directly bound APIs or verified call paths."""
 
 import argparse
 from collections import Counter
+from functools import lru_cache
 import json
 from pathlib import Path
 import sys
+import shutil
+import subprocess
 
 import screen_l3_associations as screen
+from replay_gmp_single_interface_call_review import checked_content, disassemble, named_call_path
+from riscv2x86_py.native_dependency_evidence import archive_members
 
 d = screen.d
 audit = screen.audit
 REVIEW = 'riscv2x86.l3-direct-scope-review.v1'
 
 
-def apply(prior, evidence, review):
+def path_checker(tools):
+    @lru_cache(maxsize=None)
+    def members(path, resolved, digest):
+        ref = {'path': path, 'resolvedPath': resolved, 'digest': digest}
+        return {(row['headerOffset'], row['digest']): row['bytes']
+                for row in archive_members(checked_content(ref), readonly=True)}
+
+    @lru_cache(maxsize=None)
+    def check(side, image_json, caller_json, callee):
+        image, caller = json.loads(image_json), json.loads(caller_json)
+        obj = caller['object']
+        if 'offset' in obj:
+            raw = members(image['path'], image['resolvedPath'], image['digest'])[
+                obj['offset'], obj['digest']]
+        else:
+            raw = checked_content(obj)
+        try:
+            path = named_call_path(disassemble(raw, tools[side]['path']), caller['symbol'], callee)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if len(path) == 1:
+            return path[0]
+        return None
+
+    def confirm(side, image, path):
+        witnesses = []
+        for caller, callee in zip(path, path[1:]):
+            item = check(side, json.dumps(image, sort_keys=True),
+                         json.dumps(caller, sort_keys=True), callee['symbol'])
+            if item is None:
+                return None
+            witnesses.append(item)
+        return witnesses
+
+    return confirm
+
+
+def bind_paths(fact, symbol, expected, side, image, confirm):
+    interfaces = fact['upstreamInterfaces']
+    if expected is None:
+        row = interfaces.get(symbol, {})
+        path = row.get('path', [])
+        if len(path) == 1 and path[0]['symbol'] == symbol and row.get('ambiguousSymbols') == []:
+            return {'entry': path[0]}
+        return None
+    if set(interfaces) != set(expected):
+        return None
+    bindings = {}
+    for entry, symbols in sorted(expected.items()):
+        row = interfaces[entry]
+        path = row['path']
+        if [step['symbol'] for step in path] != symbols or row['ambiguousSymbols']:
+            return None
+        witnesses = confirm(side, image, path)
+        if witnesses is None:
+            return None
+        bindings[entry] = {'path': path, 'transfers': witnesses}
+    return {'entry': path[-1], 'ordinaryPaths': bindings}
+
+
+def apply(prior, evidence, review, confirm=None):
     screen.require(review['schemaVersion'] == REVIEW
                    and evidence['inventory'] == prior['inventory']
                    and review['contractRoots'] == sorted(evidence['contractRoots']),
@@ -25,6 +90,12 @@ def apply(prior, evidence, review):
     for entry in audit.index(review['interfaces'], lambda r: (r['sourceFile'], r['symbol'])).values():
         symbol = entry['symbol']
         group = groups[entry['sourceFile'], symbol]
+        expected = entry.get('ordinaryPaths')
+        if expected is not None:
+            screen.require(confirm is not None and isinstance(expected, dict) and expected
+                           and all(isinstance(path, list) and len(path) >= 2 and path[0] == name
+                                   and path[-1] == symbol and len(path) == len(set(path))
+                                   for name, path in expected.items()), 'Invalid reviewed call paths')
         reasons = entry['notRequired']
         screen.require(set(reasons) == audit.SUPPORTED and all(isinstance(v, str) and v.strip()
                        for v in reasons.values()) and all(isinstance(entry[k], str) and entry[k].strip()
@@ -44,8 +115,6 @@ def apply(prior, evidence, review):
             for side in ('source', 'target'):
                 fact = row['sides'][side]
                 profile = evidence['profiles'][fact['profile']]
-                interface = fact['upstreamInterfaces'].get(symbol, {})
-                path = interface.get('path', [])
                 image = profile['library' if row['route'] == 'shared' else 'archive']
                 profile_key = fact['profile']
                 profile_matches = (profile_key.startswith(f'shared:{side}:') if row['route'] == 'shared'
@@ -53,20 +122,24 @@ def apply(prior, evidence, review):
                 if (fact['status'] != 'no_named_dependency_detected'
                         or fact['functionEvidence'] != 'external_function_symbol'
                         or not profile_matches
-                        or profile['objectIssues'] or profile['missingRoots']
-                        or len(path) != 1 or path[0]['symbol'] != symbol
-                        or interface.get('ambiguousSymbols') != []):
+                        or profile['objectIssues'] or profile['missingRoots']):
+                    break
+                binding = bind_paths(fact, symbol, expected, side, image, confirm)
+                if binding is None:
                     break
                 refs.append(image)
-                obj = path[0]['object']
                 if row['route'] == 'shared':
-                    refs.append({k: obj[k] for k in ('path', 'resolvedPath', 'digest')})
-                bindings[side] = {'profile': fact['profile'], 'image': image, 'entry': path[0]}
+                    paths = [item['path'] for item in binding.get('ordinaryPaths', {}).values()]
+                    objects = [step['object'] for path in paths for step in path]
+                    objects.append(binding['entry']['object'])
+                    refs.extend({k: obj[k] for k in ('path', 'resolvedPath', 'digest')} for obj in objects)
+                bindings[side] = {'profile': fact['profile'], 'image': image, **binding}
             if len(bindings) != 2:
                 continue
             d.verify_snapshots(refs)
             updated[sid] = dict(candidate, status='not_applicable',
-                                reason='reviewed_direct_ordinary_interface_scope',
+                                reason=('reviewed_ordinary_call_path_scope' if expected is not None
+                                        else 'reviewed_direct_ordinary_interface_scope'),
                                 reviewComplete=True, pendingDimensions=[],
                                 directContractReview={
                                     'reviewer': review['reviewer'], 'boundary': entry['boundary'],
@@ -80,6 +153,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('prior-qualification', 'dependency-evidence', 'interface-map', 'contract-review', 'output'):
         parser.add_argument('--' + name, type=Path, required=True)
+    parser.add_argument('--source-objdump', default='riscv64-linux-gnu-objdump')
+    parser.add_argument('--target-objdump', default='objdump')
     args = parser.parse_args()
     try:
         prior_ref, prior = audit.frozen_input(args.prior_qualification, audit.RESULT, 'qualificationIdentity')
@@ -90,9 +165,15 @@ def main():
                        and mapping['inventory'] == prior['inventory'] and mapping['evidence'] == evidence_ref
                        and mapping['qualification'] == evidence['qualification'],
                        'Review must reuse the frozen Phase298 inventory and captured dependency evidence')
-        candidates, updated = apply(prior, evidence, review)
+        tools = {}
+        if any('ordinaryPaths' in item for item in review['interfaces']):
+            for side in ('source', 'target'):
+                path = shutil.which(getattr(args, side + '_objdump'))
+                screen.require(path is not None, 'Missing disassembler for ' + side)
+                tools[side] = d.snapshot(path)
+        candidates, updated = apply(prior, evidence, review, path_checker(tools) if tools else None)
         refs = [prior_ref, prior['inventory'], evidence_ref, map_ref, review_ref,
-                *evidence['contractEvidence'], mapping['catalog']]
+                *evidence['contractEvidence'], mapping['catalog'], *tools.values()]
         d.verify_snapshots(refs)
         routes = {route: dict(Counter(r['status'] for r in candidates if r['route'] == route))
                   for route in sorted({r['route'] for r in candidates})}
@@ -100,10 +181,19 @@ def main():
         result = d.seal(dict(body, candidates=candidates, statusCountsByRoute=routes,
                              reasonCounts=dict(Counter(row['reason'] for row in candidates)),
                              directContractEvidence={'prior': prior_ref, 'dependency': evidence_ref,
-                                                     'catalogueMap': map_ref, 'review': review_ref},
+                                                     'catalogueMap': map_ref, 'review': review_ref,
+                                                     'tools': tools},
                              newlyNotApplicableCount=len(updated)), 'qualificationIdentity')
         audit.write(args.output, result)
+        selected_groups = {(entry['sourceFile'], entry['symbol']) for entry in review['interfaces']}
+        pending_before = {row['subjectIdentity'] for row in prior['candidates']
+                          if row['status'] == 'applicability_inconclusive'}
+        unresolved = Counter(group['enclosingFunction'] for group in evidence['groups']
+                             if (group['sourceFile'], group['enclosingFunction']) in selected_groups
+                             for row in group['instances']
+                             if row['subjectIdentity'] in pending_before and row['subjectIdentity'] not in updated)
         print(json.dumps({'newlyNotApplicable': len(updated), 'byRoute': routes,
+                          'unresolvedReviewedInterfaces': dict(unresolved),
                           'updatedInterfaces': dict(Counter(row['directContractReview']['binding']['source']
                                                           ['entry']['symbol'] for row in updated.values())),
                           'observationExecuted': False}))
