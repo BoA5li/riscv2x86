@@ -1,0 +1,62 @@
+{
+  "schemaVersion": "riscv2x86.l3-test-entry-review.v1",
+  "entryEvidenceIdentity": "sha256:7c4abfdb376111e8b14d15494f8bd5754dc93c224cf9877920dc5b5f7a84c45a",
+  "reviewer": "GMP 6.3.0 captured ordinary functional test scope review",
+  "tests": [
+    {
+      "testEntry": "t-div",
+      "testSource": "tests/mpn/t-div.c",
+      "allowedPaths": {
+        "__gmpn_div_qr_1": [
+          "__gmpn_div_qr_1"
+        ],
+        "__gmpn_div_qr_1n_pi1": [
+          "__gmpn_div_qr_1",
+          "__gmpn_div_qr_1n_pi1"
+        ],
+        "__gmpn_div_qr_2": [
+          "__gmpn_div_qr_2"
+        ],
+        "__gmpn_div_qr_2u_pi1": [
+          "__gmpn_div_qr_2",
+          "__gmpn_div_qr_2u_pi1"
+        ]
+      },
+      "requiredSourceMarkers": [
+        "mpn_div_qr_1",
+        "mpn_div_qr_2",
+        "mpn_sec_div_qr",
+        "mpn_sec_div_r"
+      ],
+      "excludedSourceMarkers": [],
+      "boundary": "The reviewed calls exercise the ordinary quotient and remainder checks. The separate secure division calls do not define the contract of these paths. The decision covers the exact paired ordinary path in the recorded static builds and registered scope.",
+      "notRequired": {
+        "cache_model": "The paired functional test and registered scope do not declare a cache-access requirement for the reviewed ordinary test path.",
+        "performance_trend": "The reviewed functional test and registered scope do not declare a performance trend for this path.",
+        "execution_mechanism": "The reviewed functional test and registered scope do not declare a required execution mechanism for this path."
+      }
+    },
+    {
+      "testEntry": "t-powm",
+      "testSource": "tests/mpz/t-powm.c",
+      "allowedPaths": {
+        "__gmpn_dcpi1_div_qr": [
+          "__gmpz_powm",
+          "__gmpn_tdiv_qr",
+          "__gmpn_dcpi1_div_qr"
+        ]
+      },
+      "requiredSourceMarkers": [
+        "mpz_powm",
+        "mpz_powm_sec"
+      ],
+      "excludedSourceMarkers": [],
+      "boundary": "The reviewed path comes from the ordinary modular exponentiation call. The separate secure exponentiation call has its own contract. The decision covers the exact paired ordinary path in the recorded static builds and registered scope.",
+      "notRequired": {
+        "cache_model": "The paired functional test and registered scope do not declare a cache-access requirement for the reviewed ordinary test path.",
+        "performance_trend": "The reviewed functional test and registered scope do not declare a performance trend for this path.",
+        "execution_mechanism": "The reviewed functional test and registered scope do not declare a required execution mechanism for this path."
+      }
+    }
+  ]
+}
