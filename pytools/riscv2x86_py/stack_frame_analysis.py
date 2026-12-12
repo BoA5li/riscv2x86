@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections import deque
 from .pcode_ir import (Block, IRSummary, Var, VarKind, StackFrameSemantics, StackFrameClassification, StackAddressBase, StackAccessKind, StackAdjustment, StackMemoryAccess, StackEscapeFacts, PrivateFrameRange, PrivateFrameSlotAccess, PrivateFrameLayoutFacts)
 from .cfg import CFGResult, build_cfg_from_blocks
-from .stack_affine import affine_inputs, update_literals
+from .stack_affine import affine_inputs, update_literals, word_load_extension
 from .stack_pointer_escape_analysis import analyze_stack_pointer_escapes
 
 _SP={"sp","x2"}; _FP={"fp","s0","x8"}
@@ -49,7 +49,11 @@ def _transfer(block,state):
             address=op.inputs[-2] if code=="STORE" and len(op.inputs)>=3 else (op.inputs[-1] if op.inputs else None); addr=affine(address)
             if addr is not None and addr[0] in {StackAddressBase.ENTRY_SP,StackAddressBase.FRAME_POINTER}:
                 bits=(op.output.size if code=="LOAD" and op.output else (op.inputs[-1].size if code=="STORE" else 0))*8; kind=StackAccessKind.LOAD if code=="LOAD" else StackAccessKind.STORE
-                accesses.append((StackMemoryAccess(block.addr,index,addr[0],None,addr[1],bits or None,_align(bits),kind,False if code=="LOAD" else None,True,False),_node(op.output if code=="LOAD" else op.inputs[-1])))
+                access = StackMemoryAccess(block.addr,index,addr[0],None,addr[1],bits or None,_align(bits),
+                                           kind,False if code=="LOAD" else None,True,False)
+                extension = word_load_extension(block.ops, index)
+                value = extension[0] if extension else (op.output if code=="LOAD" else op.inputs[-1])
+                accesses.append((access, _node(value), extension[1] if extension else access.signed_load))
         for value in ins:
             if value is not None and value[0] in {StackAddressBase.ENTRY_SP,StackAddressBase.FRAME_POINTER} and code not in {"COPY","INT_ADD","INT_SUB","LOAD","STORE"}: exposed=True
     return (sp,fp,values),adjustments,accesses,dynamic,exposed
@@ -95,16 +99,16 @@ def analyze_stack_frame_semantics(*, blocks:tuple[Block,...]|list[Block], summar
         return StackFrameSemantics(StackFrameClassification.ADDRESS_ONLY,StackAddressBase.ENTRY_SP,None,None,0,adjustments,accesses,escape,False,False,False,False,not escape.pointer_escapes,() if not escape.pointer_escapes else ("stack-address-escapes",),None,pointer_uses)
     unbalanced_exit=any(out_states[a][0][1]!=0 for a in exits)
     min_sp=min([0]+[x.after_affine_offset for x in adjustments if x.register in _SP and x.after_affine_offset is not None]); size=-min_sp; reasons=[]; by_block={}; escape,pointer_uses=analyze_stack_pointer_escapes(blocks=blocks,states=states,frame_start=-size if size>0 else None)
-    for access,value in items:by_block.setdefault(access.block_address,[]).append((access,value))
+    for access,value,signed in items:by_block.setdefault(access.block_address,[]).append((access,value,signed))
     init={cfg.entry:frozenset()}; queue=deque([cfg.entry]); slots=[]
     while queue:
         addr=queue.popleft(); current=set(init[addr])
-        for access,value in by_block.get(addr,[]):
+        for access,value,signed in by_block.get(addr,[]):
             if access.offset_bytes is None or access.width_bits is None or value is None:reasons.append("private-frame-value-flow-incomplete");continue
             width=access.width_bits//8; byte_range=set(range(access.offset_bytes,access.offset_bytes+width)); in_range=size>0 and -size<=access.offset_bytes and access.offset_bytes+width<=0; initialized=access.access is StackAccessKind.STORE or byte_range.issubset(current)
             if access.access is StackAccessKind.LOAD and not initialized:reasons.append("private-frame-initial-content-observable")
             if not in_range:reasons.append("private-frame-access-out-of-range")
-            slots.append(PrivateFrameSlotAccess(access.block_address,access.operation_index,access.offset_bytes,access.offset_bytes+size,access.width_bits,access.required_alignment_bytes or 1,access.access,access.signed_load,value,False,initialized,in_range and initialized))
+            slots.append(PrivateFrameSlotAccess(access.block_address,access.operation_index,access.offset_bytes,access.offset_bytes+size,access.width_bits,access.required_alignment_bytes or 1,access.access,signed,value,False,initialized,in_range and initialized))
             if access.access is StackAccessKind.STORE:current.update(byte_range)
         out=frozenset(current)
         for successor in cfg.nodes[addr].successors:

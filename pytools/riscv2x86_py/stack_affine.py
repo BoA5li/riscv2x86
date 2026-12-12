@@ -48,6 +48,21 @@ def update_literals(op, literals):
         literals[output] = value
 
 
+def word_load_extension(ops, index):
+    """Return the explicit, instruction-local XLEN extension of a word load."""
+    load = ops[index]
+    if (load.opcode != "LOAD" or load.output is None or load.output.size != 4
+            or load.output.kind is not VarKind.UNIQUE or index + 1 >= len(ops)):
+        return None
+    extend = ops[index + 1]
+    if (extend.addr != load.addr or extend.opcode not in {"INT_SEXT", "INT_ZEXT"}
+            or tuple(extend.inputs) != (load.output,) or extend.output is None
+            or extend.output.kind is not VarKind.REG or extend.output.size != 8):
+        return None
+    return extend.output, extend.opcode == "INT_SEXT"
+
+
+
 def closed_scalar_frame(blocks, frame, operands, xlen):
     """Check that a single private store/load accounts for all effects."""
     from .source_model import SourceOperandAccess, canonicalize_riscv_register_name
@@ -62,9 +77,10 @@ def closed_scalar_frame(blocks, frame, operands, xlen):
         return False
     store, load = private.accesses
     if (store.access.value != "store" or load.access.value != "load"
-            or store.width_bits != 64 or load.width_bits != 64
+            or store.width_bits not in (32, 64) or load.width_bits != store.width_bits
+            or type(load.signed_load) is not bool
             or load.source_offset_bytes != store.source_offset_bytes
-            or store.source_offset_bytes % 8
+            or store.source_offset_bytes % (store.width_bits // 8)
             or not load.definitely_initialized_before_read):
         return False
 
@@ -87,6 +103,12 @@ def closed_scalar_frame(blocks, frame, operands, xlen):
             or store_op.inputs[0].kind is not VarKind.CONST
             or store_op.inputs[0] != load_op.inputs[0]):
         return False
+    extension_index = None
+    if load.width_bits == 32:
+        extension = word_load_extension(block.ops, load.source_operation_index)
+        if extension is None or extension[1] != load.signed_load:
+            return False
+        extension_index = load.source_operation_index + 1
     offsets = [item.after_affine_offset for item in frame.adjustments]
     if (len(offsets) != 2 or offsets != [-private.frame_size_bytes, 0]
             or any(canonicalize_riscv_register_name(item.register) != "sp"
@@ -97,6 +119,8 @@ def closed_scalar_frame(blocks, frame, operands, xlen):
         return False
     owned = {item.operation_index for item in frame.adjustments}
     owned.update((store.source_operation_index, load.source_operation_index))
+    if extension_index is not None:
+        owned.add(extension_index)
     owned.update(use.operation_index for use in frame.pointer_uses
                  if use.use_kind.value in {"affine_offset", "copy"} and use.complete
                  and block.ops[use.operation_index].output is not None

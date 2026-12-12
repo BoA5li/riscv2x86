@@ -573,19 +573,25 @@ def _render_contract(request: Phase6FRenderRequest, contract: RendererContract) 
             store, load = vf.accesses
             left, right = _binding(ctx, load.value_operand_index), _binding(ctx, store.value_operand_index)
             if (left is None or right is None or store.access.value != "store"
-                    or load.access.value != "load" or store.width_bits != 64
-                    or load.width_bits != 64 or store.byte_offset != load.byte_offset):
+                    or load.access.value != "load" or store.width_bits not in (32, 64)
+                    or load.width_bits != store.width_bits or type(load.signed_load) is not bool
+                    or store.byte_offset != load.byte_offset):
                 return _failure(request, RenderReasonCode.CONSTRAINT_CONTRACT_INCONSISTENT, internal=True)
             base = p.storage_identifier
             while base in left or base in right:
                 base += "_"
             value = base + "_value"
+            width = store.width_bits
+            byte_count = width // 8
+            result = value
+            if width == 32 and load.signed_load:
+                result = f"(((__UINT64_TYPE__){value} ^ 0x80000000ULL) - 0x80000000ULL)"
             text = (
                 f'{{ __attribute__((aligned({p.required_alignment_bytes}))) unsigned char '
-                f'{base}[{p.frame_size_bytes}]; __UINT64_TYPE__ {value} = ({right}); '
-                f'__builtin_memcpy({base} + {store.byte_offset}, &{value}, 8); '
-                f'__builtin_memcpy(&{value}, {base} + {load.byte_offset}, 8); '
-                f'({left}) = {value}; }}'
+                f'{base}[{p.frame_size_bytes}]; __UINT{width}_TYPE__ {value} = ({right}); '
+                f'__builtin_memcpy({base} + {store.byte_offset}, &{value}, {byte_count}); '
+                f'__builtin_memcpy(&{value}, {base} + {load.byte_offset}, {byte_count}); '
+                f'({left}) = {result}; }}'
             )
             return RenderedReplacement(RenderedReplacementKind.VIRTUAL_PRIVATE_FRAME,p,text,(),
                                        a.source_model_id,a.plan.plan_id,ctx.renderer_id,ctx.renderer_version)

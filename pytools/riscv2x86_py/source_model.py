@@ -1418,6 +1418,11 @@ def build_source_semantic_model(
         microarch = replace(microarch, has_timing_source=False, has_cache_operation=False,
                             has_speculation_control=False)
 
+    elif (stack_frame_model.virtual_private_frame is not None
+          and any(access.access is StackAccessKind.LOAD and access.width_bits < 64
+                  for access in stack_frame_model.virtual_private_frame.accesses)):
+        # A narrower load needs the checked projection-aware renderer.
+        stack_frame_model = replace(stack_frame_model, virtual_private_frame_eligible=False)
     abi_effects = build_abi_effects(
         has_call=control_flow.has_call,
         bindings=abi_call_bindings,

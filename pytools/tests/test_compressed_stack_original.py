@@ -24,11 +24,15 @@ from .test_native_instance_binding import example
 ENCODING = bytes.fromhex("7d712ee002654161")
 
 
-def inputs(tmp_path):
+def inputs(tmp_path, *, word=False, signed=True):
     _, report, _ = example(name="compressed_frame")
     finding = report["findings"][0]
     finding.update(fileName=str(tmp_path / "input.i"), hasRewriteRange=True)
     asm = "c.addi16sp sp,-16; c.sdsp %1,0(sp); c.ldsp %0,0(sp); c.addi16sp sp,16"
+    if word:
+        asm = "c.addi16sp sp,-16; c.swsp %1,4(sp); " + (
+            "c.lwsp %0,4(sp)" if signed else "lwu %0,4(sp)"
+        ) + "; c.addi16sp sp,16"
     fragment = finding["fragment"]
     fragment.update(fileName=finding["fileName"], id="compressed-frame",
                     rawAsmText=asm, asmText=asm, isVolatile=False)
@@ -37,16 +41,22 @@ def inputs(tmp_path):
     path = tmp_path / "report.json"
     path.write_text(json.dumps(report))
     c = pypcode.Context("RISCV:LE:64:default")
-    names = {("register", c.registers[n].offset, 8): n for n in ("a0", "a1", "sp")}
+    names = {("register", c.registers[n].offset, size): n
+             for n in ("a0", "a1", "sp") for size in (4, 8)}
     facts = TranslationRuntimeFacts(rv_to_operand_index={"a0": 0, "a1": 1},
                                     operand_width_bits={0: 64, 1: 64})
     return path, PythonRunRegisterNameResolver(names), facts
 
 
-def test_compressed_frame_lowers_without_source_stack_identity(tmp_path, monkeypatch):
-    path, resolver, facts = inputs(tmp_path)
+@pytest.mark.parametrize(("encoding", "word", "signed"), [
+    (ENCODING, False, False),
+    (bytes.fromhex("7d712ec212454161"), True, True),
+    (bytes.fromhex("7d712ec2036541004161"), True, False),
+])
+def test_compressed_frame_lowers_without_source_stack_identity(tmp_path, monkeypatch, encoding, word, signed):
+    path, resolver, facts = inputs(tmp_path, word=word, signed=signed)
     monkeypatch.setattr(pipeline, "assemble", lambda *args, **kwargs: AssembleResult(
-        True, ENCODING, [], translation_runtime_facts=facts,
+        True, encoding, [], translation_runtime_facts=facts,
     ))
     output = tmp_path / "translated.json"
     pipeline.run(str(path), str(output), register_name_resolver=resolver, verify_enabled=False)
@@ -56,6 +66,7 @@ def test_compressed_frame_lowers_without_source_stack_identity(tmp_path, monkeyp
     replacement = archive.attempts[0].candidate_replacement
     assert "__builtin_memcpy" in replacement and "%rsp" not in replacement
     assert "virtual-private-frame" in record["approvalArtifact"]["rendererSemanticContractId"]
+    assert ("0x80000000ULL" in replacement) is (word and signed)
 
     cc = shutil.which("gcc")
     if not cc:
@@ -68,8 +79,13 @@ def test_compressed_frame_lowers_without_source_stack_identity(tmp_path, monkeyp
     fn = ctypes.CDLL(str(library)).eval
     fn.argtypes = [ctypes.c_uint64]
     fn.restype = ctypes.c_uint64
-    for value in (0, 1, 0x8000000000000000, 0xffffffffffffffff):
-        assert fn(value) == value
+    values = (0, 1, 0x7fffffff, 0x80000000, 0xffffffff,
+              0x8000000000000000, 0xffffffffffffffff, 0x1234567880000001)
+    for value in values:
+        expected = value
+        if word:
+            expected = ctypes.c_int32(value).value if signed else ctypes.c_uint32(value).value
+        assert fn(value) == ctypes.c_uint64(expected).value
 
 
 @pytest.mark.parametrize("encoding", [
@@ -77,6 +93,8 @@ def test_compressed_frame_lowers_without_source_stack_identity(tmp_path, monkeyp
     "7d712ee00265",      # unbalanced exit
     "7d712ee00265416113051500",  # additional visible addi a0,a0,1
     "0808",  # c.addi4spn exports a derived address to a GNU output
+    "7d712ec202654161",  # wrong load width and offset (uninitialized)
+    "7d712ec21245130515004161",  # visible write following a word load
 ])
 def test_unclosed_compressed_frames_do_not_gain_authority(tmp_path, encoding):
     path, resolver, facts = inputs(tmp_path)
