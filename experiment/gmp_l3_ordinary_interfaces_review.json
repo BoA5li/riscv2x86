@@ -1,0 +1,279 @@
+{
+  "schemaVersion": "riscv2x86.l3-direct-scope-review.v1",
+  "reviewer": "GMP 6.3.0 ordinary arithmetic and formatted-output scope review",
+  "contractRoots": [
+    "__gmpn_sec_div_qr",
+    "__gmpn_sec_div_r",
+    "__gmpn_sec_powm",
+    "__gmpz_powm_sec"
+  ],
+  "interfaces": [
+    {
+      "sourceFile": "mpn/generic/dcpi1_divappr_q.c",
+      "symbol": "__gmpn_dcpi1_divappr_q",
+      "contract": "https://gmplib.org/manual/Integer-Roots | https://gmplib.org/manual/Integer-Division | https://gmplib.org/manual/Number-Theoretic-Functions | https://gmplib.org/manual/Low_002dlevel-Functions",
+      "boundary": "Paired named transfers from the listed ordinary documented GMP 6.3.0 interfaces in the captured experiment contexts. Applies only to the current registered L3 scope.",
+      "ordinaryPaths": {
+        "__gmpn_sqrtrem": [
+          "__gmpn_sqrtrem",
+          "__gmpn_dcpi1_divappr_q"
+        ],
+        "__gmpz_nextprime": [
+          "__gmpz_nextprime",
+          "__gmpz_sqrt",
+          "__gmpn_sqrtrem",
+          "__gmpn_dcpi1_divappr_q"
+        ],
+        "__gmpz_perfect_square_p": [
+          "__gmpz_perfect_square_p",
+          "__gmpn_perfect_square_p",
+          "__gmpn_sqrtrem",
+          "__gmpn_dcpi1_divappr_q"
+        ],
+        "__gmpz_probab_prime_p": [
+          "__gmpz_probab_prime_p",
+          "__gmpz_millerrabin",
+          "__gmpz_stronglucas",
+          "__gmpn_sqrtrem",
+          "__gmpn_dcpi1_divappr_q"
+        ],
+        "__gmpz_root": [
+          "__gmpz_root",
+          "__gmpn_rootrem",
+          "__gmpn_div_q",
+          "__gmpn_dcpi1_divappr_q"
+        ],
+        "__gmpz_rootrem": [
+          "__gmpz_rootrem",
+          "__gmpn_rootrem",
+          "__gmpn_div_q",
+          "__gmpn_dcpi1_divappr_q"
+        ],
+        "__gmpz_sqrt": [
+          "__gmpz_sqrt",
+          "__gmpn_sqrtrem",
+          "__gmpn_dcpi1_divappr_q"
+        ],
+        "__gmpz_sqrtrem": [
+          "__gmpz_sqrtrem",
+          "__gmpn_sqrtrem",
+          "__gmpn_dcpi1_divappr_q"
+        ],
+        "__gmpz_tdiv_q": [
+          "__gmpz_tdiv_q",
+          "__gmpn_div_q",
+          "__gmpn_dcpi1_divappr_q"
+        ]
+      },
+      "notRequired": {
+        "cache_model": "The reviewed ordinary arithmetic or formatted-output interfaces specify functional behavior in the covered scope. They do not declare a cache-access obligation for these paths. The separately registered secure-root screen found no named dependency in either captured build; this is not a proof about indirect or unregistered routes.",
+        "performance_trend": "The reviewed ordinary interfaces and the declared experiment specify no performance trend for these paths.",
+        "execution_mechanism": "The reviewed ordinary interfaces and the declared experiment specify no execution mechanism requirement for these paths."
+      }
+    },
+    {
+      "sourceFile": "mpn/generic/div_qr_2n_pi1.c",
+      "symbol": "__gmpn_div_qr_2n_pi1",
+      "contract": "https://gmplib.org/manual/Number-Theoretic-Functions | https://gmplib.org/manual/Integer-Exponentiation",
+      "boundary": "Paired named transfers from the listed ordinary documented GMP 6.3.0 interfaces in the captured experiment contexts. Applies only to the current registered L3 scope.",
+      "ordinaryPaths": {
+        "__gmpz_nextprime": [
+          "__gmpz_nextprime",
+          "__gmpz_millerrabin",
+          "__gmpz_powm_ui",
+          "__gmpn_div_qr_2n_pi1"
+        ],
+        "__gmpz_powm_ui": [
+          "__gmpz_powm_ui",
+          "__gmpn_div_qr_2n_pi1"
+        ],
+        "__gmpz_probab_prime_p": [
+          "__gmpz_probab_prime_p",
+          "__gmpz_millerrabin",
+          "__gmpz_powm_ui",
+          "__gmpn_div_qr_2n_pi1"
+        ]
+      },
+      "notRequired": {
+        "cache_model": "The reviewed ordinary arithmetic or formatted-output interfaces specify functional behavior in the covered scope. They do not declare a cache-access obligation for these paths. The separately registered secure-root screen found no named dependency in either captured build; this is not a proof about indirect or unregistered routes.",
+        "performance_trend": "The reviewed ordinary interfaces and the declared experiment specify no performance trend for these paths.",
+        "execution_mechanism": "The reviewed ordinary interfaces and the declared experiment specify no execution mechanism requirement for these paths."
+      }
+    },
+    {
+      "sourceFile": "mpn/generic/mode1o.c",
+      "symbol": "__gmpn_modexact_1c_odd",
+      "contract": "https://gmplib.org/manual/Integer-Roots | https://gmplib.org/manual/Number-Theoretic-Functions",
+      "boundary": "Paired named transfers from the listed ordinary documented GMP 6.3.0 interfaces in the captured experiment contexts. Applies only to the current registered L3 scope.",
+      "ordinaryPaths": {
+        "__gmpz_gcd": [
+          "__gmpz_gcd",
+          "__gmpn_gcd_1",
+          "__gmpn_modexact_1c_odd"
+        ],
+        "__gmpz_nextprime": [
+          "__gmpz_nextprime",
+          "__gmpz_millerrabin",
+          "__gmpz_stronglucas",
+          "__gmpn_modexact_1c_odd"
+        ],
+        "__gmpz_perfect_power_p": [
+          "__gmpz_perfect_power_p",
+          "__gmpn_perfect_power_p",
+          "__gmpn_gcd_1",
+          "__gmpn_modexact_1c_odd"
+        ],
+        "__gmpz_probab_prime_p": [
+          "__gmpz_probab_prime_p",
+          "__gmpn_modexact_1c_odd"
+        ]
+      },
+      "notRequired": {
+        "cache_model": "The reviewed ordinary arithmetic or formatted-output interfaces specify functional behavior in the covered scope. They do not declare a cache-access obligation for these paths. The separately registered secure-root screen found no named dependency in either captured build; this is not a proof about indirect or unregistered routes.",
+        "performance_trend": "The reviewed ordinary interfaces and the declared experiment specify no performance trend for these paths.",
+        "execution_mechanism": "The reviewed ordinary interfaces and the declared experiment specify no execution mechanism requirement for these paths."
+      }
+    },
+    {
+      "sourceFile": "mpn/generic/pow_1.c",
+      "symbol": "__gmpn_pow_1",
+      "contract": "https://gmplib.org/manual/Integer-Roots",
+      "boundary": "Paired named transfers from the listed ordinary documented GMP 6.3.0 interfaces in the captured experiment contexts. Applies only to the current registered L3 scope.",
+      "ordinaryPaths": {
+        "__gmpz_perfect_power_p": [
+          "__gmpz_perfect_power_p",
+          "__gmpn_perfect_power_p",
+          "__gmpn_pow_1"
+        ],
+        "__gmpz_root": [
+          "__gmpz_root",
+          "__gmpn_rootrem",
+          "__gmpn_pow_1"
+        ],
+        "__gmpz_rootrem": [
+          "__gmpz_rootrem",
+          "__gmpn_rootrem",
+          "__gmpn_pow_1"
+        ]
+      },
+      "notRequired": {
+        "cache_model": "The reviewed ordinary arithmetic or formatted-output interfaces specify functional behavior in the covered scope. They do not declare a cache-access obligation for these paths. The separately registered secure-root screen found no named dependency in either captured build; this is not a proof about indirect or unregistered routes.",
+        "performance_trend": "The reviewed ordinary interfaces and the declared experiment specify no performance trend for these paths.",
+        "execution_mechanism": "The reviewed ordinary interfaces and the declared experiment specify no execution mechanism requirement for these paths."
+      }
+    },
+    {
+      "sourceFile": "mpn/generic/sqrlo_basecase.c",
+      "symbol": "__gmpn_sqrlo_basecase",
+      "contract": "https://gmplib.org/manual/Integer-Roots | https://gmplib.org/manual/Number-Theoretic-Functions | https://gmplib.org/manual/Integer-Exponentiation",
+      "boundary": "Paired named transfers from the listed ordinary documented GMP 6.3.0 interfaces in the captured experiment contexts. Applies only to the current registered L3 scope.",
+      "ordinaryPaths": {
+        "__gmpz_nextprime": [
+          "__gmpz_nextprime",
+          "__gmpz_millerrabin",
+          "__gmpz_powm",
+          "__gmpn_powlo",
+          "__gmpn_sqrlo",
+          "__gmpn_sqrlo_basecase"
+        ],
+        "__gmpz_perfect_power_p": [
+          "__gmpz_perfect_power_p",
+          "__gmpn_perfect_power_p",
+          "__gmpn_bsqrtinv",
+          "__gmpn_sqrlo",
+          "__gmpn_sqrlo_basecase"
+        ],
+        "__gmpz_powm": [
+          "__gmpz_powm",
+          "__gmpn_powlo",
+          "__gmpn_sqrlo",
+          "__gmpn_sqrlo_basecase"
+        ],
+        "__gmpz_powm_ui": [
+          "__gmpz_powm_ui",
+          "__gmpz_powm",
+          "__gmpn_powlo",
+          "__gmpn_sqrlo",
+          "__gmpn_sqrlo_basecase"
+        ],
+        "__gmpz_probab_prime_p": [
+          "__gmpz_probab_prime_p",
+          "__gmpz_millerrabin",
+          "__gmpz_powm",
+          "__gmpn_powlo",
+          "__gmpn_sqrlo",
+          "__gmpn_sqrlo_basecase"
+        ]
+      },
+      "notRequired": {
+        "cache_model": "The reviewed ordinary arithmetic or formatted-output interfaces specify functional behavior in the covered scope. They do not declare a cache-access obligation for these paths. The separately registered secure-root screen found no named dependency in either captured build; this is not a proof about indirect or unregistered routes.",
+        "performance_trend": "The reviewed ordinary interfaces and the declared experiment specify no performance trend for these paths.",
+        "execution_mechanism": "The reviewed ordinary interfaces and the declared experiment specify no execution mechanism requirement for these paths."
+      }
+    },
+    {
+      "sourceFile": "printf/doprntf.c",
+      "symbol": "__gmp_doprnt_mpf2",
+      "contract": "https://gmplib.org/manual/Formatted-Output-Functions",
+      "boundary": "Paired named transfers from the listed ordinary documented GMP 6.3.0 interfaces in the captured experiment contexts. Applies only to the current registered L3 scope.",
+      "ordinaryPaths": {
+        "__gmp_asprintf": [
+          "__gmp_asprintf",
+          "__gmp_vasprintf",
+          "__gmp_doprnt",
+          "__gmp_doprnt_mpf2"
+        ],
+        "__gmp_fprintf": [
+          "__gmp_fprintf",
+          "__gmp_doprnt",
+          "__gmp_doprnt_mpf2"
+        ],
+        "__gmp_printf": [
+          "__gmp_printf",
+          "__gmp_doprnt",
+          "__gmp_doprnt_mpf2"
+        ],
+        "__gmp_snprintf": [
+          "__gmp_snprintf",
+          "__gmp_doprnt",
+          "__gmp_doprnt_mpf2"
+        ],
+        "__gmp_sprintf": [
+          "__gmp_sprintf",
+          "__gmp_doprnt",
+          "__gmp_doprnt_mpf2"
+        ],
+        "__gmp_vasprintf": [
+          "__gmp_vasprintf",
+          "__gmp_doprnt",
+          "__gmp_doprnt_mpf2"
+        ],
+        "__gmp_vfprintf": [
+          "__gmp_vfprintf",
+          "__gmp_doprnt",
+          "__gmp_doprnt_mpf2"
+        ],
+        "__gmp_vprintf": [
+          "__gmp_vprintf",
+          "__gmp_doprnt",
+          "__gmp_doprnt_mpf2"
+        ],
+        "__gmp_vsnprintf": [
+          "__gmp_vsnprintf",
+          "__gmp_doprnt",
+          "__gmp_doprnt_mpf2"
+        ],
+        "__gmp_vsprintf": [
+          "__gmp_vsprintf",
+          "__gmp_doprnt",
+          "__gmp_doprnt_mpf2"
+        ]
+      },
+      "notRequired": {
+        "cache_model": "The reviewed ordinary arithmetic or formatted-output interfaces specify functional behavior in the covered scope. They do not declare a cache-access obligation for these paths. The separately registered secure-root screen found no named dependency in either captured build; this is not a proof about indirect or unregistered routes.",
+        "performance_trend": "The reviewed ordinary interfaces and the declared experiment specify no performance trend for these paths.",
+        "execution_mechanism": "The reviewed ordinary interfaces and the declared experiment specify no execution mechanism requirement for these paths."
+      }
+    }
+  ]
+}
