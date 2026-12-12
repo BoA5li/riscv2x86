@@ -109,10 +109,49 @@ def confirm_source(ref, rule):
     return found
 
 
+def require_lineage(prior_ref, prior, ev_ref, evidence, batch_ref):
+    inputs = evidence['inputs']
+    earlier = prior.get('testEntryScopeEvidence', {})
+    direct = prior_ref in inputs
+    replay = (earlier.get('entryEvidence') == ev_ref
+              and earlier.get('staticBatch') == batch_ref
+              and earlier.get('prior') in inputs)
+    screen.require((direct or replay) and prior['inventory'] in inputs
+                   and prior['policy'] == screen.POLICY
+                   and all(doc['observationExecuted'] is False for doc in (prior, evidence)),
+                   'Entry evidence and qualification lineage or scope differ')
+
+
+def pending_queue(rows, evidence):
+    evidence_by_subject = screen.index(evidence['candidates'], 'subjectIdentity')
+    candidates = []
+    for row in rows:
+        if row['status'] != 'applicability_inconclusive':
+            continue
+        record = evidence_by_subject.get(row['subjectIdentity'])
+        statuses = {side: record['sides'][side]['status'] for side in SIDES} if record else {}
+        observed = set(statuses.values())
+        if 'shared_binding_requires_review' in observed:
+            action = 'review_shared_symbol_binding'
+        elif observed == {'named_test_path_observed'}:
+            action = 'review_paired_path_scope'
+        else:
+            action = 'acquire_path_or_contract_evidence'
+        candidates.append({
+            **{key: row[key] for key in ('subjectIdentity', 'route', 'contextIdentity', 'fragmentId', 'reason')},
+            'testEntry': record['testEntry'] if record else None,
+            'function': record['function'] if record else None,
+            'sideStatuses': statuses,
+            'nextAction': action,
+        })
+    return candidates
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('prior-qualification', 'entry-evidence', 'test-review', 'output'):
         parser.add_argument('--' + name, type=Path, required=True)
+    parser.add_argument('--pending-output', type=Path)
     args = parser.parse_args()
     try:
         prior_ref, prior = audit.frozen_input(args.prior_qualification, audit.RESULT, 'qualificationIdentity')
@@ -121,10 +160,8 @@ def main():
         rev_ref, review = screen.load(args.test_review)
         pinned = evidence['batchReports']['static']
         batch_ref, batch = audit.frozen_input(pinned['path'], static.SCHEMA, 'batchResultIdentity')
-        screen.require(batch_ref == pinned and prior_ref in evidence['inputs']
-                       and prior['inventory'] in evidence['inputs'] and prior['policy'] == screen.POLICY
-                       and all(x['observationExecuted'] is False for x in (prior, evidence)),
-                       'Entry evidence and qualification lineage or scope differ')
+        screen.require(batch_ref == pinned, 'Static batch differs from entry evidence')
+        require_lineage(prior_ref, prior, ev_ref, evidence, batch_ref)
         rows, updated = apply(prior, evidence, batch, review, confirm_source)
         refs = [prior_ref, ev_ref, rev_ref, batch_ref, *evidence['inputs']]
         d.verify_snapshots(refs)
@@ -137,9 +174,19 @@ def main():
                                                      'review': rev_ref, 'staticBatch': batch_ref}),
                         'qualificationIdentity')
         audit.write(args.output, result)
+        pending = pending_queue(rows, evidence)
+        pending_counts = dict(Counter(row['nextAction'] for row in pending))
+        if args.pending_output:
+            audit.write(args.pending_output, d.seal({
+                'schemaVersion': 'riscv2x86.l3-test-entry-pending.v1',
+                'qualificationIdentity': result['qualificationIdentity'],
+                'entryEvidenceIdentity': evidence['batchEntryEvidenceIdentity'],
+                'countsByNextAction': pending_counts, 'candidates': pending,
+            }, 'pendingIdentity'))
         print(json.dumps({'newlyNotApplicable': len(updated), 'byRoute': routes,
                           'updatedTestEntries': dict(Counter(
                               r['testEntryScopeReview']['testEntry'] for r in updated.values())),
+                          'pendingByNextAction': pending_counts,
                           'observationExecuted': False}))
         print(args.output.resolve())
         return 0
