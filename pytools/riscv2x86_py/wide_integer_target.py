@@ -9,11 +9,14 @@ import json
 
 CONTRACT='x86.gnu-att.gpr.unsigned-multiply-high.u32-u64.v1'
 SIGNED_CONTRACT = 'x86.gnu-att.gpr.signed-multiply-high.u32-u64.v1'
+MIXED_CONTRACT = 'x86.gnu-att.gpr.mixed-multiply-high.u32-u64.v1'
 CONTRACT_BY_OPERATION = {
     'unsigned_multiply_high': CONTRACT,
     'signed_multiply_high': SIGNED_CONTRACT,
+    'mixed_multiply_high': MIXED_CONTRACT,
 }
 CLOBBERS=('rax','rdx')
+MIXED_CLOBBERS = (*CLOBBERS, 'rcx')
 
 
 def applicability_failures(model):
@@ -102,7 +105,12 @@ def applicability_failures(model):
             swap[first], swap[second] = swap[second], swap[first]
             if not model.operand_permutations:
                 failures.append('operand_permutations_missing')
-            elif not all(perm in (identity, tuple(swap)) for perm in model.operand_permutations):
+            elif not all(
+                perm == identity or (
+                    operation.kind.value != 'mixed_multiply_high' and perm == tuple(swap)
+                )
+                for perm in model.operand_permutations
+            ):
                 failures.append('operand_permutation_unsupported')
     return tuple(failures)
 
@@ -137,8 +145,9 @@ def derive(s,plan,env):
             typ,'zero_extend' if o.width_bits==32 else 'preserve',early_clobber=o.early_clobber))
         target.append(TargetOperandConstraint(o.source_operand_index,Role.OUTPUT if output else Role.INPUT,
             frozenset({Class.GENERAL_REGISTER}),None,o.early_clobber,o.width_bits,o.signedness,False,None,'r'))
+    clobbers = MIXED_CLOBBERS if s.value_operation.kind.value == "mixed_multiply_high" else CLOBBERS
     contract=X86GnuInlineAsmContract(tuple(operands),s.shell.is_volatile,True,'x86:gpr_inline_asm',
-        s.value_operation.kind,implicit_clobbers=CLOBBERS,operand_relation_identity=s.operand_relation_identity,
+        s.value_operation.kind,implicit_clobbers=clobbers,operand_relation_identity=s.operand_relation_identity,
         allowed_operand_permutations=s.operand_permutations)
     return R.succeeded(TargetConstraintModel(plan_id=plan.plan_id,environment=env,
         operand_constraints=tuple(target),x86_gnu_inline_asm_contract=contract,
@@ -167,14 +176,53 @@ def bitvector_lemma(width, signed=False):
     except ImportError:return False
 
 
+@lru_cache(maxsize=2)
+def mixed_bitvector_lemma(width):
+    """Prove sign correction in stages without bit-blasting a wide multiplier."""
+    if width not in (32, 64):
+        return False
+    try:
+        import z3
+    except ImportError:
+        return False
+
+    left, right = z3.BitVecs('mixed_left mixed_right', width)
+    unsigned_left, unsigned_right = (z3.ZeroExt(width, item) for item in (left, right))
+    sign_mask = left >> (width - 1)
+    correction = -(sign_mask & right)
+    shift = z3.ZeroExt(width, sign_mask) << width
+    correction_shift = z3.ZeroExt(width, correction) << width
+    product = z3.BitVec('mixed_unsigned_product', 2 * width)
+    high = lambda value: z3.Extract(2 * width - 1, width, value)
+
+    # The ring identity is checked by polynomial normalization. The other
+    # identities establish sign extension, the mask, and the high-half sum.
+    a, b, delta = z3.BitVecs("mixed_ring_a mixed_ring_b mixed_ring_delta", 2 * width)
+    lhs = z3.simplify((a + delta) * b, som=True)
+    rhs = z3.simplify(a * b + delta * b, som=True)
+    if not z3.eq(lhs, rhs):
+        return False
+    solver = z3.Solver()
+    solver.set(timeout=2000)
+    solver.add(z3.Or(
+        z3.SignExt(width, left) != unsigned_left + shift,
+        shift * unsigned_right != correction_shift,
+        high(product + correction_shift) != high(product) + correction,
+    ))
+    return solver.check() == z3.unsat
+
+
 def prove(r):
     from .phase6d_common import reject,finalize,SemanticProofReasonCode as E,PreservationConclusion as C
     s=r.source_model
     expected=derive(s,r.candidate_plan,r.target_environment)
     if not expected.success or expected.constraints!=r.constraints:
         return reject(r,E.PLAN_CONTRACT_MISSING)
-    signed = s.value_operation.kind.value == "signed_multiply_high"
-    if not bitvector_lemma(s.operands.operands[0].width_bits, signed):return reject(r,E.REQUIREMENT_UNPROVEN)
+    kind = s.value_operation.kind.value
+    width = s.operands.operands[0].width_bits
+    proven = (mixed_bitvector_lemma(width) if kind == "mixed_multiply_high"
+              else bitvector_lemma(width, kind == "signed_multiply_high"))
+    if not proven:return reject(r,E.REQUIREMENT_UNPROVEN)
     return finalize(r,(C.ARCHITECTURE_EQUIVALENT,C.SHELL_PRESERVED))
 
 
@@ -184,8 +232,9 @@ def recipe(approved):
     if c is None or c.value_operation_kind is None:return None
     kind = c.value_operation_kind.value
     contract = CONTRACT_BY_OPERATION.get(kind)
+    clobbers = MIXED_CLOBBERS if kind == "mixed_multiply_high" else CLOBBERS
     if (contract is None or approved.plan.metadata.get('renderer_semantic_contract_id') != contract
-            or c.implicit_clobbers!=CLOBBERS
+            or c.implicit_clobbers!=clobbers
             or not c.cc_clobber or not approved.constraints.preserve_cc_clobber):return None
     outputs=[o for o in c.operands if o.role.value=='output'];inputs=[o for o in c.operands if o.role.value=='input']
     if len(outputs)!=1 or len(inputs)!=2:return None
@@ -195,8 +244,26 @@ def recipe(approved):
     if not isinstance(order,tuple) or set(order)!={o.source_operand_index for o in inputs}:return None
     width=outputs[0].width_bits
     multiply = 'imul' if kind == 'signed_multiply_high' else 'mul'
-    if width==64:text=f'movq %1, %%rax\n{multiply}q %2\nmovq %%rdx, %0'
+    if kind == 'mixed_multiply_high':
+        if width not in (32, 64):
+            return None
+        suffix, left, right, output, accumulator, high, scratch = (
+            ('q', '%1', '%2', '%0', '%%rax', '%%rdx', '%%rcx') if width == 64
+            else ('l', '%k1', '%k2', '%k0', '%%eax', '%%edx', '%%ecx')
+        )
+        text = '\n'.join((
+            f'mov{suffix} {left}, {accumulator}',
+            f'sar{suffix} ${width - 1}, {accumulator}',
+            f'and{suffix} {right}, {accumulator}',
+            f'neg{suffix} {accumulator}',
+            f'mov{suffix} {accumulator}, {scratch}',
+            f'mov{suffix} {left}, {accumulator}',
+            f'mul{suffix} {right}',
+            f'add{suffix} {scratch}, {high}',
+            f'mov{suffix} {high}, {output}',
+        ))
+    elif width==64:text=f'movq %1, %%rax\n{multiply}q %2\nmovq %%rdx, %0'
     elif width==32:text=f'movl %k1, %%eax\n{multiply}l %k2\nmovl %%edx, %k0'
     else:return None
     return RendererContractKind.GNU_INLINE_ASM,GnuInlineAsmRecipe(text,
-        (outputs[0].source_operand_index,),order,register_clobbers=CLOBBERS)
+        (outputs[0].source_operand_index,),order,register_clobbers=clobbers)

@@ -32,7 +32,7 @@ def export(source, approved, fragment, approval):
     """Project actual approved model/constraints; never recover an opaque ID."""
     from . import wide_integer_target as wide
     from .phase6d_common import source_model_identity, constraint_identity
-    if approved.plan.metadata.get('renderer_semantic_contract_id') not in wide.CONTRACT_BY_OPERATION.values():
+    if approved.plan.metadata.get('renderer_semantic_contract_id') not in (wide.CONTRACT, wide.SIGNED_CONTRACT):
         return None
     if not approved.proof.approved or not wide.applicable(source):
         raise ValueError('PERMUTATION_APPROVED_SOURCE_REQUIRED')
@@ -100,7 +100,7 @@ def consume(value, fragment, approval):
                 'semanticContractId': contract, 'planId': bindings['planId'],
                 'constraintsId': bindings['constraintsId']})
             or bindings['sourceFragmentId'] != (fragment.get('id') or fragment.get('fragmentId'))
-            or contract not in wide.CONTRACT_BY_OPERATION.values()):
+            or contract not in (wide.CONTRACT, wide.SIGNED_CONTRACT)):
         raise ValueError('PERMUTATION_PROOF_APPROVAL_BINDING_MISMATCH')
     effect = effect_proof_facts_from_dict(approval.get('l2EffectProofFacts', {}))
     relation = _relation(fragment)

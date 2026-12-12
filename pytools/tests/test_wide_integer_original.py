@@ -29,11 +29,22 @@ from .test_native_original_pipeline import adapted
 
 REAL_SUBPROCESS_RUN=subprocess.run
 
+HIGH_PRODUCT_ENCODINGS = {False: '33b5c502', True: '3395c502', 'mixed': '33a5c502'}
+
+
+def configure_mixed_fragment(fragment):
+    for field in ('rawAsmText', 'asmText'):
+        fragment[field] = fragment[field].replace('mulhu', 'mulhsu')
+    fragment['inputs'][0]['constraint'] = 'r'
+
+
 
 def build(tmp_path,width=64,mutation=None,*,signed=False):
     _,report,_=example(name='renamed_real_input')
     f=report['findings'][0];f['fragment']['id']='independent-instance'
     f['fragment']['isVolatile']=True
+    if signed == 'mixed':
+        configure_mixed_fragment(f['fragment'])
     if width==32:
         for o in f['fragment']['outputs']+f['fragment']['inputs']:
             o['compilerType'].update(canonicalType='unsigned int',widthBits=32,alignmentBytes=4)
@@ -41,7 +52,7 @@ def build(tmp_path,width=64,mutation=None,*,signed=False):
     ctx=pypcode.Context('RISCV:LE:'+str(width)+':default');names={}
     for name in ('a0','a1','a2'):
         v=ctx.registers[name];names[('register',v.offset,v.size)]=name
-    lifted=lift(bytes.fromhex('3395c502' if signed else '33b5c502'),xlen=width,
+    lifted=lift(bytes.fromhex(HIGH_PRODUCT_ENCODINGS[signed]),xlen=width,
         register_name_resolver=PythonRunRegisterNameResolver(names),require_authoritative_register_names=True)
     assert lifted.ok,lifted.error
     blocks,summary=from_lifted(lifted.insns)
@@ -88,12 +99,24 @@ def test_actual_pcode_proves_and_renders_original_registered_contract(tmp_path,w
     assert '__asm__ volatile' in text and '"%r"' not in text
 
 
+def test_mixed_wide_product_preserves_semantic_input_order(tmp_path):
+    def reverse_product_operands(fragment, blocks):
+        product = next(op for op in blocks[0].ops if op.opcode == 'INT_MULT')
+        product.inputs[:] = product.inputs[::-1]
+
+    model = build(tmp_path, mutation=reverse_product_operands, signed='mixed')
+    assert model.value_operation.input_operand_indexes == (1, 2)
+    assert model.operand_permutations == ((0, 1, 2),)
+    text, _, _ = lower(model)
+    assert 'mulq' in text and '"rcx"' in text
+
+
 @pytest.mark.parametrize('mutation',['sext','low','width','extra-write','missing-type','constraint','extra-op','output-evaluation','input-repeatability'])
 def test_wrong_or_incomplete_semantics_are_not_admitted(tmp_path,mutation):
     def change(fragment,blocks):
         ops=blocks[0].ops
         semantic=[o for o in ops if o.opcode!='IMARK']
-        if mutation=='sext':semantic[0].opcode='INT_SEXT'
+        if mutation=='sext':semantic[0].opcode='INT_SEXT'  # Existing %r makes mixed semantics inapplicable.
         elif mutation=='low':semantic[-1].inputs[1]=replace(semantic[-1].inputs[1],offset=0)
         elif mutation=='width':semantic[0].output=replace(semantic[0].output,size=8)
         elif mutation=='extra-write':ops.append(deepcopy(semantic[-1]))
@@ -136,7 +159,7 @@ def test_phase6c_reports_the_exact_failed_wide_integer_operand_check(tmp_path):
     ]
 
 
-@pytest.mark.parametrize("signed", [False, True])
+@pytest.mark.parametrize("signed", [False, True, "mixed"])
 def test_original_pipeline_reaches_emitted_archive_with_real_lifter(tmp_path,monkeypatch,signed):
     from riscv2x86_py import pipeline
     from riscv2x86_py.assemble import AssembleResult
@@ -145,6 +168,8 @@ def test_original_pipeline_reaches_emitted_archive_with_real_lifter(tmp_path,mon
     finding=report['findings'][0];finding['fragment']['id']='pipeline-instance'
     finding['fileName']=str(tmp_path/'input.i');finding['fragment']['fileName']=finding['fileName']
     finding['hasRewriteRange']=True
+    if signed == 'mixed':
+        configure_mixed_fragment(finding['fragment'])
     input_path=tmp_path/'report.json';input_path.write_text(json.dumps(report))
     ctx=pypcode.Context('RISCV:LE:64:default');names={}
     for name in ('a0','a1','a2'):
@@ -152,7 +177,7 @@ def test_original_pipeline_reaches_emitted_archive_with_real_lifter(tmp_path,mon
     facts=TranslationRuntimeFacts(rv_to_operand_index={'a0':0,'a1':1,'a2':2},operand_width_bits={0:64,1:64,2:64})
     # Only the unavailable source assembler boundary is a fixture. Actual
     # lifting, source modeling, original selection/proof/render and archive run.
-    monkeypatch.setattr(pipeline,'assemble',lambda *a,**kw:AssembleResult(True,bytes.fromhex('3395c502' if signed else '33b5c502'),[],translation_runtime_facts=facts))
+    monkeypatch.setattr(pipeline,'assemble',lambda *a,**kw:AssembleResult(True,bytes.fromhex(HIGH_PRODUCT_ENCODINGS[signed]),[],translation_runtime_facts=facts))
     output=tmp_path/'translated.json'
     stats=pipeline.run(str(input_path),str(output),register_name_resolver=PythonRunRegisterNameResolver(names),verify_enabled=False)
     archived=load_translation_attempt_archive(str(output)+'.attempts.json')
@@ -160,12 +185,16 @@ def test_original_pipeline_reaches_emitted_archive_with_real_lifter(tmp_path,mon
     assert archived.attempts[0].translation_outcome.value=='emitted',output.read_text()
     value=json.loads(output.read_text())['findings'][0]
     assert value['sourceModelDiagnostics']['valueOperationKind'] == (
+        'mixed_multiply_high' if signed == 'mixed' else
         'signed_multiply_high' if signed else 'unsigned_multiply_high')
     assert value['sourceModelDiagnostics']['missingSourceFacts']==[]
     assert value['validationOutcome']=='not_verified' and value['publicationOutcome']=='withheld'
     from riscv2x86_py.operand_permutation_proof import consume, FIELD
     approval = value['approvalArtifact']
-    assert consume(approval[FIELD], value['fragment'], approval)['proofIdentity'] == approval['proofIdentity']
+    if signed == 'mixed':
+        assert FIELD not in approval
+    else:
+        assert consume(approval[FIELD], value['fragment'], approval)['proofIdentity'] == approval['proofIdentity']
 
 
 def test_physical_adapter_real_pipeline_materializer_and_replay_join(adapted,monkeypatch):
@@ -197,7 +226,7 @@ def test_physical_adapter_real_pipeline_materializer_and_replay_join(adapted,mon
 
 @pytest.mark.parametrize('width',[32,64])
 @pytest.mark.parametrize('optimization',['-O0','-O2','-O3'])
-@pytest.mark.parametrize('signed', [False, True])
+@pytest.mark.parametrize('signed', [False, True, "mixed"])
 def test_host_binary_matches_independent_arbitrary_precision_oracle(tmp_path,width,optimization,signed):
     cc=shutil.which('gcc')
     if not cc:pytest.skip('real host GCC required')
@@ -226,11 +255,11 @@ def test_host_binary_matches_independent_arbitrary_precision_oracle(tmp_path,wid
     mask=(1<<width)-1;boundary=[0,1,2,mask,mask-1,1<<(width-1),(1<<(width-1))-1]
     rng=random.Random(721)
     pairs=[(a,b) for a in boundary for b in boundary]+[(rng.getrandbits(width),rng.getrandbits(width)) for _ in range(2048)]
-    def interpret(value):
-        return value - (1 << width) if signed and value >> (width - 1) else value
+    def interpret(value, is_signed):
+        return value - (1 << width) if is_signed and value >> (width - 1) else value
 
     def expected(a, b):
-        return ((interpret(a) * interpret(b)) >> width) & mask
+        return ((interpret(a, bool(signed)) * interpret(b, signed is True)) >> width) & mask
 
     for name in ('eval','eval_alias'):
         fn=getattr(loaded,name);fn.argtypes=[carrier,carrier];fn.restype=carrier

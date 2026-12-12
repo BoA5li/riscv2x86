@@ -69,10 +69,17 @@ def build(*, blocks, runtime_status, operands, operation):
     product=definitions.get(high[1])
     if not product or product[0]!='multiply':return None
     a,b=(definitions.get(t) for t in product[1:])
-    if not a or not b or a[0] != b[0]:return None
+    if not a or not b or any(term[0] not in ("INT_SEXT", "INT_ZEXT") for term in (a, b)):return None
     indexes=(a[1][1],b[1][1])
     if set(indexes)!=set(inputs) or semantic!={result,high[1],*product[1:]}:return None
-    kind = (SourceValueOperationKind.SIGNED_MULTIPLY_HIGH if a[0] == "INT_SEXT"
-            else SourceValueOperationKind.UNSIGNED_MULTIPLY_HIGH)
+    if a[0] != b[0]:
+        kind = SourceValueOperationKind.MIXED_MULTIPLY_HIGH
+        # Canonical order is signed input first, independently of IR order.
+        if a[0] == "INT_ZEXT":
+            indexes = indexes[::-1]
+    elif a[0] == "INT_SEXT":
+        kind = SourceValueOperationKind.SIGNED_MULTIPLY_HIGH
+    else:
+        kind = SourceValueOperationKind.UNSIGNED_MULTIPLY_HIGH
     return SourceValueOperationModel(kind,
         indexes,outputs[0],True)
