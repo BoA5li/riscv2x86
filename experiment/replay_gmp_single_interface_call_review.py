@@ -52,17 +52,22 @@ def named_call_path(disassembly, start, end):
     transfer = re.compile(r'\b(?:callq?|jmpq?|jalr?|j|tail|c\.(?:jalr?|j))\s+')
     branch_target = re.compile(r'\b([0-9a-f]+)\s+<([^>]+)>')
     relocation = re.compile(
-        r'\b(R_RISCV_(?:CALL(?:_PLT)?|JAL|RVC_JUMP)|R_X86_64_PLT32)\s+([^\s+@-]+)'
+        r'\b(R_RISCV_(?:CALL(?:_PLT)?|JAL|RVC_JUMP)|R_X86_64_(?:PLT32|PC32))\s+([^\s+@-]+)'
     )
+    # A PC32 relocation also represents ordinary RIP-relative data accesses.
+    # Require the relocation to address the disp32 field of a direct call/jump.
+    rel32 = re.compile(r'^(?:e8|e9)(?:[ \t]+[0-9a-fA-F]{2}){4}[ \t]+(?:callq?|jmpq?)\s+')
     section = ''
     last_transfer_owner = None
     previous_instruction_in_section = False
+    previous_rel32 = None
     for line in disassembly.splitlines():
         header = section_header.match(line)
         if header:
             section = header.group(1)
             last_transfer_owner = None
             previous_instruction_in_section = False
+            previous_rel32 = None
             continue
         parsed = instruction.match(line)
         if not parsed:
@@ -73,13 +78,26 @@ def named_call_path(disassembly, start, end):
         if len(owners) != 1:
             last_transfer_owner = None
             previous_instruction_in_section = False
+            previous_rel32 = None
             continue
         owner = owners[0]
         reloc = relocation.search(rest)
         op = transfer.search(rest.split('R_', 1)[0])
         if reloc:
             kind, target = reloc.groups()
-            if (kind != 'R_X86_64_PLT32' or op
+            x86_pc32_valid = False
+            if kind == 'R_X86_64_PC32':
+                if rest.lstrip().startswith('R_'):
+                    location = address
+                    expected = previous_rel32
+                else:
+                    field = re.search(r'\b([0-9a-fA-F]+):\s+R_X86_64_PC32\b', rest)
+                    location = int(field.group(1), 16) if field else None
+                    expected = (address + 1, owner) if rel32.match(rest) else None
+                x86_pc32_valid = (location is not None and expected == (location, owner)
+                                  and bool(re.match(r'-(?:0x)?4(?:\s|$)', rest[reloc.end():])))
+            if (x86_pc32_valid if kind == 'R_X86_64_PC32' else
+                    kind != 'R_X86_64_PLT32' or op
                     or (rest.lstrip().startswith('R_') and previous_instruction_in_section
                         and last_transfer_owner == owner)):
                 if target.startswith('.L') and (section, target) in labels:
@@ -101,6 +119,7 @@ def named_call_path(disassembly, start, end):
         if not rest.lstrip().startswith('R_'):
             last_transfer_owner = owner if op else None
             previous_instruction_in_section = True
+            previous_rel32 = (address + 1, owner) if rel32.match(rest) else None
     queue = deque([start])
     paths = {start: []}
     while queue:
