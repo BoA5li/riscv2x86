@@ -6,9 +6,15 @@ def prove(r):
     target=r.constraints.virtual_private_frame_constraint
     if frame is None or private is None or target is None or not frame.virtual_private_frame_eligible:
         return reject(r,SemanticProofReasonCode.PLAN_CONTRACT_MISSING)
-    if target.scalar_effects_closed is not frame.scalar_effects_closed:
+    if (target.scalar_effects_closed is not frame.scalar_effects_closed
+            or target.private_address_scratch != frame.private_address_scratch):
         return reject(r,SemanticProofReasonCode.PLAN_CONTRACT_MISSING)
     shell=r.source_model.shell
+    if target.scalar_effects_closed:
+        from .runtime_facts import canonicalize_riscv_register_name
+        declared = {canonicalize_riscv_register_name(name) for name in shell.clobbers}
+        if declared != set(target.private_address_scratch):
+            return reject(r,SemanticProofReasonCode.SHELL_UNPRESERVED)
     if any((shell.is_volatile,shell.has_memory_clobber,shell.has_cc_clobber,shell.has_asm_goto,shell.has_early_clobber,shell.has_tied_operands,shell.has_control_flow_surface,r.source_model.atomic.present,r.source_model.barrier.present,r.source_model.operation.has_control_flow,r.source_model.operation.may_trap is not False)):
         return reject(r,SemanticProofReasonCode.SHELL_UNPRESERVED)
     if frame.net_stack_delta_bytes != 0 or not private.complete or not private.no_address_escape_proven or not private.no_real_stack_identity_required:

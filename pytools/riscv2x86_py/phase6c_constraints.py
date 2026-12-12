@@ -1635,6 +1635,7 @@ def _derive_virtual_private_frame_0(*, source_model: SourceSemanticModel, candid
     return TargetConstraintDerivationResult.succeeded(TargetConstraintModel(plan_id=candidate_plan.plan_id,environment=target_environment,virtual_private_frame_constraint=TargetVirtualPrivateFrameConstraint(
         private.frame_size_bytes, private.required_alignment_bytes, accesses,
         scalar_effects_closed=frame.scalar_effects_closed,
+        private_address_scratch=frame.private_address_scratch,
     ),memory_constraint=TargetMemoryConstraint(),control_flow_constraint=TargetControlFlowConstraint()))
 
 

@@ -24,7 +24,7 @@ from .test_native_instance_binding import example
 ENCODING = bytes.fromhex("7d712ee002654161")
 
 
-def inputs(tmp_path, *, word=False, signed=True):
+def inputs(tmp_path, *, word=False, signed=True, address_scratch=False):
     _, report, _ = example(name="compressed_frame")
     finding = report["findings"][0]
     finding.update(fileName=str(tmp_path / "input.i"), hasRewriteRange=True)
@@ -33,28 +33,36 @@ def inputs(tmp_path, *, word=False, signed=True):
         asm = "c.addi16sp sp,-16; c.swsp %1,4(sp); " + (
             "c.lwsp %0,4(sp)" if signed else "lwu %0,4(sp)"
         ) + "; c.addi16sp sp,16"
+    if address_scratch:
+        asm = "c.addi16sp sp,-32; c.addi4spn a2,sp,16; sw %1,0(a2); lw %0,0(a2); c.addi16sp sp,32"
     fragment = finding["fragment"]
     fragment.update(fileName=finding["fileName"], id="compressed-frame",
                     rawAsmText=asm, asmText=asm, isVolatile=False)
+    if address_scratch:
+        fragment["clobbers"] = ["a2"]
     fragment["inputs"].pop()
     fragment["inputs"][0]["constraint"] = "r"
     path = tmp_path / "report.json"
     path.write_text(json.dumps(report))
     c = pypcode.Context("RISCV:LE:64:default")
     names = {("register", c.registers[n].offset, size): n
-             for n in ("a0", "a1", "sp") for size in (4, 8)}
+             for n in ("a0", "a1", "a2", "sp") for size in (4, 8)}
     facts = TranslationRuntimeFacts(rv_to_operand_index={"a0": 0, "a1": 1},
                                     operand_width_bits={0: 64, 1: 64})
     return path, PythonRunRegisterNameResolver(names), facts
 
 
-@pytest.mark.parametrize(("encoding", "word", "signed"), [
-    (ENCODING, False, False),
-    (bytes.fromhex("7d712ec212454161"), True, True),
-    (bytes.fromhex("7d712ec2036541004161"), True, False),
+ADDRESS_FRAME = "3d7110082320b600032506000561"
+
+
+@pytest.mark.parametrize(("encoding", "word", "signed", "scratch"), [
+    (ENCODING, False, False, False),
+    (bytes.fromhex("7d712ec212454161"), True, True, False),
+    (bytes.fromhex("7d712ec2036541004161"), True, False, False),
+    (bytes.fromhex(ADDRESS_FRAME), True, True, True),
 ])
-def test_compressed_frame_lowers_without_source_stack_identity(tmp_path, monkeypatch, encoding, word, signed):
-    path, resolver, facts = inputs(tmp_path, word=word, signed=signed)
+def test_compressed_frame_lowers_without_source_stack_identity(tmp_path, monkeypatch, encoding, word, signed, scratch):
+    path, resolver, facts = inputs(tmp_path, word=word, signed=signed, address_scratch=scratch)
     monkeypatch.setattr(pipeline, "assemble", lambda *args, **kwargs: AssembleResult(
         True, encoding, [], translation_runtime_facts=facts,
     ))
@@ -98,6 +106,22 @@ def test_compressed_frame_lowers_without_source_stack_identity(tmp_path, monkeyp
 ])
 def test_unclosed_compressed_frames_do_not_gain_authority(tmp_path, encoding):
     path, resolver, facts = inputs(tmp_path)
+    fragment = load_report(str(path))[0].fragment
+    lifted = lift(bytes.fromhex(encoding), xlen=64, register_name_resolver=resolver,
+                  require_authoritative_register_names=True)
+    assert lifted.ok, lifted.error
+    blocks, summary = from_lifted(lifted.insns)
+    model = build_source_semantic_model(fragment=fragment, blocks=blocks,
+        cfg=build_cfg_from_blocks(blocks), summary=summary, xlen=64, runtime_facts=facts)
+    assert not model.stack_frame.scalar_effects_closed
+
+@pytest.mark.parametrize(("encoding", "declared"), [
+    (ADDRESS_FRAME, False),
+    ("3d7110082330c600032506000561", True),  # store the address, rather than just using it
+    ("3d7110082320b60003250600130506000561", True),  # copy the address to a C output
+])
+def test_stack_address_scratch_cannot_escape(tmp_path, encoding, declared):
+    path, resolver, facts = inputs(tmp_path, address_scratch=declared)
     fragment = load_report(str(path))[0].fragment
     lifted = lift(bytes.fromhex(encoding), xlen=64, register_name_resolver=resolver,
                   require_authoritative_register_names=True)

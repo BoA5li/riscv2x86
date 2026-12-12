@@ -276,6 +276,7 @@ class SourceStackFrameModel:
     missing_fact_codes: Tuple[str, ...] = ()
     pointer_uses: Tuple[object, ...] = ()
     scalar_effects_closed: bool = False
+    private_address_scratch: Tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.kind, SourceStackFrameKind):
@@ -476,10 +477,11 @@ class SourceSemanticModel:
         stack_frame = self.stack_frame
         # sp/fp themselves are deliberately not GNU operands on this route;
         # their accesses are covered by a stronger object-binding witness.
+        private_scratch = frozenset(stack_frame.private_address_scratch) if stack_frame is not None else frozenset()
         missing_non_stack_bindings = tuple(x for x in self.completeness.missing_operand_binding_registers
-                                           if x not in _STACK_REGISTERS | _FRAME_REGISTERS)
+                                           if x not in _STACK_REGISTERS | _FRAME_REGISTERS | private_scratch)
         missing_non_stack_widths = tuple(x for x in self.completeness.missing_operand_width_registers
-                                         if x not in _STACK_REGISTERS | _FRAME_REGISTERS)
+                                         if x not in _STACK_REGISTERS | _FRAME_REGISTERS | private_scratch)
         operand_facts_complete = (
             (self.operands.complete or (stack_frame is not None and (stack_frame.stack_address_rebinding_eligible or stack_frame.virtual_private_frame_eligible)))
             and self.completeness.runtime_facts_structurally_valid
@@ -1406,12 +1408,15 @@ def build_source_semantic_model(
         summary=analysis_summary, registers=registers,
         stack_rebinding_facts=stack_rebinding_facts, runtime_status=runtime_status,
     )
-    from .stack_affine import closed_scalar_frame
+    from .stack_affine import scalar_frame_scratch
     output_types = [item.compiler_type for item in shell.outputs]
+    scratch = None
     if (not operation.has_control_flow and not operation.has_call and not atomic.present
-            and not barrier.present and all(t is not None and t.side_effect_free for t in output_types)
-            and closed_scalar_frame(blocks, stack_frame_model, operands, xlen)):
-        stack_frame_model = replace(stack_frame_model, scalar_effects_closed=True)
+            and not barrier.present and all(t is not None and t.side_effect_free for t in output_types)):
+        scratch = scalar_frame_scratch(blocks, stack_frame_model, operands, runtime_status, shell, xlen)
+    if scratch is not None:
+        stack_frame_model = replace(stack_frame_model, scalar_effects_closed=True,
+                                    private_address_scratch=scratch)
         operation = replace(operation, may_trap=False, has_return=False, complete=True)
         control_flow = replace(control_flow, has_return=False, has_tail_call=False,
                                has_indirect_control_flow=False)

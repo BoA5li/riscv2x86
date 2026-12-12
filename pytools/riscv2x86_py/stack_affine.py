@@ -63,18 +63,18 @@ def word_load_extension(ops, index):
 
 
 
-def closed_scalar_frame(blocks, frame, operands, xlen):
-    """Check that a single private store/load accounts for all effects."""
+def scalar_frame_scratch(blocks, frame, operands, runtime_status, shell, xlen):
+    """Return the proved private address registers, or None for an open frame."""
     from .source_model import SourceOperandAccess, canonicalize_riscv_register_name
 
     if (xlen != 64 or len(blocks) != 1 or blocks[0].successors
             or frame is None or not frame.virtual_private_frame_eligible):
-        return False
+        return None
     private = frame.virtual_private_frame
     if (private is None or len(private.accesses) != 2
             or not 0 < private.frame_size_bytes <= 2048
             or private.frame_size_bytes % 16):
-        return False
+        return None
     store, load = private.accesses
     if (store.access.value != "store" or load.access.value != "load"
             or store.width_bits not in (32, 64) or load.width_bits != store.width_bits
@@ -82,11 +82,11 @@ def closed_scalar_frame(blocks, frame, operands, xlen):
             or load.source_offset_bytes != store.source_offset_bytes
             or store.source_offset_bytes % (store.width_bits // 8)
             or not load.definitely_initialized_before_read):
-        return False
+        return None
 
     bindings = {item.source_operand_index: item for item in operands.operands}
     if set(bindings) != {store.value_operand_index, load.value_operand_index}:
-        return False
+        return None
     source, result = bindings[store.value_operand_index], bindings[load.value_operand_index]
     if (source.access is not SourceOperandAccess.INPUT or result.access is not SourceOperandAccess.OUTPUT
             or not source.compiler_integer_type_complete or not result.compiler_integer_type_complete
@@ -94,7 +94,7 @@ def closed_scalar_frame(blocks, frame, operands, xlen):
             or not source.compiler_expression_evaluation_complete or source.expression is None
             or not source.expression.is_side_effect_free or result.lvalue is None
             or not result.lvalue.is_modifiable):
-        return False
+        return None
 
     block = blocks[0]
     store_op = block.ops[store.source_operation_index]
@@ -102,29 +102,59 @@ def closed_scalar_frame(blocks, frame, operands, xlen):
     if (len(store_op.inputs) != 3 or len(load_op.inputs) != 2
             or store_op.inputs[0].kind is not VarKind.CONST
             or store_op.inputs[0] != load_op.inputs[0]):
-        return False
+        return None
     extension_index = None
     if load.width_bits == 32:
         extension = word_load_extension(block.ops, load.source_operation_index)
         if extension is None or extension[1] != load.signed_load:
-            return False
+            return None
         extension_index = load.source_operation_index + 1
     offsets = [item.after_affine_offset for item in frame.adjustments]
     if (len(offsets) != 2 or offsets != [-private.frame_size_bytes, 0]
             or any(canonicalize_riscv_register_name(item.register) != "sp"
                    for item in frame.adjustments)):
-        return False
+        return None
     if not (frame.adjustments[0].operation_index < store.source_operation_index
             < load.source_operation_index < frame.adjustments[1].operation_index):
-        return False
+        return None
     owned = {item.operation_index for item in frame.adjustments}
     owned.update((store.source_operation_index, load.source_operation_index))
     if extension_index is not None:
         owned.add(extension_index)
-    owned.update(use.operation_index for use in frame.pointer_uses
-                 if use.use_kind.value in {"affine_offset", "copy"} and use.complete
-                 and block.ops[use.operation_index].output is not None
-                 and block.ops[use.operation_index].output.kind is VarKind.UNIQUE)
+    pointer_arithmetic = {use.operation_index for use in frame.pointer_uses
+                          if use.use_kind.value in {"affine_offset", "copy"} and use.complete}
+    owned.update(index for index in pointer_arithmetic
+                 if block.ops[index].output is not None
+                 and block.ops[index].output.kind is VarKind.UNIQUE)
+
+    register_name = canonicalize_riscv_register_name
+    declared = {register_name(name) for name in shell.clobbers}
+    if None in declared or "" in declared:
+        return None
+    gprs = {f"a{i}" for i in range(8)} | {f"t{i}" for i in range(7)} | {f"s{i}" for i in range(1, 12)}
+    bound = {register_name(name) for name in runtime_status.rv_to_operand_index}
+    if not declared <= gprs - bound:
+        return None
+    scratch = set()
+    address_uses = {(use.operation_index, use.operand_index) for use in frame.pointer_uses
+                    if use.complete and use.use_kind.value in
+                    {"affine_offset", "copy", "frame_load_address", "frame_store_address"}}
+    for index, op in enumerate(block.ops):
+        for position, var in enumerate(op.inputs):
+            if var.kind is VarKind.REG and register_name(var.name) in declared:
+                if (register_name(var.name) not in scratch or var.size != 8
+                        or (index, position) not in address_uses):
+                    return None
+        if op.output is not None and op.output.kind is VarKind.REG:
+            name = register_name(op.output.name)
+            if name in declared:
+                if (name in scratch or op.output.size != 8 or index not in pointer_arithmetic
+                        or not frame.adjustments[0].operation_index < index < store.source_operation_index):
+                    return None
+                scratch.add(name)
+                owned.add(index)
+    if scratch != declared:
+        return None
 
     literals = {}
     instruction_address = None
@@ -136,5 +166,5 @@ def closed_scalar_frame(blocks, frame, operands, xlen):
         if index in owned or op.opcode == "IMARK":
             continue
         if op.output is None or op.output not in literals:
-            return False
-    return True
+            return None
+    return tuple(sorted(scratch))

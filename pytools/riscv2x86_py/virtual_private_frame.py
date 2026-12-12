@@ -21,3 +21,4 @@ class TargetVirtualPrivateFrameConstraint:
     requires_initialization_proof:bool=True
     requires_no_escape_proof:bool=True
     scalar_effects_closed: bool = False
+    private_address_scratch: tuple[str, ...] = ()
