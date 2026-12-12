@@ -20,3 +20,4 @@ class TargetVirtualPrivateFrameConstraint:
     requires_bounds_proof:bool=True
     requires_initialization_proof:bool=True
     requires_no_escape_proof:bool=True
+    scalar_effects_closed: bool = False

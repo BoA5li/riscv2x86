@@ -1632,7 +1632,10 @@ def _derive_virtual_private_frame_0(*, source_model: SourceSemanticModel, candid
     if private is None or not frame.virtual_private_frame_eligible or not shell_safe:
         return TargetConstraintDerivationResult.failure(plan_id=candidate_plan.plan_id,reason_codes=(TargetConstraintReasonCode.C_STRUCTURED_NOT_IMPLEMENTED,),details={"reason":"virtual-private-frame-ineligible"})
     accesses=tuple(TargetVirtualPrivateFrameAccess(x.source_block_address,x.source_operation_index,x.virtual_offset_bytes,x.width_bits,x.access,x.value_operand_index,x.signed_load) for x in private.accesses)
-    return TargetConstraintDerivationResult.succeeded(TargetConstraintModel(plan_id=candidate_plan.plan_id,environment=target_environment,virtual_private_frame_constraint=TargetVirtualPrivateFrameConstraint(private.frame_size_bytes,private.required_alignment_bytes,accesses),memory_constraint=TargetMemoryConstraint(),control_flow_constraint=TargetControlFlowConstraint()))
+    return TargetConstraintDerivationResult.succeeded(TargetConstraintModel(plan_id=candidate_plan.plan_id,environment=target_environment,virtual_private_frame_constraint=TargetVirtualPrivateFrameConstraint(
+        private.frame_size_bytes, private.required_alignment_bytes, accesses,
+        scalar_effects_closed=frame.scalar_effects_closed,
+    ),memory_constraint=TargetMemoryConstraint(),control_flow_constraint=TargetControlFlowConstraint()))
 
 
 def _derive_x86_gnu_inline_asm_0(

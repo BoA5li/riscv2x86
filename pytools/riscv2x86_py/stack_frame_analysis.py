@@ -3,12 +3,12 @@ from __future__ import annotations
 from collections import deque
 from .pcode_ir import (Block, IRSummary, Var, VarKind, StackFrameSemantics, StackFrameClassification, StackAddressBase, StackAccessKind, StackAdjustment, StackMemoryAccess, StackEscapeFacts, PrivateFrameRange, PrivateFrameSlotAccess, PrivateFrameLayoutFacts)
 from .cfg import CFGResult, build_cfg_from_blocks
+from .stack_affine import affine_inputs, update_literals
 from .stack_pointer_escape_analysis import analyze_stack_pointer_escapes
 
 _SP={"sp","x2"}; _FP={"fp","s0","x8"}
 def _reg(v): return "" if v is None or v.kind is not VarKind.REG else (v.name or "").strip().lower()
 def _key(v): return None if v is None else (v.kind.value,v.space,v.offset,v.size,v.name)
-def _const(v): return v.offset if v is not None and v.kind is VarKind.CONST else None
 def _node(v): return None if not _reg(v) else "reg:"+_reg(v)
 def _align(bits): return None if not bits or bits%8 else min(bits//8,16)
 def _join(a,b): return a if a==b else None
@@ -20,16 +20,21 @@ def _join_state(old,new):
 
 def _transfer(block,state):
     sp,fp,values=state; adjustments=[]; accesses=[]; dynamic=False; exposed=False
+    literals = {}
+    instruction_address = None
     for index,op in enumerate(block.ops):
+        if op.addr != instruction_address:
+            literals.clear()
+            instruction_address = op.addr
         code=op.opcode.upper(); out=_key(op.output)
         def affine(v):
             if _reg(v) in _SP:return sp
             if _reg(v) in _FP:return fp
             return values.get(_key(v))
-        ins=[affine(v) for v in op.inputs]; result=None
-        if code=="COPY" and ins: result=ins[0]
-        elif code in {"INT_ADD","INT_SUB"} and len(op.inputs)>=2 and ins[0] is not None and _const(op.inputs[1]) is not None:
-            result=(ins[0][0],ins[0][1]+(_const(op.inputs[1]) if code=="INT_ADD" else -_const(op.inputs[1])))
+        ins = [affine(v) for v in op.inputs]
+        address = affine_inputs(op, affine, literals)
+        result = None if address is None else (address[1][0], address[1][1] + address[2])
+        update_literals(op, literals)
         if out is not None: values=dict(values); values[out]=result
         target=_reg(op.output)
         if target in _SP|_FP:

@@ -3781,6 +3781,7 @@ def _translate_phase6_proof_pipeline(
     catalog = target_semantic_catalog or TargetSemanticCatalog(
         supported_plan_kinds=frozenset(TargetLoweringKind),
         semantic_contract_ids=frozenset({
+            "virtual-private-frame.c.scalar-v1",
             "x86.gnu-att.gpr.unsigned-multiply-high.u32-u64.v1",
             "x86.gnu-att.gpr.signed-multiply-high.u32-u64.v1",
             "x86.gnu-att.gpr.mixed-multiply-high.u32-u64.v1",

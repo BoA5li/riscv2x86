@@ -214,6 +214,7 @@ class VirtualPrivateFrameRecipe:
     storage_identifier:str="__rv2x86_frame"
     required_header:str="string.h"
     explicit_host_stack_pointer_mutation_forbidden:bool=True
+    bound_scalar_storage: bool = False
 
 @dataclass(frozen=True)
 class AbiWrapperCallRecipe:
@@ -566,6 +567,28 @@ def _render_contract(request: Phase6FRenderRequest, contract: RendererContract) 
                 vf.frame_size_bytes != p.frame_size_bytes or vf.required_alignment_bytes != p.required_alignment_bytes or
                 not vf.forbids_explicit_host_stack_pointer_mutation or not vf.forbids_frame_address_builtin):
             return _failure(request,RenderReasonCode.CONSTRAINT_CONTRACT_INCONSISTENT,internal=True)
+        if p.bound_scalar_storage:
+            if not vf.scalar_effects_closed or len(vf.accesses) != 2:
+                return _failure(request, RenderReasonCode.CONSTRAINT_CONTRACT_INCONSISTENT, internal=True)
+            store, load = vf.accesses
+            left, right = _binding(ctx, load.value_operand_index), _binding(ctx, store.value_operand_index)
+            if (left is None or right is None or store.access.value != "store"
+                    or load.access.value != "load" or store.width_bits != 64
+                    or load.width_bits != 64 or store.byte_offset != load.byte_offset):
+                return _failure(request, RenderReasonCode.CONSTRAINT_CONTRACT_INCONSISTENT, internal=True)
+            base = p.storage_identifier
+            while base in left or base in right:
+                base += "_"
+            value = base + "_value"
+            text = (
+                f'{{ __attribute__((aligned({p.required_alignment_bytes}))) unsigned char '
+                f'{base}[{p.frame_size_bytes}]; __UINT64_TYPE__ {value} = ({right}); '
+                f'__builtin_memcpy({base} + {store.byte_offset}, &{value}, 8); '
+                f'__builtin_memcpy(&{value}, {base} + {load.byte_offset}, 8); '
+                f'({left}) = {value}; }}'
+            )
+            return RenderedReplacement(RenderedReplacementKind.VIRTUAL_PRIVATE_FRAME,p,text,(),
+                                       a.source_model_id,a.plan.plan_id,ctx.renderer_id,ctx.renderer_version)
         statements=[]
         for access in vf.accesses:
             value=_binding(ctx,access.value_operand_index)

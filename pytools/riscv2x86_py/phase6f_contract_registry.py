@@ -1265,9 +1265,24 @@ def _x86_asm_goto_zero_test_recipe(approved: ApprovedTargetLoweringPlan):
     )
 
 
+def _virtual_scalar_frame_recipe(approved):
+    from .phase6f_renderer import VirtualPrivateFrameRecipe
+
+    frame = approved.constraints.virtual_private_frame_constraint
+    if frame is None or not frame.scalar_effects_closed or len(frame.accesses) != 2:
+        return None
+    return RendererContractKind.VIRTUAL_PRIVATE_FRAME, VirtualPrivateFrameRecipe(
+        "virtual-private-frame.c.scalar-v1", frame.frame_size_bytes,
+        frame.required_alignment_bytes, required_header="", bound_scalar_storage=True,
+    )
+
+
 GPR_INTEGER_RENDERER_CONTRACT_REGISTRY = RendererContractRegistry(
     registry_id="phase6f.target-contracts", version="helper-abi-contract-registry-v1",
     entries=(
+        RegisteredRendererContract("virtual-private-frame.c.scalar-v1",
+            TargetLoweringKind.VIRTUAL_PRIVATE_FRAME,"virtual-private-frame.c.scalar-v1",
+            _virtual_scalar_frame_recipe, "virtual_private_frame_constraint"),
         RegisteredRendererContract("x86.gnu-att.gpr.unsigned-multiply-high.u32-u64.v1",
             TargetLoweringKind.X86_GNU_INLINE_ASM,"x86.gnu-att.gpr.unsigned-multiply-high.u32-u64",
             _wide_integer_recipe,

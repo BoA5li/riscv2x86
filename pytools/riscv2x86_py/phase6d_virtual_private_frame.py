@@ -6,6 +6,8 @@ def prove(r):
     target=r.constraints.virtual_private_frame_constraint
     if frame is None or private is None or target is None or not frame.virtual_private_frame_eligible:
         return reject(r,SemanticProofReasonCode.PLAN_CONTRACT_MISSING)
+    if target.scalar_effects_closed is not frame.scalar_effects_closed:
+        return reject(r,SemanticProofReasonCode.PLAN_CONTRACT_MISSING)
     shell=r.source_model.shell
     if any((shell.is_volatile,shell.has_memory_clobber,shell.has_cc_clobber,shell.has_asm_goto,shell.has_early_clobber,shell.has_tied_operands,shell.has_control_flow_surface,r.source_model.atomic.present,r.source_model.barrier.present,r.source_model.operation.has_control_flow,r.source_model.operation.may_trap is not False)):
         return reject(r,SemanticProofReasonCode.SHELL_UNPRESERVED)
@@ -17,4 +19,7 @@ def prove(r):
         return reject(r,SemanticProofReasonCode.BINDING_UNSAFE)
     if not all((target.uses_compiler_managed_storage,target.forbids_explicit_host_stack_pointer_mutation,target.forbids_frame_address_builtin,target.requires_layout_proof,target.requires_bounds_proof,target.requires_initialization_proof,target.requires_no_escape_proof)):
         return reject(r,SemanticProofReasonCode.ABI_UNPRESERVED)
-    return finalize(r,(PreservationConclusion.ARCHITECTURE_EQUIVALENT,))
+    conclusions = (PreservationConclusion.ARCHITECTURE_EQUIVALENT,)
+    if target.scalar_effects_closed:
+        conclusions += (PreservationConclusion.SHELL_PRESERVED,)
+    return finalize(r, conclusions)

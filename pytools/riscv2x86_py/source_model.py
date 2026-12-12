@@ -275,6 +275,7 @@ class SourceStackFrameModel:
     virtual_private_frame_eligible: bool = False
     missing_fact_codes: Tuple[str, ...] = ()
     pointer_uses: Tuple[object, ...] = ()
+    scalar_effects_closed: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.kind, SourceStackFrameKind):
@@ -1405,6 +1406,18 @@ def build_source_semantic_model(
         summary=analysis_summary, registers=registers,
         stack_rebinding_facts=stack_rebinding_facts, runtime_status=runtime_status,
     )
+    from .stack_affine import closed_scalar_frame
+    output_types = [item.compiler_type for item in shell.outputs]
+    if (not operation.has_control_flow and not operation.has_call and not atomic.present
+            and not barrier.present and all(t is not None and t.side_effect_free for t in output_types)
+            and closed_scalar_frame(blocks, stack_frame_model, operands, xlen)):
+        stack_frame_model = replace(stack_frame_model, scalar_effects_closed=True)
+        operation = replace(operation, may_trap=False, has_return=False, complete=True)
+        control_flow = replace(control_flow, has_return=False, has_tail_call=False,
+                               has_indirect_control_flow=False)
+        microarch = replace(microarch, has_timing_source=False, has_cache_operation=False,
+                            has_speculation_control=False)
+
     abi_effects = build_abi_effects(
         has_call=control_flow.has_call,
         bindings=abi_call_bindings,
