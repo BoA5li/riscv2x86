@@ -1,0 +1,34 @@
+{
+  "schemaVersion": "riscv2x86.l3-direct-scope-review.v1",
+  "reviewer": "GMP 6.3.0 ordinary public-interface scope review",
+  "contractRoots": [
+    "__gmpn_sec_div_qr",
+    "__gmpn_sec_div_r",
+    "__gmpn_sec_powm",
+    "__gmpz_powm_sec"
+  ],
+  "interfaces": [
+    {
+      "symbol": "__gmpn_divexact_1",
+      "sourceFile": "mpn/generic/dive_1.c",
+      "contract": "https://gmplib.org/manual/Low_002dlevel-Functions",
+      "boundary": "The directly bound ordinary GMP 6.3.0 API in the recorded shared and static experiment contexts and the current registered L3 scope. No claim about undocumented callers or unregistered properties.",
+      "notRequired": {
+        "cache_model": "Exact single-limb division with a quotient output and buffer-overlap conditions. The ordinary documented interface supplies no cache-access obligation. The registered secure-root screen found no named dependency in either captured build.",
+        "performance_trend": "The documented contract and declared experiment scope supply no performance-trend expectation for this directly bound ordinary interface.",
+        "execution_mechanism": "The documented contract and declared experiment scope supply no mechanism obligation for this directly bound ordinary interface."
+      }
+    },
+    {
+      "symbol": "__gmpn_divrem_1",
+      "sourceFile": "mpn/generic/divrem_1.c",
+      "contract": "https://gmplib.org/manual/Low_002dlevel-Functions",
+      "boundary": "The directly bound ordinary GMP 6.3.0 API in the recorded shared and static experiment contexts and the current registered L3 scope. No claim about undocumented callers or unregistered properties.",
+      "notRequired": {
+        "cache_model": "Single-limb division with quotient and remainder outputs, including optional fractional quotient limbs and buffer-overlap conditions. The ordinary documented interface supplies no cache-access obligation. The registered secure-root screen found no named dependency in either captured build.",
+        "performance_trend": "The documented contract and declared experiment scope supply no performance-trend expectation for this directly bound ordinary interface.",
+        "execution_mechanism": "The documented contract and declared experiment scope supply no mechanism obligation for this directly bound ordinary interface."
+      }
+    }
+  ]
+}
