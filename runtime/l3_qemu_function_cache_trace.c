@@ -8,10 +8,10 @@
 
 QEMU_PLUGIN_EXPORT int qemu_plugin_version = QEMU_PLUGIN_VERSION;
 
-static uint64_t root, bias, cookie, pid_syscall;
-static uint64_t returns[32], sites[32], nreturns, nsites;
+static uint64_t root, after, bias, cookie, pid_syscall;
+static uint64_t sites[32], nsites;
 static unsigned int samples, count, hit_mask;
-static int phase, bad, returning;
+static int phase, bad;
 static FILE *output;
 
 static void instruction(unsigned int cpu, void *data)
@@ -23,10 +23,13 @@ static void instruction(unsigned int cpu, void *data)
         bad = 1;
         return;
     }
-    if (phase == 2 && returning) {
-        fprintf(output, "E %u %" PRIx64 " %x\n", samples, pc, hit_mask);
-        phase = 3;
-        returning = 0;
+    if (pc == after) {
+        if (phase == 2) {
+            fprintf(output, "E %u %" PRIx64 " %x\n", samples, pc, hit_mask);
+            phase = 3;
+        } else {
+            bad = 1;
+        }
         return;
     }
     if (phase == 1 && pc == bias + root) {
@@ -38,9 +41,6 @@ static void instruction(unsigned int cpu, void *data)
     for (unsigned int i = 0; i < nsites; ++i)
         if (pc == bias + sites[i])
             hit_mask |= 1U << i;
-    for (unsigned int i = 0; i < nreturns; ++i)
-        if (pc == bias + returns[i])
-            returning = 1;
 }
 
 static void memory(unsigned int cpu, qemu_plugin_meminfo_t info, uint64_t address, void *data)
@@ -141,15 +141,15 @@ QEMU_PLUGIN_EXPORT int qemu_plugin_install(qemu_plugin_id_t id, const qemu_info_
         pid_syscall = 39;
     else
         return -1;
-    if (strncmp(argv[0], "root=", 5) || strncmp(argv[1], "returns=", 8)
+    if (strncmp(argv[0], "root=", 5) || strncmp(argv[1], "after=", 6)
         || strncmp(argv[2], "sites=", 6) || strncmp(argv[3], "cookie=", 7)
         || strncmp(argv[4], "output=", 7))
         return -1;
     root = number(argv[0] + 5);
-    nreturns = addresses(argv[1] + 8, returns);
+    after = number(argv[1] + 6);
     nsites = addresses(argv[2] + 6, sites);
     cookie = number(argv[3] + 7);
-    if (!root || !nreturns || nsites != 2 || !cookie)
+    if (!root || !after || nsites != 2 || !cookie)
         return -1;
     output = fopen(argv[4] + 7, "wx");
     if (!output)
