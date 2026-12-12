@@ -24,12 +24,44 @@ DIRECT = re.compile(r'^\s*([0-9a-fA-F]+):\s*(?:[0-9a-fA-F]{2,16}\s+)+'
                     r'(?:(?:ra|zero|x0|x1),\s*)?([0-9a-fA-F]+)\s+<([^>]+)>')
 
 
+RV_WORD = re.compile(r'^\s*([0-9a-fA-F]+):\s+([0-9a-fA-F]{8})\s+')
+TARGET_LABEL = re.compile(r'\b([0-9a-fA-F]+)\s+<([^>]+)>')
+
+
+def signed(value, width):
+    return value - (1 << width) if value >> (width - 1) else value
+
+
+def riscv_pair(previous, current, line, raw):
+    if previous is None:
+        return None
+    from riscv2x86_py.program_machine_transfers import executable_window
+
+    pc0, upper = previous
+    pc, jump = current
+    register = (upper >> 7) & 31
+    jump_link = (jump >> 7) & 31
+    if (pc != pc0 + 4 or upper & 127 != 0x17 or jump & 0x707f != 0x67
+            or not register or register != (jump >> 15) & 31 or jump_link not in (0, 1, 5)):
+        return None
+    for address, word in (previous, current):
+        data = executable_window(raw, address)
+        if data is None or data[:4] != word.to_bytes(4, 'little'):
+            return None
+    target = ((pc0 + signed(upper & 0xfffff000, 32)
+               + signed(jump >> 20, 12)) & ((1 << 64) - 1)) & ~1
+    label = TARGET_LABEL.search(line)
+    if label is None or int(label[1], 16) != target:
+        return None
+    return pc, target, label[2]
+
+
 def require(condition, message):
     if not condition:
         raise ValueError(message)
 
 
-def named_graph(listing, elf):
+def named_graph(listing, elf, raw, *, recover_rv64_pairs=True):
     from bisect import bisect_right
     candidates = defaultdict(set)
     for symbol in elf['staticSymbols'] + elf['dynamicSymbols']:
@@ -44,20 +76,40 @@ def named_graph(listing, elf):
         furthest.append(max(end, furthest[-1]) if furthest else end)
     edges = defaultdict(dict)
     imports = defaultdict(dict)
+    jump_slots = {row['symbol'] for row in elf['relocations']
+                  if row['type'] == {62: 7, 243: 5}[elf['machine']]}
+    previous = None
     for line in listing.splitlines():
         match = DIRECT.match(line)
-        if not match:
+        pairing = None
+        if elf['machine'] == 243 and recover_rv64_pairs:
+            word = RV_WORD.match(line)
+            if word:
+                current = int(word[1], 16), int(word[2], 16)
+                if current[1] & 127 == 0x67:
+                    pairing = riscv_pair(previous, current, line, raw)
+                previous = current
+            else:
+                previous = None
+        if match:
+            pc, target, name = match.groups()
+            pc, target = int(pc, 16), int(target, 16)
+        elif pairing is not None:
+            pc, target, name = pairing
+        else:
             continue
-        pc, target, name = match.groups()
-        pc, target = int(pc, 16), int(target, 16)
         i = bisect_right(starts, pc) - 1
         if i < 0:
             continue
         begin, end, owner = ranges[i]
-        if not begin <= pc < end or (i > 0 and furthest[i - 1] > pc):
+        first_pc = pc - 4 if pairing is not None else pc
+        if not begin <= first_pc <= pc < end or (i > 0 and furthest[i - 1] > first_pc):
             continue  # aliases/overlapping owners need separate attribution
-        witness = {'caller': owner, 'callee': name, 'pc': pc, 'target': target, 'line': line.strip()}
-        if name.endswith('@plt'):
+        witness = {'caller': owner, 'callee': name, 'pc': pc, 'target': target, 'line': line.strip(),
+                   'transferKind': 'rv64_auipc_jalr' if pairing is not None else 'direct'}
+        if pairing is not None:
+            witness['anchorPc'] = first_pc
+        if name.endswith('@plt') and name.removesuffix('@plt') in jump_slots:
             imports[owner].setdefault(name.removesuffix('@plt'), witness)
         elif name in functions and functions[name][0] == target and name != owner:
             edges[owner].setdefault(name, witness)
@@ -95,7 +147,7 @@ def scan(job, tools, timeout):
     proc = subprocess.run([tool['path'], '-d', '-w', image['path']], check=True,
                           capture_output=True, text=True, timeout=timeout, env={'LC_ALL': 'C'})
     require(len(proc.stdout) <= 32 * 1024 * 1024, 'Disassembly exceeds report budget')
-    result = named_graph(proc.stdout, elf)
+    result = named_graph(proc.stdout, elf, content.raw)
     d.verify_snapshots([image, tool])
     return result
 
@@ -111,12 +163,19 @@ def inspect_side(graphs, link, function, roots):
     if function in main:
         result['executablePath'] = path_to(main, function)
     if library:
-        lib_funcs, lib_edges, _ = library
+        lib_funcs, lib_edges, lib_imports = library
+        # For prioritization only: multiple named PLT edges can stay in this
+        # same captured image, subject to later loader binding confirmation.
+        hinted_edges = {key: dict(value) for key, value in lib_edges.items()}
+        for owner, hints in lib_imports.items():
+            for name, edge in hints.items():
+                if name in lib_funcs:
+                    hinted_edges.setdefault(owner, {}).setdefault(name, dict(edge, binding='plt_hint'))
         for caller in main:
             for imported, edge in imports.get(caller, {}).items():
                 if imported not in lib_funcs:
                     continue
-                within = walk(lib_edges, imported)
+                within = walk(hinted_edges, imported)
                 if function in within:
                     result['sharedImportHints'].append({
                         'testPath': path_to(main, caller), 'pltTransfer': edge,
