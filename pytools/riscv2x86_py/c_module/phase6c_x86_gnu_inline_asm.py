@@ -62,6 +62,7 @@ class X86LocalUnconditionalJumpContract:
     width_bits: int
     entry_block_address: int
     target_block_address: int
+    jump_count: int = 1
 
 def _fail(plan, code, details=None):
     from ..phase6c_constraints import TargetConstraintDerivationResult, TargetConstraintReasonCode
@@ -394,7 +395,7 @@ def derive_x86_gnu_inline_asm_constraints(source_model: SourceSemanticModel, can
         assert jump is not None
         local_jump_contract = X86LocalUnconditionalJumpContract(
             jump.selected_input_operand_index, jump.result_operand_index,
-            jump.width_bits, jump.entry_block_address, jump.target_block_address,
+            jump.width_bits, jump.entry_block_address, jump.target_block_address, jump.jump_count,
         )
     if program_route:
         program = source_model.value_program

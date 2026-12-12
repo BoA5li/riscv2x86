@@ -75,9 +75,10 @@ def prove(r):
                 contract.value_operation_kind.value != "copy" or
                 (contract_jump.selected_input_operand_index,
                  contract_jump.result_operand_index, contract_jump.width_bits,
-                 contract_jump.entry_block_address, contract_jump.target_block_address) !=
+                 contract_jump.entry_block_address, contract_jump.target_block_address, contract_jump.jump_count) !=
                 (jump.selected_input_operand_index, jump.result_operand_index,
-                 jump.width_bits, jump.entry_block_address, jump.target_block_address) or
+                 jump.width_bits, jump.entry_block_address, jump.target_block_address, jump.jump_count) or
+                type(jump.jump_count) is not int or jump.jump_count < 1 or
                 not c.control_flow_constraint.preserve_control_flow or
                 c.control_flow_constraint.preserve_condition_codes or
                 c.preserve_cc_clobber is not s.shell.has_cc_clobber):

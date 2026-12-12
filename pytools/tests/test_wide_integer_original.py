@@ -56,7 +56,7 @@ def build(tmp_path,width=64,mutation=None,*,signed=False,word=None,immediate=Fal
             o['compilerType'].update(canonicalType='unsigned int',widthBits=32,alignmentBytes=4)
     path=tmp_path/'input.json';path.write_text(json.dumps(report));fragment=load_report(str(path))[0].fragment
     ctx=pypcode.Context('RISCV:LE:'+str(width)+':default');names={}
-    for name in ('a0','a1','a2'):
+    for name in ('a0','a1','a2','ra'):
         v=ctx.registers[name];names[('register',v.offset,v.size)]=name
         if word is not None:
             names[('register',v.offset,4)]=name
@@ -74,10 +74,11 @@ def build(tmp_path,width=64,mutation=None,*,signed=False,word=None,immediate=Fal
     return model
 
 
-def lower(model):
+def lower(model, contract=None):
     env=TargetEnvironment.fixed_sysv_amd64_gnu_att()
     plans=generate_candidate_plans(model)
-    contract = target.CONTRACT_BY_OPERATION[model.value_operation.kind.value]
+    if contract is None:
+        contract = target.CONTRACT_BY_OPERATION[model.value_operation.kind.value]
     plan=next(p for p in plans if p.metadata.get('renderer_semantic_contract_id')==contract)
     derived=derive_target_constraints(source_model=model,candidate_plan=plan,target_environment=env)
     assert derived.success,derived

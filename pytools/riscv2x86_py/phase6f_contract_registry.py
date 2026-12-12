@@ -876,7 +876,7 @@ def _local_branch_select_recipe(approved: ApprovedTargetLoweringPlan):
 def _local_unconditional_jump_recipe(approved: ApprovedTargetLoweringPlan):
     """Encode the registered direct-jump-to-copy CFG contract.
 
-    This retains an executed direct transfer to the proven reachable copy.
+    This retains each executed direct transfer to the proven reachable copy.
     The local destination needs no fabricated dead instructions. All source inputs are retained
     as GNU inputs, even when the canonical CFG proves one is unreachable, so
     source operand evaluation remains part of the compiler-shell contract.
@@ -904,8 +904,13 @@ def _local_unconditional_jump_recipe(approved: ApprovedTargetLoweringPlan):
         return None
     suffix = "l" if result.required_width_bits == 32 else "q"
     selected_template_index = 1 + inputs.index(selected)
+    if type(jump.jump_count) is not int or jump.jump_count < 1:
+        return None
+    # Repeated numeric local labels target the next occurrence, so each hop
+    # remains local even if GCC emits multiple copies of the inline assembly.
+    transfers = "jmp 1f\n\t1: " * jump.jump_count
     return (RendererContractKind.GNU_INLINE_ASM, GnuInlineAsmRecipe(
-        template=f"jmp 1f\n\t1: mov{suffix} %{selected_template_index}, %0",
+        template=f"{transfers}mov{suffix} %{selected_template_index}, %0",
         output_operand_indexes=(result.source_operand_index,),
         input_operand_indexes=tuple(item.source_operand_index for item in inputs),
     ))

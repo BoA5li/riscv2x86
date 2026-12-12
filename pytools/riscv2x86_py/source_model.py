@@ -204,18 +204,14 @@ class SourceLocalBranchSelectModel:
 
 @dataclass(frozen=True)
 class SourceLocalUnconditionalJumpModel:
-    """A direct local jump whose sole reachable effect is one bound copy.
+    """An acyclic chain of direct local jumps ending in one bound copy."""
 
-    This is deliberately a CFG proof object, not a recognition of a source
-    ``j`` spelling.  The entry must have exactly one direct successor, that
-    successor must copy one declared input to one declared output, and no
-    other fragment block may be reachable from the entry.
-    """
     selected_input_operand_index: int
     result_operand_index: int
     width_bits: int
     entry_block_address: int
     target_block_address: int
+    jump_count: int = 1
 
 
 class SourceStackFrameKind(str, Enum):
@@ -1219,6 +1215,7 @@ def build_source_semantic_model(
     local_unconditional_jump = _build_local_unconditional_jump_model(
         blocks=blocks, runtime_status=runtime_status, operands=operands,
         memory=memory, cfg=cfg,
+        text_relocations_absent=getattr(runtime_facts, "text_relocations_absent", None),
     )
     read_only_csr_candidate = _build_read_only_csr_model(
         blocks=blocks, runtime_status=runtime_status, operands=operands,
@@ -4925,8 +4922,9 @@ def _build_local_branch_select_model(
 def _build_local_unconditional_jump_model(
     *, blocks: Sequence[Block], runtime_status: RuntimeFactStatus,
     operands: SourceOperandModel, memory: SourceMemoryModel, cfg: CFGResult,
+    text_relocations_absent: bool | None,
 ) -> SourceLocalUnconditionalJumpModel | None:
-    """Prove a finite direct-jump-to-copy CFG family.
+    """Prove a finite direct-jump chain ending in a bound copy.
 
     The proof consumes canonical block edges and typed COPY/BRANCH operations
     only.  It intentionally rejects indirect targets, joins, calls, memory,
@@ -4941,44 +4939,48 @@ def _build_local_unconditional_jump_model(
             memory.has_instruction_barrier):
         return None
     entry = blocks[0]
-    if getattr(entry, "is_indirect", False) or getattr(entry, "has_unknown_target", False):
-        return None
-    entry_ops = [item for item in entry.ops if getattr(item, "opcode", "").upper() != "IMARK"]
-    if len(entry_ops) != 1 or getattr(entry_ops[0], "opcode", "").upper() != "BRANCH":
-        return None
     by_address = {block.addr: block for block in blocks}
-    branch_target = None
-    branch_inputs = getattr(entry_ops[0], "inputs", ())
-    if len(branch_inputs) == 1 and getattr(branch_inputs[0], "kind", None) is VarKind.MEM:
-        candidate = getattr(branch_inputs[0], "offset", None)
-        if isinstance(candidate, int) and candidate in by_address:
-            branch_target = candidate
-    block_successors = tuple(getattr(entry, "successors", ()))
-    node = getattr(cfg, "nodes", {}).get(entry.addr) if _cfg_ok(cfg) else None
-    cfg_successors = tuple(getattr(node, "successors", ())) if node is not None else ()
-    edge_candidates = [candidate for candidate in (
-        branch_target,
-        block_successors[0] if len(block_successors) == 1 else None,
-        cfg_successors[0] if len(cfg_successors) == 1 else None,
-    ) if candidate is not None]
-    # Every available structured edge representation must agree.  A missing
-    # Block successor is normal for canonical p-code; it is not license to
-    # guess the target from source text or block order.
-    if (not edge_candidates or len(block_successors) > 1 or len(cfg_successors) > 1 or
-            len(set(edge_candidates)) != 1):
+    if len(by_address) != len(blocks) or not _cfg_ok(cfg):
         return None
-    target_address = edge_candidates[0]
-    edge_kind = getattr(entry, "successor_kinds", {}).get(target_address)
-    if edge_kind is None and node is not None:
-        edge_kind = getattr(node, "successor_kinds", {}).get(target_address)
-    if edge_kind is not None and edge_kind not in {"taken", "branch", "direct", "jump", "direct_jump", "branch_taken"}:
+
+    target = entry
+    visited: set[int] = set()
+    while True:
+        if (target.addr in visited or target.is_indirect or target.has_unknown_target):
+            return None
+        visited.add(target.addr)
+        target_ops = [item for item in target.ops if item.opcode.upper() != "IMARK"]
+        if len(target_ops) != 1 or target_ops[0].opcode.upper() != "BRANCH":
+            break
+
+        branch = target_ops[0]
+        if (branch.output is not None or len(branch.inputs) != 1
+                or branch.inputs[0].kind is not VarKind.MEM
+                or branch.inputs[0].space != "ram"
+                or type(branch.inputs[0].offset) is not int):
+            return None
+        destination = branch.inputs[0].offset
+        node = getattr(cfg, "nodes", {}).get(target.addr)
+        for graph in (target, node):
+            successors = tuple(getattr(graph, "successors", ()))
+            kind = getattr(graph, "successor_kinds", {}).get(destination)
+            if successors and successors != (destination,):
+                return None
+            if kind is not None and kind not in {
+                "taken", "branch", "direct", "jump", "direct_jump", "branch_taken",
+            }:
+                return None
+        target = by_address.get(destination)
+        if target is None:
+            return None
+
+    target_address = target.addr
+    target_node = getattr(cfg, "nodes", {}).get(target_address)
+    jump_count = len(visited) - 1
+    if (target is entry or target.successors or getattr(target_node, "successors", ())
+            or text_relocations_absent is False
+            or (jump_count > 1 and text_relocations_absent is not True)):
         return None
-    target = by_address.get(target_address)
-    target_node = getattr(cfg, "nodes", {}).get(target_address) if _cfg_ok(cfg) else None
-    if (target is None or target is entry or getattr(target, "successors", ()) or
-            (target_node is not None and getattr(target_node, "successors", ()))):
-        return None
-    target_ops = [item for item in target.ops if getattr(item, "opcode", "").upper() != "IMARK"]
     if (len(target_ops) != 1 or getattr(target_ops[0], "opcode", "").upper() != "COPY" or
             getattr(target_ops[0], "output", None) is None or
             len(getattr(target_ops[0], "inputs", ())) != 1):
@@ -5004,13 +5006,12 @@ def _build_local_unconditional_jump_model(
             result_binding.access is not SourceOperandAccess.OUTPUT or
             selected_binding.access is not SourceOperandAccess.INPUT or
             result_binding.width_bits not in {32, 64} or
-            selected_binding.width_bits != result_binding.width_bits):
+            selected_binding.width_bits != result_binding.width_bits
+            or copy.output.size != copy.inputs[0].size
+            or copy.output.size * 8 not in {result_binding.width_bits, 64}):
         return None
-    # BRANCH has exactly one direct target and the target terminates locally;
-    # therefore no other fragment block is reachable from the entry.  The
-    # proof is from typed terminators/edges, not block sequence order.
     return SourceLocalUnconditionalJumpModel(
-        selected, result, result_binding.width_bits, entry.addr, target_address,
+        selected, result, result_binding.width_bits, entry.addr, target_address, jump_count,
     )
 
 
