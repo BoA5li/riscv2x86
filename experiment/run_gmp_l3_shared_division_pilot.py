@@ -18,32 +18,40 @@ from riscv2x86_py.native_archive_selection import member_contributions
 audit, d, require = admission.audit, admission.d, admission.require
 SIDES = admission.SIDES
 DIVIDE = '__gmpn_sec_pi1_div_r'
+QUOTIENT = '__gmpn_sec_pi1_div_qr'
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def expected_remainder(trial):
+def expected_remainder(trial, *, quotient=False):
     limbs = [(0x123456789ABCEDF1 * (i + 1) + trial * 65537) % (1 << 64) for i in range(8)]
     numerator = sum(value << (64 * i) for i, value in enumerate(limbs))
     divisor = (0x9ABCDEF033446688 << 64) | (0xF234567811222333 + trial)
-    value = numerator % divisor
+    divided, value = divmod(numerator, divisor)
     operand = d.identity({'numeratorLimbs': limbs, 'divisor': divisor})
-    return operand, (value & ((1 << 64) - 1), value >> 64)
+    remainder = (value & ((1 << 64) - 1), value >> 64)
+    if not quotient:
+        return operand, remainder
+    return operand, remainder + tuple((divided >> (64 * i)) & ((1 << 64) - 1) for i in range(7))
 
 
-def parse_output(text, *, static=False):
+def parse_output(text, *, static=False, quotient=False):
     lines = [line.split() for line in text.splitlines()]
-    require(len(lines) == 3 and len(lines[0]) == 6 and lines[0][0] == 'LAYOUT', 'Harness layout unavailable')
+    require(len(lines) == 3 and len(lines[0]) == (7 if quotient else 6)
+            and lines[0][0] == 'LAYOUT', 'Harness layout unavailable')
     bias, numerator, denominator, scratch = (int(x, 16) for x in lines[0][1:5])
     scratch_size = int(lines[0][5])
+    buffers = {'numeratorBase': numerator, 'divisorBase': denominator, 'scratchBase': scratch}
+    if quotient:
+        buffers['quotientBase'] = int(lines[0][6], 16)
     require((bias == 0 if static else bias > 0 and bias % 4096 == 0)
-            and all(p > 0 and p % 64 == 0 for p in (numerator, denominator, scratch))
-            and len({numerator, denominator, scratch}) == 3 and 0 <= scratch_size <= 256,
+            and all(p > 0 and p % 64 == 0 for p in buffers.values())
+            and len(set(buffers.values())) == len(buffers) and 0 <= scratch_size <= 256,
             'Harness layout or scratch extent invalid')
     for i, row in enumerate(lines[1:]):
-        require(len(row) == 4 and row[:2] == ['VALUE', str(i)]
-                and tuple(int(x, 16) for x in row[2:]) == expected_remainder(i)[1],
-                'GMP control input disagrees with independent remainder calculation')
-    return bias, {'numeratorBase': numerator, 'divisorBase': denominator, 'scratchBase': scratch,
+        require(row[:2] == ['VALUE', str(i)]
+                and tuple(int(x, 16) for x in row[2:]) == expected_remainder(i, quotient=quotient)[1],
+                'GMP control input disagrees with independent division calculation')
+    return bias, {**buffers,
                   'scratchLimbs': scratch_size, 'numeratorLimbs': 8, 'divisorLimbs': 2,
                   'lineBytes': 64, 'modeledInitialState': 'empty_per_call'}
 
@@ -95,11 +103,12 @@ def build(command, cwd):
                                              cwd / 'build-log', 120)
 
 
-def archived_static_builds(pilot_report, row, *, function=DIVIDE):
+def archived_static_builds(pilot_report, row, *, function=DIVIDE, batch_subjects=None):
     admission_ref = pilot_report['inputs'][0]
     aref, plan = audit.frozen_input(admission_ref['path'],
         'riscv2x86.gmp-l3-cache-admission-plan.v1', 'admissionPlanIdentity')
-    require(aref == admission_ref and row['subjectIdentity'] in plan['pilotSubjects'],
+    allowed = plan['pilotSubjects'] if batch_subjects is None else batch_subjects
+    require(aref == admission_ref and row['subjectIdentity'] in allowed,
             'Static rerun is outside the original pilot selection')
     machine_ref = pilot_report['inputs'][2]
     mref, machine_report = audit.frozen_input(machine_ref['path'], admission.screen.MACHINE,
@@ -143,10 +152,15 @@ def verify_archive_link(build_record, harness_elf, map_path, directory, *, funct
 def run_side(side, row, backend, plugin, cookie, root, timeout, static_build=None):
     root.mkdir()
     fact = row['sides'][side]
+    function = row['function']
+    require(function in (DIVIDE, QUOTIENT), 'Unknown secure division workload')
+    quotient = function == QUOTIENT
     binary = root / 'divide-probe'
     harness = ROOT / 'experiment/gmp_l3_shared_division_harness.c'
     compiler = backend[side + 'Compiler']
     flags = ['-march=rv64gc', '-mabi=lp64d'] if side == 'source' else []
+    if quotient:
+        flags.append('-DGMP_L3_QUOTIENT')
     link_map = root / 'link.map'
     link_args = ['-ldl']
     if static_build:
@@ -166,14 +180,14 @@ def run_side(side, row, backend, plugin, cookie, root, timeout, static_build=Non
     start, size, call_section, _ = elf.symbol('invoke_division')
     require(start < after < start + size and section == call_section, 'Invalid post-call checkpoint')
     artifact = fact['linkedArtifact']
-    interval = fact['linkedRanges'][DIVIDE][0]
-    text, argv = sites.linked_disassembly(artifact, fact['tool'], side, DIVIDE, interval)
+    interval = fact['linkedRanges'][function][0]
+    text, argv = sites.linked_disassembly(artifact, fact['tool'], side, function, interval)
     require(fact['linkedSites'] == sites.multiply_sites(text, side), 'Linked site encodings differ')
     linked = fact['linkedSites']
     extra_refs = []
     if static_build:
-        interval = verify_archive_link(static_build, harness_elf, link_map, root)
-        text, argv = sites.linked_disassembly(harness_ref, fact['tool'], side, DIVIDE, interval)
+        interval = verify_archive_link(static_build, harness_elf, link_map, root, function=function)
+        text, argv = sites.linked_disassembly(harness_ref, fact['tool'], side, function, interval)
         linked = sites.multiply_sites(text, side)
         require(sites.paired_site_sets(fact['linkedSites'], linked, 2),
                 'Relinked static multiply sites differ from the original paired sites')
@@ -189,9 +203,10 @@ def run_side(side, row, backend, plugin, cookie, root, timeout, static_build=Non
     probe = root / 'probe-log'
     code, failure = admission.machine.project.command(command, root, {'LC_ALL': 'C'}, probe, timeout)
     require(code == 0 and failure is None and not (probe / 'stderr.log').read_bytes(), 'Function probe did not complete cleanly')
-    bias, layout = parse_output((probe / 'stdout.log').read_text(), static=bool(static_build))
+    bias, layout = parse_output((probe / 'stdout.log').read_text(), static=bool(static_build), quotient=quotient)
     require(trace.stat().st_size <= 16 * 1024 * 1024, 'Function trace exceeds read budget')
-    samples = parse_trace(trace.read_text(), side, cookie, bias, interval[0], after, layout)
+    samples = parse_trace(trace.read_text(), side, cookie, bias, interval[0], after, layout,
+                          operand_identity=lambda i: expected_remainder(i, quotient=quotient)[0])
     d.verify_snapshot(harness_ref)
     return samples, {'linkedArtifact': artifact, 'loadBias': bias, 'layout': layout, 'root': interval,
                      'postCallCheckpoint': after, 'linkedDisassemblyCommand': argv, 'comparisonInputs': extra_refs + [
