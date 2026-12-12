@@ -19,7 +19,7 @@ audit = screen.audit
 REVIEW = 'riscv2x86.l3-direct-scope-review.v1'
 
 
-def path_checker(tools):
+def path_checker(tools, diagnostics=None):
     @lru_cache(maxsize=None)
     def members(path, resolved, digest):
         ref = {'path': path, 'resolvedPath': resolved, 'digest': digest}
@@ -35,10 +35,20 @@ def path_checker(tools):
                 obj['offset'], obj['digest']]
         else:
             raw = checked_content(obj)
+        status = 'confirmed'
+        detail = None
         try:
             path = named_call_path(disassemble(raw, tools[side]['path']), caller['symbol'], callee)
-        except (OSError, subprocess.SubprocessError):
-            return None
+            if not path:
+                status = 'no_bound_named_transfer'
+        except (OSError, subprocess.SubprocessError) as exc:
+            path = []
+            status = 'disassembly_failed'
+            detail = str(exc)
+        if diagnostics is not None:
+            diagnostics.append({'side': side, 'image': image, 'object': obj,
+                                'caller': caller['symbol'], 'callee': callee,
+                                'status': status, 'detail': detail})
         # The object-level path may name a public wrapper. Its transfer to
         # the next object can originate in a local helper in this same object.
         # The decoder attributes every edge to a concrete function range.
@@ -49,10 +59,10 @@ def path_checker(tools):
         for caller, callee in zip(path, path[1:]):
             item = check(side, json.dumps(image, sort_keys=True),
                          json.dumps(caller, sort_keys=True), callee['symbol'])
-            if item is None:
-                return None
-            witnesses.extend(item)
-        return witnesses
+            witnesses.append(item)
+        if any(item is None for item in witnesses):
+            return None
+        return [edge for chain in witnesses for edge in chain]
 
     return confirm
 
@@ -74,9 +84,10 @@ def bind_paths(fact, symbol, expected, side, image, confirm):
         if [step['symbol'] for step in path] != symbols or row['ambiguousSymbols']:
             return None
         witnesses = confirm(side, image, path)
-        if witnesses is None:
-            return None
-        bindings[entry] = {'path': path, 'transfers': witnesses}
+        if witnesses is not None:
+            bindings[entry] = {'path': path, 'transfers': witnesses}
+    if bindings.keys() != expected.keys():
+        return None
     return {'entry': path[-1], 'ordinaryPaths': bindings}
 
 
@@ -124,10 +135,10 @@ def apply(prior, evidence, review, confirm=None):
                         or fact['functionEvidence'] != 'external_function_symbol'
                         or not profile_matches
                         or profile['objectIssues'] or profile['missingRoots']):
-                    break
+                    continue
                 binding = bind_paths(fact, symbol, expected, side, image, confirm)
                 if binding is None:
-                    break
+                    continue
                 refs.append(image)
                 if row['route'] == 'shared':
                     paths = [item['path'] for item in binding.get('ordinaryPaths', {}).values()]
@@ -172,7 +183,9 @@ def main():
                 path = shutil.which(getattr(args, side + '_objdump'))
                 screen.require(path is not None, 'Missing disassembler for ' + side)
                 tools[side] = d.snapshot(path)
-        candidates, updated = apply(prior, evidence, review, path_checker(tools) if tools else None)
+        edge_checks = []
+        candidates, updated = apply(prior, evidence, review,
+                                    path_checker(tools, edge_checks) if tools else None)
         refs = [prior_ref, prior['inventory'], evidence_ref, map_ref, review_ref,
                 *evidence['contractEvidence'], mapping['catalog'], *tools.values()]
         d.verify_snapshots(refs)
@@ -183,7 +196,7 @@ def main():
                              reasonCounts=dict(Counter(row['reason'] for row in candidates)),
                              directContractEvidence={'prior': prior_ref, 'dependency': evidence_ref,
                                                      'catalogueMap': map_ref, 'review': review_ref,
-                                                     'tools': tools},
+                                                     'tools': tools, 'edgeChecks': edge_checks},
                              newlyNotApplicableCount=len(updated)), 'qualificationIdentity')
         audit.write(args.output, result)
         selected_groups = {(entry['sourceFile'], entry['symbol']) for entry in review['interfaces']}
@@ -197,6 +210,7 @@ def main():
                           'unresolvedReviewedInterfaces': dict(unresolved),
                           'updatedInterfaces': dict(Counter(row['directContractReview']['binding']['source']
                                                           ['entry']['symbol'] for row in updated.values())),
+                          'edgeChecks': dict(Counter(row['status'] for row in edge_checks)),
                           'observationExecuted': False}))
         print(args.output.resolve())
         return 0
