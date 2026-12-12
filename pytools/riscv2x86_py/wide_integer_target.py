@@ -15,7 +15,11 @@ WORD_OPERATIONS = {
     'word_add_sign_extend': 'addl',
     'word_sub_sign_extend': 'subl',
     'word_mul_sign_extend': 'imull',
+    'word_shl_sign_extend': 'shll',
+    'word_shr_sign_extend': 'shrl',
+    'word_sar_sign_extend': 'sarl',
 }
+WORD_SHIFTS = frozenset({"word_shl_sign_extend", "word_shr_sign_extend", "word_sar_sign_extend"})
 ORDERED_OPERATIONS = frozenset({'mixed_multiply_high', *WORD_OPERATIONS})
 CONTRACT_BY_OPERATION = {
     'unsigned_multiply_high': CONTRACT,
@@ -27,10 +31,19 @@ CLOBBERS=('rax','rdx')
 MIXED_CLOBBERS = (*CLOBBERS, 'rcx')
 
 
-def register_clobbers(kind):
+def register_clobbers(kind, immediate=None):
+    if kind in WORD_SHIFTS and immediate is None:
+        return ("rax", "rcx")
     if kind in WORD_OPERATIONS:
         return ('rax',)
     return MIXED_CLOBBERS if kind == 'mixed_multiply_high' else CLOBBERS
+
+
+def valid_word_immediate(kind, value):
+    return type(value) is int and (
+        (kind == "word_add_sign_extend" and -(1 << 31) <= value < (1 << 31))
+        or (kind in WORD_SHIFTS and 0 <= value <= 31)
+    )
 
 
 def applicability_failures(model):
@@ -39,14 +52,22 @@ def applicability_failures(model):
     operation = model.value_operation
     if operation is None:
         return ('value_operation_missing',)
+    kind = operation.kind.value
+    immediate = operation.immediate_value
+    expected_inputs = 2
+    valid_immediate = immediate is None
+    expected_mask = 31 if kind in WORD_SHIFTS and immediate is None else None
+    if immediate is not None:
+        expected_inputs = 1
+        valid_immediate = valid_word_immediate(kind, immediate)
     failures = [
         reason for reason, failed in (
             ('value_operation_incomplete', not operation.complete),
-            ('value_operation_not_multiply_high',
+            ('value_operation_unknown_integer_contract',
              operation.kind.value not in CONTRACT_BY_OPERATION),
             ('value_operation_operand_shape_unsupported',
-             operation.immediate_value is not None or len(operation.input_operand_indexes) != 2
-             or operation.temporary_operand_index is not None or operation.shift_count_mask is not None),
+             not valid_immediate or len(operation.input_operand_indexes) != expected_inputs
+             or operation.temporary_operand_index is not None or operation.shift_count_mask != expected_mask),
             ('operand_model_incomplete', not model.operands.complete),
             ('operation_model_incomplete', not model.operation.complete),
             ('implicit_state_model_incomplete', not model.implicit_state.complete),
@@ -72,7 +93,7 @@ def applicability_failures(model):
     ]
     by_index = {operand.source_operand_index: operand for operand in model.operands.operands}
     order = (operation.result_operand_index, *operation.input_operand_indexes)
-    if len(set(order)) != 3 or set(order) != set(by_index):
+    if len(set(order)) != expected_inputs + 1 or set(order) != set(by_index):
         return (*failures, 'operand_index_binding_mismatch')
     width = by_index[order[0]].width_bits
     allowed_widths = (64,) if operation.kind.value in WORD_OPERATIONS else (32, 64)
@@ -127,6 +148,8 @@ def applicability_failures(model):
                 for perm in model.operand_permutations
             ):
                 failures.append('operand_permutation_unsupported')
+    elif model.operand_permutations != ((0, 1),):
+        failures.append("operand_permutation_unsupported")
     return tuple(failures)
 
 
@@ -160,9 +183,9 @@ def derive(s,plan,env):
             typ,'zero_extend' if o.width_bits==32 else 'preserve',early_clobber=o.early_clobber))
         target.append(TargetOperandConstraint(o.source_operand_index,Role.OUTPUT if output else Role.INPUT,
             frozenset({Class.GENERAL_REGISTER}),None,o.early_clobber,o.width_bits,o.signedness,False,None,'r'))
-    clobbers = register_clobbers(s.value_operation.kind.value)
+    clobbers = register_clobbers(s.value_operation.kind.value, s.value_operation.immediate_value)
     contract=X86GnuInlineAsmContract(tuple(operands),s.shell.is_volatile,True,'x86:gpr_inline_asm',
-        s.value_operation.kind,implicit_clobbers=clobbers,operand_relation_identity=s.operand_relation_identity,
+        s.value_operation.kind,immediate_value=s.value_operation.immediate_value,implicit_clobbers=clobbers,operand_relation_identity=s.operand_relation_identity,
         allowed_operand_permutations=s.operand_permutations)
     return R.succeeded(TargetConstraintModel(plan_id=plan.plan_id,environment=env,
         operand_constraints=tuple(target),x86_gnu_inline_asm_contract=contract,
@@ -227,7 +250,7 @@ def mixed_bitvector_lemma(width):
     return solver.check() == z3.unsat
 
 
-@lru_cache(maxsize=3)
+@lru_cache(maxsize=len(WORD_OPERATIONS))
 def word_binary_lemma(kind):
     """Check the low-word result and explicit sign-extension of the target."""
     import operator
@@ -241,10 +264,21 @@ def word_binary_lemma(kind):
     except ImportError:
         return False
 
-    apply = operations[kind]
     left, right = z3.BitVecs('word_left word_right', 32)
-    low = z3.Extract(31, 0, apply(z3.ZeroExt(32, left), z3.ZeroExt(32, right)))
-    target = apply(left, right)
+    if kind in WORD_SHIFTS:
+        apply = {
+            'word_shl_sign_extend': operator.lshift,
+            'word_shr_sign_extend': z3.LShR,
+            'word_sar_sign_extend': operator.rshift,
+        }[kind]
+        # RISC-V masks the word count to 5 bits. x86 word shifts use
+        # the low 5 bits of their count, including when supplied via CL.
+        low = apply(left, right & 31)
+        target = apply(left, z3.ZeroExt(27, z3.Extract(4, 0, right)))
+    else:
+        apply = operations[kind]
+        low = z3.Extract(31, 0, apply(z3.ZeroExt(32, left), z3.ZeroExt(32, right)))
+        target = apply(left, right)
     target_extended = z3.Concat(z3.If(target < 0, z3.BitVecVal(-1, 32), z3.BitVecVal(0, 32)), target)
     solver = z3.Solver()
     solver.set(timeout=2000)
@@ -276,26 +310,35 @@ def recipe(approved):
     if c is None or c.value_operation_kind is None:return None
     kind = c.value_operation_kind.value
     contract = CONTRACT_BY_OPERATION.get(kind)
-    clobbers = register_clobbers(kind)
+    immediate = c.immediate_value
+    clobbers = register_clobbers(kind, immediate)
     if (contract is None or approved.plan.metadata.get('renderer_semantic_contract_id') != contract
             or c.implicit_clobbers!=clobbers
             or not c.cc_clobber or not approved.constraints.preserve_cc_clobber):return None
     outputs=[o for o in c.operands if o.role.value=='output'];inputs=[o for o in c.operands if o.role.value=='input']
-    if len(outputs)!=1 or len(inputs)!=2:return None
+    if len(outputs) != 1 or len(inputs) != (2 if immediate is None else 1):return None
     # Bind the semantic input order explicitly; source slots need not be read
     # in numerical order in canonical p-code.
     order=approved.plan.metadata.get('semantic_input_indexes')
     if not isinstance(order,tuple) or set(order)!={o.source_operand_index for o in inputs}:return None
+    if immediate is not None and kind not in WORD_OPERATIONS:
+        return None
     width=outputs[0].width_bits
     multiply = 'imul' if kind == 'signed_multiply_high' else 'mul'
     if kind in WORD_OPERATIONS:
         if width != 64:
             return None
-        text = '\n'.join((
-            'movl %k1, %%eax',
-            f'{WORD_OPERATIONS[kind]} %k2, %%eax',
-            'movslq %%eax, %0',
-        ))
+        instructions = ['movl %k1, %%eax']
+        operand = '%k2'
+        if immediate is not None:
+            if not valid_word_immediate(kind, immediate):
+                return None
+            operand = f'${immediate}'
+        elif kind in WORD_SHIFTS:
+            instructions.append('movl %k2, %%ecx')
+            operand = '%%cl'
+        instructions.extend((f'{WORD_OPERATIONS[kind]} {operand}, %%eax', 'movslq %%eax, %0'))
+        text = '\n'.join(instructions)
     elif kind == 'mixed_multiply_high':
         if width not in (32, 64):
             return None

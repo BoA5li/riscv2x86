@@ -39,7 +39,7 @@ def configure_mixed_fragment(fragment):
 
 
 
-def build(tmp_path,width=64,mutation=None,*,signed=False,word=None):
+def build(tmp_path,width=64,mutation=None,*,signed=False,word=None,immediate=False):
     _,report,_=example(name='renamed_real_input')
     f=report['findings'][0];f['fragment']['id']='independent-instance'
     f['fragment']['isVolatile']=True
@@ -47,6 +47,8 @@ def build(tmp_path,width=64,mutation=None,*,signed=False,word=None):
         configure_mixed_fragment(f['fragment'])
     if word is not None:
         f['fragment']['inputs'][0]['constraint'] = 'r'
+    if immediate:
+        f['fragment']['inputs'].pop()
     if width==32:
         for o in f['fragment']['outputs']+f['fragment']['inputs']:
             o['compilerType'].update(canonicalType='unsigned int',widthBits=32,alignmentBytes=4)
@@ -63,7 +65,8 @@ def build(tmp_path,width=64,mutation=None,*,signed=False,word=None):
     if mutation:mutation(fragment,blocks)
     model=build_source_semantic_model(fragment=fragment,blocks=blocks,cfg=build_cfg_from_blocks(blocks),
         summary=summary,xlen=width,runtime_facts=TranslationRuntimeFacts(
-            rv_to_operand_index={'a0':0,'a1':1,'a2':2},operand_width_bits={i:width for i in range(3)}))
+            rv_to_operand_index={'a0':0,'a1':1} if immediate else {'a0':0,'a1':1,'a2':2},
+            operand_width_bits={i:width for i in range(2 if immediate else 3)}))
     return model
 
 
@@ -165,6 +168,7 @@ def test_phase6c_reports_the_exact_failed_wide_integer_operand_check(tmp_path):
 
 @pytest.mark.parametrize(("signed", "word"), [
     (False, None), (True, None), ("mixed", None), (False, "3b85c502"),
+    (False, "3bd5c540"),
 ])
 def test_original_pipeline_reaches_emitted_archive_with_real_lifter(tmp_path,monkeypatch,signed,word):
     from riscv2x86_py import pipeline
@@ -179,7 +183,7 @@ def test_original_pipeline_reaches_emitted_archive_with_real_lifter(tmp_path,mon
     if word is not None:
         fragment = finding['fragment']
         for field in ('asmText', 'rawAsmText'):
-            fragment[field] = fragment[field].replace('mulhu', 'mulw')
+            fragment[field] = fragment[field].replace('mulhu', 'mulw' if word == '3b85c502' else 'sraw')
         fragment['inputs'][0]['constraint'] = 'r'
     input_path=tmp_path/'report.json';input_path.write_text(json.dumps(report))
     ctx=pypcode.Context('RISCV:LE:64:default');names={}
@@ -198,6 +202,7 @@ def test_original_pipeline_reaches_emitted_archive_with_real_lifter(tmp_path,mon
     assert archived.attempts[0].translation_outcome.value=='emitted',output.read_text()
     value=json.loads(output.read_text())['findings'][0]
     assert value['sourceModelDiagnostics']['valueOperationKind'] == (
+        'word_sar_sign_extend' if word == '3bd5c540' else
         'word_mul_sign_extend' if word is not None else
         'mixed_multiply_high' if signed == 'mixed' else
         'signed_multiply_high' if signed else 'unsigned_multiply_high')
@@ -286,13 +291,21 @@ def test_host_binary_matches_independent_arbitrary_precision_oracle(tmp_path,wid
         fn(out, 1, a, b)
         assert list(out) == [5, expected(a, b), 7]
 
-@pytest.mark.parametrize(('encoding', 'operation', 'apply'), [
-    ('3b85c500', 'word_add_sign_extend', lambda a, b: a + b),
-    ('3b85c540', 'word_sub_sign_extend', lambda a, b: a - b),
-    ('3b85c502', 'word_mul_sign_extend', lambda a, b: a * b),
+@pytest.mark.parametrize(('encoding', 'operation', 'apply', 'immediate'), [
+    ('3b85c500', 'word_add_sign_extend', lambda a, b: a + b, None),
+    ('3b85c540', 'word_sub_sign_extend', lambda a, b: a - b, None),
+    ('3b85c502', 'word_mul_sign_extend', lambda a, b: a * b, None),
+    ('1b85b5ff', 'word_add_sign_extend', lambda a, b: a + b, -5),
+    ('3b95c500', 'word_shl_sign_extend', lambda a, b: a << (b & 31), None),
+    ('3bd5c500', 'word_shr_sign_extend', lambda a, b: (a & 0xffffffff) >> (b & 31), None),
+    ('3bd5c540', 'word_sar_sign_extend', lambda a, b: ctypes.c_int32(a).value >> (b & 31), None),
+    ('1b955500', 'word_shl_sign_extend', lambda a, b: a << b, 5),
+    ('1bd55500', 'word_shr_sign_extend', lambda a, b: (a & 0xffffffff) >> b, 5),
+    ('1bd55540', 'word_sar_sign_extend', lambda a, b: ctypes.c_int32(a).value >> b, 5),
 ])
-def test_word_binary_extends_low_result(tmp_path, encoding, operation, apply):
-    model = build(tmp_path, word=encoding)
+def test_word_binary_extends_low_result(tmp_path, encoding, operation, apply, immediate):
+    model = build(tmp_path, word=encoding, immediate=immediate is not None)
+    assert model.value_operation.immediate_value == immediate
     assert model.value_operation.kind.value == operation
     text, _, _ = lower(model)
     cc = shutil.which('gcc')
@@ -301,7 +314,7 @@ def test_word_binary_extends_low_result(tmp_path, encoding, operation, apply):
     source = tmp_path / 'target.c'
     library = tmp_path / 'target.so'
     source.write_text(f'unsigned long eval(unsigned long left, unsigned long right) {{'
-                      f'unsigned long hi; {text} return hi; }}')
+                      f'unsigned long hi; (void)right; {text} return hi; }}')
     subprocess.run([cc, '-shared', '-fPIC', '-O2', '-Wall', '-Werror',
                     str(source), '-o', str(library)], check=True, capture_output=True)
     fn = ctypes.CDLL(str(library)).eval
@@ -312,5 +325,14 @@ def test_word_binary_extends_low_result(tmp_path, encoding, operation, apply):
     pairs = [(a, b) for a in boundaries for b in boundaries]
     pairs.extend((rng.getrandbits(64), rng.getrandbits(64)) for _ in range(1024))
     for a, b in pairs:
-        expected = ctypes.c_uint64(ctypes.c_int32(apply(a, b)).value).value
+        expected = ctypes.c_uint64(ctypes.c_int32(apply(a, b if immediate is None else immediate)).value).value
         assert fn(a, b) == expected
+
+def test_word_shift_requires_architectural_count_mask(tmp_path):
+    def wrong_mask(fragment, blocks):
+        mask = next(op for op in blocks[0].ops if op.opcode == "INT_AND")
+        mask.inputs[1] = replace(mask.inputs[1], offset=63)
+
+    model = build(tmp_path, mutation=wrong_mask, word="3b95c500")
+    assert model.value_operation is None
+    assert not target.applicable(model)

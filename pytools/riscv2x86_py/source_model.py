@@ -3168,6 +3168,9 @@ class SourceValueOperationKind(str, Enum):
     WORD_ADD_SIGN_EXTEND = "word_add_sign_extend"
     WORD_SUB_SIGN_EXTEND = "word_sub_sign_extend"
     WORD_MUL_SIGN_EXTEND = "word_mul_sign_extend"
+    WORD_SHL_SIGN_EXTEND = "word_shl_sign_extend"
+    WORD_SHR_SIGN_EXTEND = "word_shr_sign_extend"
+    WORD_SAR_SIGN_EXTEND = "word_sar_sign_extend"
     ZERO_EXTEND = "zero_extend"
     TRUNCATE = "truncate"
     # This is deliberately a named, finite straight-line contract rather

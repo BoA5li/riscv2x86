@@ -15,7 +15,7 @@ def build(*, blocks, runtime_status, operands, operation):
     outputs=[i for i,o in slots.items() if o.access is SourceOperandAccess.OUTPUT]
     inputs=[i for i,o in slots.items() if o.access is SourceOperandAccess.INPUT]
     widths={o.width_bits for o in slots.values()}
-    if (len(outputs)!=1 or len(inputs)!=2 or len(slots)!=3 or len(widths)!=1
+    if (len(outputs)!=1 or len(inputs) not in (1, 2) or len(slots)!=1+len(inputs) or len(widths)!=1
             or next(iter(widths)) not in (32,64)
             or any(not o.compiler_integer_type_complete or o.kind is not SourceOperandKind.REGISTER or o.fixed_register_name
                    or o.tied_to_source_operand_index is not None for o in slots.values())):return None
@@ -31,25 +31,12 @@ def build(*, blocks, runtime_status, operands, operation):
         if v in values:return values[v]
         i=slot(v)
         return ('input',i) if i in inputs and v.size*8==width else None
-    steps = [op for op in blocks[0].ops if op.opcode.upper() != "IMARK"]
-    word_kinds = {
-        "INT_ADD": SourceValueOperationKind.WORD_ADD_SIGN_EXTEND,
-        "INT_SUB": SourceValueOperationKind.WORD_SUB_SIGN_EXTEND,
-        "INT_MULT": SourceValueOperationKind.WORD_MUL_SIGN_EXTEND,
-    }
-    if width == 64 and len(steps) == 2:
-        binary, extend = steps
-        kind = word_kinds.get(binary.opcode.upper())
-        if (kind is not None and binary.output is not None
-                and binary.output.kind is VarKind.UNIQUE and binary.output.size == 4
-                and len(binary.inputs) == 2 and all(v.size == 4 for v in binary.inputs)
-                and extend.opcode.upper() == "INT_SEXT"
-                and tuple(extend.inputs) == (binary.output,)
-                and extend.output is not None and extend.output.size == 8
-                and slot(extend.output) == outputs[0]):
-            indexes = tuple(slot(v) for v in binary.inputs)
-            if set(indexes) == set(inputs):
-                return SourceValueOperationModel(kind, indexes, outputs[0], True)
+    if width == 64:
+        word = build_word(blocks[0].ops, slot, outputs[0], inputs)
+        if word is not None:
+            return word
+    if len(inputs) != 2:
+        return None
 
     for serial,op in enumerate(blocks[0].ops):
         code=op.opcode.upper()
@@ -103,3 +90,113 @@ def build(*, blocks, runtime_status, operands, operation):
         kind = SourceValueOperationKind.UNSIGNED_MULTIPLY_HIGH
     return SourceValueOperationModel(kind,
         indexes,outputs[0],True)
+
+def build_word(ops, slot, output, inputs):
+    """Recognize a closed value graph whose only write sign-extends a word."""
+    from .pcode_ir import VarKind
+    from .source_model import SourceValueOperationKind as Kind, SourceValueOperationModel
+
+    kinds = {
+        "INT_ADD": Kind.WORD_ADD_SIGN_EXTEND,
+        "INT_SUB": Kind.WORD_SUB_SIGN_EXTEND,
+        "INT_MULT": Kind.WORD_MUL_SIGN_EXTEND,
+        "INT_LEFT": Kind.WORD_SHL_SIGN_EXTEND,
+        "INT_RIGHT": Kind.WORD_SHR_SIGN_EXTEND,
+        "INT_SRIGHT": Kind.WORD_SAR_SIGN_EXTEND,
+    }
+    shifts = {"INT_LEFT", "INT_RIGHT", "INT_SRIGHT"}
+    steps = [op for op in ops if op.opcode.upper() != "IMARK"]
+    if len(steps) < 2:
+        return None
+    extend = steps[-1]
+    if (extend.opcode.upper() != "INT_SEXT" or extend.output is None
+            or extend.output.size != 8 or slot(extend.output) != output
+            or len(extend.inputs) != 1 or extend.inputs[0].size != 4):
+        return None
+
+    values = {}
+    def read(var):
+        if var.kind is VarKind.UNIQUE:
+            return values.get(var)
+        if var.kind is VarKind.CONST and type(var.offset) is int:
+            return ("constant", var.offset % (1 << (var.size * 8)))
+        index = slot(var)
+        if index in inputs:
+            return ("operand", index)
+        return None
+
+    for index, op in enumerate(steps[:-1]):
+        if op.output is None or op.output.kind is not VarKind.UNIQUE:
+            return None
+        args = tuple(read(var) for var in op.inputs)
+        if any(arg is None for arg in args):
+            return None
+        values[op.output] = (op.opcode.upper(), op.output.size, tuple(
+            (var.size, arg) for var, arg in zip(op.inputs, args)
+        ), index)
+
+    visited = set()
+    def unwrap(node):
+        while node is not None and node[0] == "COPY":
+            _, size, args, index = node
+            if len(args) != 1 or args[0][0] != size:
+                return None
+            visited.add(index)
+            node = args[0][1]
+        return node
+
+    result = unwrap(read(extend.inputs[0]))
+    if result is None or len(result) != 4:
+        return None
+    code, size, args, index = result
+    visited.add(index)
+    truncated = code == "SUBPIECE"
+    if truncated:
+        if (size != 4 or len(args) != 2 or args[0][0] != 8
+                or unwrap(args[1][1]) != ("constant", 0)):
+            return None
+        result = unwrap(args[0][1])
+        if result is None or len(result) != 4:
+            return None
+        code, size, args, index = result
+        visited.add(index)
+    if code not in kinds or len(args) != 2 or size != (8 if truncated else 4):
+        return None
+    if args[0][0] != size or (code not in shifts and args[1][0] != size):
+        return None
+    left, right = (unwrap(arg) for _, arg in args)
+    if left is None or right is None or left[0] != "operand":
+        return None
+    mask = immediate = None
+    indexes = (left[1],)
+    if code in shifts and right[0] == "INT_AND":
+        _, count_size, mask_args, mask_index = right
+        if len(mask_args) != 2 or any(width != count_size for width, _ in mask_args):
+            return None
+        count, bound = (unwrap(arg) for _, arg in mask_args)
+        if bound is not None and bound[0] == "operand":
+            count, bound = bound, count
+        if count is None or count[0] != "operand" or bound != ("constant", 31):
+            return None
+        indexes += (count[1],)
+        mask = 31
+        visited.add(mask_index)
+    elif right[0] == "constant":
+        immediate = right[1]
+        if code in shifts:
+            if truncated or not 0 <= immediate <= 31:
+                return None
+        elif code == "INT_ADD":
+            immediate = (immediate + (1 << 31)) % (1 << 32) - (1 << 31)
+        else:
+            return None
+    elif right[0] == "operand" and code not in shifts:
+        indexes += (right[1],)
+    else:
+        return None
+    if (truncated and (code != "INT_ADD" or immediate is None)
+            or len(indexes) != len(inputs) or set(indexes) != set(inputs)
+            or visited != set(range(len(steps) - 1))):
+        return None
+    return SourceValueOperationModel(kinds[code], indexes, output, True,
+                                     immediate_value=immediate, shift_count_mask=mask)
