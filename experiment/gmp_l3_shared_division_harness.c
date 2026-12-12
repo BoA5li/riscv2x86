@@ -14,6 +14,16 @@ typedef long (*itch_fn)(long, long);
 
 static _Alignas(64) unsigned long dividend[8], divisor[2], scratch[256];
 
+/* A fixed checkpoint in the non-PIE harness, reached after the public
+ * wrapper and its tail callees return. This label is outside GMP. */
+__attribute__((noinline, noclone))
+static void invoke_division(divide_fn divide)
+{
+    divide(dividend, 8, divisor, 2, scratch);
+    __asm__ volatile (".globl gmp_l3_after_division\n"
+                      "gmp_l3_after_division:" ::: "memory");
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 3)
@@ -45,7 +55,7 @@ int main(int argc, char **argv)
         divisor[0] = 0xf234567811222333UL + trial;
         divisor[1] = 0x9abcdef033446688UL;
         syscall(SYS_getpid, cookie, 1UL, (unsigned long)trial, bias);
-        divide(dividend, 8, divisor, 2, scratch);
+        invoke_division(divide);
         syscall(SYS_getpid, cookie, 2UL, (unsigned long)trial, bias);
         printf("VALUE %u %016lx %016lx\n", trial, dividend[0], dividend[1]);
     }
