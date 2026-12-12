@@ -39,7 +39,7 @@ def configure_mixed_fragment(fragment):
 
 
 
-def build(tmp_path,width=64,mutation=None,*,signed=False,word=None,immediate=False):
+def build(tmp_path,width=64,mutation=None,*,signed=False,word=None,immediate=False,literal=False,relocation_free=None):
     _,report,_=example(name='renamed_real_input')
     f=report['findings'][0];f['fragment']['id']='independent-instance'
     f['fragment']['isVolatile']=True
@@ -47,7 +47,9 @@ def build(tmp_path,width=64,mutation=None,*,signed=False,word=None,immediate=Fal
         configure_mixed_fragment(f['fragment'])
     if word is not None:
         f['fragment']['inputs'][0]['constraint'] = 'r'
-    if immediate:
+    if literal:
+        f['fragment']['inputs'].clear()
+    elif immediate:
         f['fragment']['inputs'].pop()
     if width==32:
         for o in f['fragment']['outputs']+f['fragment']['inputs']:
@@ -63,10 +65,12 @@ def build(tmp_path,width=64,mutation=None,*,signed=False,word=None,immediate=Fal
     assert lifted.ok,lifted.error
     blocks,summary=from_lifted(lifted.insns)
     if mutation:mutation(fragment,blocks)
+    count = 1 if literal else 2 if immediate else 3
     model=build_source_semantic_model(fragment=fragment,blocks=blocks,cfg=build_cfg_from_blocks(blocks),
         summary=summary,xlen=width,runtime_facts=TranslationRuntimeFacts(
-            rv_to_operand_index={'a0':0,'a1':1} if immediate else {'a0':0,'a1':1,'a2':2},
-            operand_width_bits={i:width for i in range(2 if immediate else 3)}))
+            rv_to_operand_index={f'a{i}':i for i in range(count)},
+            operand_width_bits={i:width for i in range(count)},
+            text_relocations_absent=relocation_free))
     return model
 
 

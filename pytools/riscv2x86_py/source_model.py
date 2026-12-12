@@ -1325,7 +1325,10 @@ def build_source_semantic_model(
             complete=operation.complete and privileged_state.complete,
         )
 
-    value_operation = division or _build_value_operation_model(
+    from .integer_constant_source import build as build_integer_constant
+    literal = build_integer_constant(blocks=blocks, operation=operation, operands=operands,
+                                     runtime_status=runtime_status, runtime_facts=runtime_facts, xlen=xlen)
+    value_operation = division or literal or _build_value_operation_model(
         blocks=blocks,
         runtime_status=runtime_status,
         operands=operands,
@@ -3177,6 +3180,7 @@ class SourceOperationKind(str, Enum):
 class SourceValueOperationKind(str, Enum):
     """Operations explicitly admitted to the Phase 6C-2 C subset."""
     COPY = "copy"
+    INTEGER_LITERAL = "integer_literal"
     BIT_NOT = "bit_not"
     BIT_AND = "bit_and"
     BIT_OR = "bit_or"
@@ -3564,7 +3568,8 @@ class SourceValueOperationModel:
             raise TypeError("complete must be bool")
         if isinstance(self.result_operand_index, bool) or not isinstance(self.result_operand_index, int) or self.result_operand_index < 0:
             raise TypeError("result_operand_index must be a non-negative int")
-        if not self.input_operand_indexes or any(isinstance(i, bool) or not isinstance(i, int) or i < 0 for i in self.input_operand_indexes):
+        if (not self.input_operand_indexes and self.kind is not SourceValueOperationKind.INTEGER_LITERAL
+                or any(isinstance(i, bool) or not isinstance(i, int) or i < 0 for i in self.input_operand_indexes)):
             raise TypeError("input_operand_indexes must contain non-negative ints")
         if self.immediate_value is not None and (
             isinstance(self.immediate_value, bool)

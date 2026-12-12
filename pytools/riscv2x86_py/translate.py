@@ -3786,6 +3786,7 @@ def _translate_phase6_proof_pipeline(
             "x86.gnu-att.gpr.mixed-multiply-high.u32-u64.v1",
             "x86.gnu-att.gpr.word-binary-sign-extend.u64.v1",
             "x86.gnu-att.gpr.total-integer-division.u32-u64.v1",
+            "x86.gnu-att.gpr.integer-literal.u32-u64.v1",
             "x86.gnu-att.gpr.out-gpr-immediate-binary.v1",
             "x86.gnu-att.gpr.out-gpr-gpr-binary.v1",
             "x86.gnu-att.gpr.rw-gpr-binary.v1",

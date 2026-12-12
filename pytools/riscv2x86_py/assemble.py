@@ -2050,6 +2050,12 @@ def assemble(
                     base_by_sec_name,
                 ) = _collect_text_layout(elf)
 
+                runtime_facts = replace(
+                    runtime_facts,
+                    text_relocations_absent=all(
+                        int(section["sh_size"]) == 0 for section in _iter_text_reloc_sections(elf)
+                    ),
+                )
                 relocs = _extract_relocations_from_elf(
                     elf,
                     frag,

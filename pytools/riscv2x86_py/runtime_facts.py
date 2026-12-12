@@ -106,6 +106,8 @@ class TranslationRuntimeFacts:
     asm_goto_machine_join: Mapping[str, object] = field(default_factory=dict)
     # Replayed byte/compiler/object evidence, independent of AMO effect approval.
     lrsc_sequence_evidence: LrScRuntimeEvidence | None = None
+    # Set by the assembler from the unfiltered ELF relocation sections.
+    text_relocations_absent: bool | None = None
 
     def __post_init__(self):
         if self.lrsc_sequence_evidence is not None:
@@ -1179,5 +1181,6 @@ def build_translation_runtime_facts(
             asm_goto_condition_kind=_read_field(container,"asm_goto_condition_kind","asmGotoConditionKind",default=None),
             asm_goto_condition_operand_index=_read_field(container,"asm_goto_condition_operand_index","asmGotoConditionOperandIndex",default=None),
             provenance=str(_read_field(container,"provenance",default="assembled") or "assembled"),
+            text_relocations_absent=_read_field(container, "text_relocations_absent", default=None),
         ),
     )

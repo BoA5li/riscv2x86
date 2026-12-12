@@ -12,6 +12,7 @@ from . import division_target
 CONTRACT='x86.gnu-att.gpr.unsigned-multiply-high.u32-u64.v1'
 SIGNED_CONTRACT = 'x86.gnu-att.gpr.signed-multiply-high.u32-u64.v1'
 MIXED_CONTRACT = 'x86.gnu-att.gpr.mixed-multiply-high.u32-u64.v1'
+LITERAL_CONTRACT = 'x86.gnu-att.gpr.integer-literal.u32-u64.v1'
 WORD_CONTRACT = 'x86.gnu-att.gpr.word-binary-sign-extend.u64.v1'
 WORD_OPERATIONS = {
     'word_add_sign_extend': 'addl',
@@ -27,6 +28,7 @@ CONTRACT_BY_OPERATION = {
     'unsigned_multiply_high': CONTRACT,
     'signed_multiply_high': SIGNED_CONTRACT,
     'mixed_multiply_high': MIXED_CONTRACT,
+    'integer_literal': LITERAL_CONTRACT,
     **dict.fromkeys(WORD_OPERATIONS, WORD_CONTRACT),
     **dict.fromkeys(division_target.KINDS, division_target.CONTRACT),
 }
@@ -35,6 +37,8 @@ MIXED_CLOBBERS = (*CLOBBERS, 'rcx')
 
 
 def register_clobbers(kind, immediate=None):
+    if kind == "integer_literal":
+        return ()
     if kind in division_target.KINDS:
         return division_target.clobbers(kind)
     if kind in WORD_SHIFTS and immediate is None:
@@ -65,6 +69,9 @@ def applicability_failures(model):
     if immediate is not None:
         expected_inputs = 1
         valid_immediate = valid_word_immediate(kind, immediate)
+    if kind == "integer_literal":
+        expected_inputs = 0
+        valid_immediate = type(immediate) is int and 0 <= immediate < (1 << model.xlen)
     failures = [
         reason for reason, failed in (
             ('value_operation_incomplete', not operation.complete),
@@ -153,7 +160,7 @@ def applicability_failures(model):
                 for perm in model.operand_permutations
             ):
                 failures.append('operand_permutation_unsupported')
-    elif model.operand_permutations != ((0, 1),):
+    elif model.operand_permutations != (tuple(range(expected_inputs + 1)),):
         failures.append("operand_permutation_unsupported")
     return tuple(failures)
 
@@ -299,7 +306,10 @@ def prove(r):
         return reject(r,E.PLAN_CONTRACT_MISSING)
     kind = s.value_operation.kind.value
     width = s.operands.operands[0].width_bits
-    if kind in division_target.KINDS:
+    if kind == "integer_literal":
+        # The bound literal maps directly to the width-matched MOV immediate.
+        proven = 0 <= s.value_operation.immediate_value < (1 << width)
+    elif kind in division_target.KINDS:
         proven = division_target.lemma(kind)
     elif kind in WORD_OPERATIONS:
         proven = word_binary_lemma(kind)
@@ -323,16 +333,23 @@ def recipe(approved):
             or c.implicit_clobbers!=clobbers
             or not c.cc_clobber or not approved.constraints.preserve_cc_clobber):return None
     outputs=[o for o in c.operands if o.role.value=='output'];inputs=[o for o in c.operands if o.role.value=='input']
-    if len(outputs) != 1 or len(inputs) != (2 if immediate is None else 1):return None
+    input_count = 0 if kind == "integer_literal" else (2 if immediate is None else 1)
+    if len(outputs) != 1 or len(inputs) != input_count:return None
     # Bind the semantic input order explicitly; source slots need not be read
     # in numerical order in canonical p-code.
     order=approved.plan.metadata.get('semantic_input_indexes')
     if not isinstance(order,tuple) or set(order)!={o.source_operand_index for o in inputs}:return None
-    if immediate is not None and kind not in WORD_OPERATIONS:
+    if immediate is not None and kind not in WORD_OPERATIONS and kind != "integer_literal":
         return None
     width=outputs[0].width_bits
     multiply = 'imul' if kind == 'signed_multiply_high' else 'mul'
-    if kind in division_target.KINDS:
+    if kind == "integer_literal":
+        if width not in (32, 64) or type(immediate) is not int or not 0 <= immediate < (1 << width):
+            return None
+        target = "movabsq" if width == 64 else "movl"
+        output = "%0" if width == 64 else "%k0"
+        text = f"{target} ${immediate:#x}, {output}"
+    elif kind in division_target.KINDS:
         if width != 64:
             return None
         text = division_target.asm(kind)
