@@ -1,4 +1,4 @@
-"""Registered x86 unsigned-high-product contract for Phase 6C/6D/6F.
+"""Registered x86 high-product contracts for Phase 6C/6D/6F.
 
 The target recipe consumes both GNU inputs before writing the sole output.
 RAX/RDX are internal clobbers, so the allocator cannot place a live input in
@@ -8,11 +8,16 @@ from functools import lru_cache
 import json
 
 CONTRACT='x86.gnu-att.gpr.unsigned-multiply-high.u32-u64.v1'
+SIGNED_CONTRACT = 'x86.gnu-att.gpr.signed-multiply-high.u32-u64.v1'
+CONTRACT_BY_OPERATION = {
+    'unsigned_multiply_high': CONTRACT,
+    'signed_multiply_high': SIGNED_CONTRACT,
+}
 CLOBBERS=('rax','rdx')
 
 
 def applicability_failures(model):
-    from .source_model import SourceValueOperationKind, SourceOperandAccess, SourceOperandKind
+    from .source_model import SourceOperandAccess, SourceOperandKind
 
     operation = model.value_operation
     if operation is None:
@@ -20,8 +25,8 @@ def applicability_failures(model):
     failures = [
         reason for reason, failed in (
             ('value_operation_incomplete', not operation.complete),
-            ('value_operation_not_unsigned_multiply_high',
-             operation.kind is not SourceValueOperationKind.UNSIGNED_MULTIPLY_HIGH),
+            ('value_operation_not_multiply_high',
+             operation.kind.value not in CONTRACT_BY_OPERATION),
             ('value_operation_operand_shape_unsupported',
              operation.immediate_value is not None or len(operation.input_operand_indexes) != 2
              or operation.temporary_operand_index is not None or operation.shift_count_mask is not None),
@@ -119,6 +124,10 @@ def derive(s,plan,env):
         details['wideIntegerApplicabilityFailures'] = json.dumps(failures)
         return R.failure(plan_id=plan.plan_id, reason_codes=(E.X86_INLINE_ASM_SOURCE_INCOMPLETE,),
                          details=details)
+    if plan.metadata.get('renderer_semantic_contract_id') != CONTRACT_BY_OPERATION[s.value_operation.kind.value]:
+        return R.failure(plan_id=plan.plan_id, reason_codes=(E.X86_INLINE_ASM_SOURCE_INCOMPLETE,))
+    if plan.metadata.get('semantic_input_indexes') != s.value_operation.input_operand_indexes:
+        return R.failure(plan_id=plan.plan_id, reason_codes=(E.X86_INLINE_ASM_SOURCE_INCOMPLETE,))
     operands=[];target=[]
     for o in s.operands.operands:
         output=o.source_operand_index==s.value_operation.result_operand_index
@@ -136,8 +145,8 @@ def derive(s,plan,env):
         preserve_volatile=s.shell.is_volatile,preserve_cc_clobber=True))
 
 
-@lru_cache(maxsize=2)
-def bitvector_lemma(width):
+@lru_cache(maxsize=4)
+def bitvector_lemma(width, signed=False):
     """Independent bitvector check of high projection and input commutation.
 
     Unknown/timeout/dependency failure never approves. This lemma is about the
@@ -147,10 +156,11 @@ def bitvector_lemma(width):
     try:
         import z3
         a,b=z3.BitVecs('wide_left wide_right',width)
-        product=z3.ZeroExt(width,a)*z3.ZeroExt(width,b)
+        extend = z3.SignExt if signed else z3.ZeroExt
+        product=extend(width,a)*extend(width,b)
         source=z3.Extract(2*width-1,width,product)
         target=z3.Extract(width-1,0,z3.LShR(product,width))
-        swapped=z3.Extract(2*width-1,width,z3.ZeroExt(width,b)*z3.ZeroExt(width,a))
+        swapped=z3.Extract(2*width-1,width,extend(width,b)*extend(width,a))
         solver=z3.Solver();solver.set(timeout=2000)
         solver.add(z3.Or(source!=target,source!=swapped))
         return solver.check()==z3.unsat
@@ -163,15 +173,19 @@ def prove(r):
     expected=derive(s,r.candidate_plan,r.target_environment)
     if not expected.success or expected.constraints!=r.constraints:
         return reject(r,E.PLAN_CONTRACT_MISSING)
-    if not bitvector_lemma(s.operands.operands[0].width_bits):return reject(r,E.REQUIREMENT_UNPROVEN)
+    signed = s.value_operation.kind.value == "signed_multiply_high"
+    if not bitvector_lemma(s.operands.operands[0].width_bits, signed):return reject(r,E.REQUIREMENT_UNPROVEN)
     return finalize(r,(C.ARCHITECTURE_EQUIVALENT,C.SHELL_PRESERVED))
 
 
 def recipe(approved):
     from .phase6f_renderer import RendererContractKind,GnuInlineAsmRecipe
     c=approved.constraints.x86_gnu_inline_asm_contract
-    if (approved.plan.metadata.get('renderer_semantic_contract_id')!=CONTRACT or c is None
-            or c.value_operation_kind.value!='unsigned_multiply_high' or c.implicit_clobbers!=CLOBBERS
+    if c is None or c.value_operation_kind is None:return None
+    kind = c.value_operation_kind.value
+    contract = CONTRACT_BY_OPERATION.get(kind)
+    if (contract is None or approved.plan.metadata.get('renderer_semantic_contract_id') != contract
+            or c.implicit_clobbers!=CLOBBERS
             or not c.cc_clobber or not approved.constraints.preserve_cc_clobber):return None
     outputs=[o for o in c.operands if o.role.value=='output'];inputs=[o for o in c.operands if o.role.value=='input']
     if len(outputs)!=1 or len(inputs)!=2:return None
@@ -180,8 +194,9 @@ def recipe(approved):
     order=approved.plan.metadata.get('semantic_input_indexes')
     if not isinstance(order,tuple) or set(order)!={o.source_operand_index for o in inputs}:return None
     width=outputs[0].width_bits
-    if width==64:text='movq %1, %%rax\nmulq %2\nmovq %%rdx, %0'
-    elif width==32:text='movl %k1, %%eax\nmull %k2\nmovl %%edx, %k0'
+    multiply = 'imul' if kind == 'signed_multiply_high' else 'mul'
+    if width==64:text=f'movq %1, %%rax\n{multiply}q %2\nmovq %%rdx, %0'
+    elif width==32:text=f'movl %k1, %%eax\n{multiply}l %k2\nmovl %%edx, %k0'
     else:return None
     return RendererContractKind.GNU_INLINE_ASM,GnuInlineAsmRecipe(text,
         (outputs[0].source_operand_index,),order,register_clobbers=CLOBBERS)

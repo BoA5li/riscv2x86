@@ -30,7 +30,7 @@ from .test_native_original_pipeline import adapted
 REAL_SUBPROCESS_RUN=subprocess.run
 
 
-def build(tmp_path,width=64,mutation=None):
+def build(tmp_path,width=64,mutation=None,*,signed=False):
     _,report,_=example(name='renamed_real_input')
     f=report['findings'][0];f['fragment']['id']='independent-instance'
     f['fragment']['isVolatile']=True
@@ -41,7 +41,7 @@ def build(tmp_path,width=64,mutation=None):
     ctx=pypcode.Context('RISCV:LE:'+str(width)+':default');names={}
     for name in ('a0','a1','a2'):
         v=ctx.registers[name];names[('register',v.offset,v.size)]=name
-    lifted=lift(bytes.fromhex('33b5c502'),xlen=width,
+    lifted=lift(bytes.fromhex('3395c502' if signed else '33b5c502'),xlen=width,
         register_name_resolver=PythonRunRegisterNameResolver(names),require_authoritative_register_names=True)
     assert lifted.ok,lifted.error
     blocks,summary=from_lifted(lifted.insns)
@@ -55,12 +55,13 @@ def build(tmp_path,width=64,mutation=None):
 def lower(model):
     env=TargetEnvironment.fixed_sysv_amd64_gnu_att()
     plans=generate_candidate_plans(model)
-    plan=next(p for p in plans if p.metadata.get('renderer_semantic_contract_id')==target.CONTRACT)
+    contract = target.CONTRACT_BY_OPERATION[model.value_operation.kind.value]
+    plan=next(p for p in plans if p.metadata.get('renderer_semantic_contract_id')==contract)
     derived=derive_target_constraints(source_model=model,candidate_plan=plan,target_environment=env)
     assert derived.success,derived
     proof=run_semantic_proof_gate(source_model=model,preservation_decision=model.preservation,
         candidate_plan=plan,constraints=derived.constraints,target_environment=env,
-        target_semantic_catalog=TargetSemanticCatalog(frozenset({plan.kind}),frozenset({target.CONTRACT}),'wide-test-v1'),
+        target_semantic_catalog=TargetSemanticCatalog(frozenset({plan.kind}),frozenset({contract}),'wide-test-v1'),
         compiler_capabilities=CompilerCapabilityModel(True,False))
     assert proof.approved,proof
     approved=ApprovedTargetLoweringPlan(plan,derived.constraints,proof,proof.evidence.source_model_id,
@@ -135,7 +136,8 @@ def test_phase6c_reports_the_exact_failed_wide_integer_operand_check(tmp_path):
     ]
 
 
-def test_original_pipeline_reaches_emitted_archive_with_real_lifter(tmp_path,monkeypatch):
+@pytest.mark.parametrize("signed", [False, True])
+def test_original_pipeline_reaches_emitted_archive_with_real_lifter(tmp_path,monkeypatch,signed):
     from riscv2x86_py import pipeline
     from riscv2x86_py.assemble import AssembleResult
     from riscv2x86_py.translation_attempt import load_translation_attempt_archive
@@ -150,14 +152,15 @@ def test_original_pipeline_reaches_emitted_archive_with_real_lifter(tmp_path,mon
     facts=TranslationRuntimeFacts(rv_to_operand_index={'a0':0,'a1':1,'a2':2},operand_width_bits={0:64,1:64,2:64})
     # Only the unavailable source assembler boundary is a fixture. Actual
     # lifting, source modeling, original selection/proof/render and archive run.
-    monkeypatch.setattr(pipeline,'assemble',lambda *a,**kw:AssembleResult(True,bytes.fromhex('33b5c502'),[],translation_runtime_facts=facts))
+    monkeypatch.setattr(pipeline,'assemble',lambda *a,**kw:AssembleResult(True,bytes.fromhex('3395c502' if signed else '33b5c502'),[],translation_runtime_facts=facts))
     output=tmp_path/'translated.json'
     stats=pipeline.run(str(input_path),str(output),register_name_resolver=PythonRunRegisterNameResolver(names),verify_enabled=False)
     archived=load_translation_attempt_archive(str(output)+'.attempts.json')
     assert len(archived.attempts)==1
     assert archived.attempts[0].translation_outcome.value=='emitted',output.read_text()
     value=json.loads(output.read_text())['findings'][0]
-    assert value['sourceModelDiagnostics']['valueOperationKind']=='unsigned_multiply_high'
+    assert value['sourceModelDiagnostics']['valueOperationKind'] == (
+        'signed_multiply_high' if signed else 'unsigned_multiply_high')
     assert value['sourceModelDiagnostics']['missingSourceFacts']==[]
     assert value['validationOutcome']=='not_verified' and value['publicationOutcome']=='withheld'
     from riscv2x86_py.operand_permutation_proof import consume, FIELD
@@ -194,10 +197,11 @@ def test_physical_adapter_real_pipeline_materializer_and_replay_join(adapted,mon
 
 @pytest.mark.parametrize('width',[32,64])
 @pytest.mark.parametrize('optimization',['-O0','-O2','-O3'])
-def test_host_binary_matches_independent_arbitrary_precision_oracle(tmp_path,width,optimization):
+@pytest.mark.parametrize('signed', [False, True])
+def test_host_binary_matches_independent_arbitrary_precision_oracle(tmp_path,width,optimization,signed):
     cc=shutil.which('gcc')
     if not cc:pytest.skip('real host GCC required')
-    text,request,registered=lower(build(tmp_path,width))
+    text,request,registered=lower(build(tmp_path,width,signed=signed))
     typ='unsigned long long' if width==64 else 'unsigned int'
     source=tmp_path/'target.c'
     alias_request=replace(request,renderer_context=RendererContext(
@@ -206,7 +210,7 @@ def test_host_binary_matches_independent_arbitrary_precision_oracle(tmp_path,wid
     def indexed_output(fragment, blocks):
         fragment.outputs[0].exprText = 'out[index]'
         fragment.outputs[0].compilerType['expressionRepeatable'] = False
-    _, indexed_request, indexed_contract = lower(build(tmp_path, width, indexed_output))
+    _, indexed_request, indexed_contract = lower(build(tmp_path, width, indexed_output, signed=signed))
     indexed_request = replace(indexed_request, renderer_context=RendererContext(
         {indexed_request.approved_plan.plan.plan_id: indexed_contract}, {0:'out[index]',1:'left',2:'right'}))
     indexed = render_approved_target_lowering(indexed_request).emitted_text
@@ -222,13 +226,19 @@ def test_host_binary_matches_independent_arbitrary_precision_oracle(tmp_path,wid
     mask=(1<<width)-1;boundary=[0,1,2,mask,mask-1,1<<(width-1),(1<<(width-1))-1]
     rng=random.Random(721)
     pairs=[(a,b) for a in boundary for b in boundary]+[(rng.getrandbits(width),rng.getrandbits(width)) for _ in range(2048)]
+    def interpret(value):
+        return value - (1 << width) if signed and value >> (width - 1) else value
+
+    def expected(a, b):
+        return ((interpret(a) * interpret(b)) >> width) & mask
+
     for name in ('eval','eval_alias'):
         fn=getattr(loaded,name);fn.argtypes=[carrier,carrier];fn.restype=carrier
-        for a,b in pairs:assert fn(a,b)==((a*b)>>width)&mask
+        for a,b in pairs:assert fn(a,b)==expected(a, b)
     fn = loaded.eval_indexed
     fn.argtypes = [ctypes.POINTER(carrier), ctypes.c_int, carrier, carrier]
     fn.restype = None
     for a,b in pairs:
         out = (carrier * 3)(5, 6, 7)
         fn(out, 1, a, b)
-        assert list(out) == [5, ((a*b)>>width)&mask, 7]
+        assert list(out) == [5, expected(a, b), 7]

@@ -32,7 +32,7 @@ def export(source, approved, fragment, approval):
     """Project actual approved model/constraints; never recover an opaque ID."""
     from . import wide_integer_target as wide
     from .phase6d_common import source_model_identity, constraint_identity
-    if approved.plan.metadata.get('renderer_semantic_contract_id') != wide.CONTRACT:
+    if approved.plan.metadata.get('renderer_semantic_contract_id') not in wide.CONTRACT_BY_OPERATION.values():
         return None
     if not approved.proof.approved or not wide.applicable(source):
         raise ValueError('PERMUTATION_APPROVED_SOURCE_REQUIRED')
@@ -87,6 +87,7 @@ def consume(value, fragment, approval):
     if not isinstance(approval, Mapping):
         raise ValueError('PERMUTATION_APPROVAL_REQUIRED')
     bindings = {k: approval.get(k) for k in _BINDINGS}
+    contract = bindings['rendererSemanticContractId']
     expected_proof = identity({k: approval.get(k, '') for k in (
         'sourceModelId', 'preservationDecisionId', 'planId', 'constraintsId',
         'proofStatus', 'targetEnvironmentId', 'targetCatalogVersion')})
@@ -96,10 +97,10 @@ def consume(value, fragment, approval):
             or approval.get('shellSemanticsPreserved') is not True
             or bindings['proofIdentity'] != expected_proof
             or bindings['rendererContractIdentity'] != identity({
-                'semanticContractId': wide.CONTRACT, 'planId': bindings['planId'],
+                'semanticContractId': contract, 'planId': bindings['planId'],
                 'constraintsId': bindings['constraintsId']})
             or bindings['sourceFragmentId'] != (fragment.get('id') or fragment.get('fragmentId'))
-            or bindings['rendererSemanticContractId'] != wide.CONTRACT):
+            or contract not in wide.CONTRACT_BY_OPERATION.values()):
         raise ValueError('PERMUTATION_PROOF_APPROVAL_BINDING_MISMATCH')
     effect = effect_proof_facts_from_dict(approval.get('l2EffectProofFacts', {}))
     relation = _relation(fragment)
@@ -123,7 +124,8 @@ def consume(value, fragment, approval):
     operation = value['operation']
     if (not isinstance(operation, Mapping) or set(operation) != {
             'kind', 'widthBits', 'resultOperandIndex', 'inputOperandIndexes'}
-            or operation['kind'] != 'unsigned_multiply_high'
+            or not isinstance(operation['kind'], str)
+            or wide.CONTRACT_BY_OPERATION.get(operation['kind']) != contract
             or type(operation['widthBits']) is not int or operation['widthBits'] not in (32, 64)
             or type(operation['resultOperandIndex']) is not int or operation['resultOperandIndex'] != 0
             or not isinstance(operation['inputOperandIndexes'], list)
@@ -139,7 +141,7 @@ def consume(value, fragment, approval):
             or [r['access'] for r in relation['operands']] != ['output', 'input', 'input']
             or any(r['role'] != 'value' or r['matchingOutput'] is not None
                    or r['constraintBody'].lstrip('=&') != 'r' for r in relation['operands'])
-            or not wide.bitvector_lemma(operation['widthBits'])):
+            or not wide.bitvector_lemma(operation['widthBits'], contract == wide.SIGNED_CONTRACT)):
         raise ValueError('PERMUTATION_REGISTERED_LEMMA_REQUIRED')
     return {'proofIdentity': bindings['proofIdentity'], 'relationIdentity': relation['relationIdentity'],
             'factsIdentity': value['factsIdentity'], 'scope': value['scope']}

@@ -3782,6 +3782,7 @@ def _translate_phase6_proof_pipeline(
         supported_plan_kinds=frozenset(TargetLoweringKind),
         semantic_contract_ids=frozenset({
             "x86.gnu-att.gpr.unsigned-multiply-high.u32-u64.v1",
+            "x86.gnu-att.gpr.signed-multiply-high.u32-u64.v1",
             "x86.gnu-att.gpr.out-gpr-immediate-binary.v1",
             "x86.gnu-att.gpr.out-gpr-gpr-binary.v1",
             "x86.gnu-att.gpr.rw-gpr-binary.v1",

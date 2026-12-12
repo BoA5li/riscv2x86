@@ -418,8 +418,8 @@ def _render_gnu(request: Phase6FRenderRequest, recipe: GnuInlineAsmRecipe, *, is
         for op in a.constraints.operand_constraints
     ):
         return _failure(request, RenderReasonCode.HOST_STACK_FRAME_REGISTER_FORBIDDEN, internal=True)
-    from .wide_integer_target import CONTRACT, recipe as wide_recipe
-    if a.plan.metadata.get("renderer_semantic_contract_id") == CONTRACT:
+    from .wide_integer_target import CONTRACT_BY_OPERATION, recipe as wide_recipe
+    if a.plan.metadata.get("renderer_semantic_contract_id") in CONTRACT_BY_OPERATION.values():
         expected = wide_recipe(a)
         if expected is None or recipe != expected[1]:
             return _failure(request, RenderReasonCode.CONSTRAINT_CONTRACT_INCONSISTENT, internal=True)

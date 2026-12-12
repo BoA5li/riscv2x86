@@ -1,4 +1,4 @@
-"""Phase-6A unsigned product projection, derived only from typed canonical IR.
+"""Phase-6A wide product projection, derived only from typed canonical IR.
 
 Every semantic definition must belong to the closed result DAG. COPY is
 temporal aliasing, not a license to invent a value or ignore a register write.
@@ -41,11 +41,11 @@ def build(*, blocks, runtime_status, operands, operation):
             if len(args)!=1 or args[0].size!=out.size:return None
             token=read(args[0])
             if token is None:return None
-        elif code=='INT_ZEXT':
+        elif code in ('INT_ZEXT', 'INT_SEXT'):
             if len(args)!=1 or args[0].size*8!=width or out.size*8!=2*width:return None
             source=read(args[0])
             if source is None or source[0]!='input':return None
-            definitions[token]=('zext',source);semantic.add(token)
+            definitions[token]=(code,source);semantic.add(token)
         elif code=='INT_MULT':
             if len(args)!=2 or out.size*8!=2*width or any(v.size!=out.size for v in args):return None
             left,right=map(read,args)
@@ -69,8 +69,10 @@ def build(*, blocks, runtime_status, operands, operation):
     product=definitions.get(high[1])
     if not product or product[0]!='multiply':return None
     a,b=(definitions.get(t) for t in product[1:])
-    if not a or not b or a[0]!='zext' or b[0]!='zext':return None
+    if not a or not b or a[0] != b[0]:return None
     indexes=(a[1][1],b[1][1])
     if set(indexes)!=set(inputs) or semantic!={result,high[1],*product[1:]}:return None
-    return SourceValueOperationModel(SourceValueOperationKind.UNSIGNED_MULTIPLY_HIGH,
+    kind = (SourceValueOperationKind.SIGNED_MULTIPLY_HIGH if a[0] == "INT_SEXT"
+            else SourceValueOperationKind.UNSIGNED_MULTIPLY_HIGH)
+    return SourceValueOperationModel(kind,
         indexes,outputs[0],True)

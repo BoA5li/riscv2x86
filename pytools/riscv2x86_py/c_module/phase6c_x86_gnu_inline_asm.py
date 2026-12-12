@@ -334,8 +334,8 @@ def derive_x86_gnu_inline_asm_constraints(source_model: SourceSemanticModel, can
     feature="x86:gpr_inline_asm"
     if feature not in target_environment.available_features: return _fail(candidate_plan,"X86_INLINE_ASM_FEATURE_UNAVAILABLE",{"feature":feature})
     semantic_id = candidate_plan.metadata.get("renderer_semantic_contract_id")
-    from ..wide_integer_target import CONTRACT, derive as derive_wide
-    if semantic_id == CONTRACT:
+    from ..wide_integer_target import CONTRACT_BY_OPERATION, derive as derive_wide
+    if semantic_id in CONTRACT_BY_OPERATION.values():
         return derive_wide(source_model,candidate_plan,target_environment)
     local_branch_select_route = semantic_id == "x86.gnu-att.local-branch-select.compare.u32-u64.v1"
     local_unconditional_jump_route = semantic_id == "x86.gnu-att.local-unconditional-jump.direct-copy.u32-u64.v2"
@@ -374,7 +374,7 @@ def derive_x86_gnu_inline_asm_constraints(source_model: SourceSemanticModel, can
     if (not local_cfg_route and (source_model.value_operation is None or not source_model.value_operation.complete) and
             (source_model.value_program is None or not source_model.value_program.complete)):
         return _fail(candidate_plan,"X86_INLINE_ASM_SOURCE_INCOMPLETE", constraint_details(source_model))
-    if source_model.value_operation is not None and source_model.value_operation.kind is SourceValueOperationKind.UNSIGNED_MULTIPLY_HIGH:
+    if source_model.value_operation is not None and source_model.value_operation.kind.value in CONTRACT_BY_OPERATION:
         return _fail(candidate_plan,"X86_INLINE_ASM_SEMANTIC_CONTRACT_UNSUPPORTED")
     program_route = semantic_id == "x86.gnu-att.gpr.straight-line-u32-u64.v1"
     variable_shift_route = semantic_id == "x86.gnu-att.gpr.out-gpr-variable-shift.u32-u64.v1"
