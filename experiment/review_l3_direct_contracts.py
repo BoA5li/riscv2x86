@@ -67,7 +67,7 @@ def path_checker(tools, diagnostics=None):
     return confirm
 
 
-def bind_paths(fact, symbol, expected, side, image, confirm):
+def bind_paths(fact, symbol, expected, side, image, confirm, *, allow_local_tail=False):
     interfaces = fact['upstreamInterfaces']
     if expected is None:
         row = interfaces.get(symbol, {})
@@ -83,6 +83,11 @@ def bind_paths(fact, symbol, expected, side, image, confirm):
         path = row['path']
         if [step['symbol'] for step in path] != symbols or row['ambiguousSymbols']:
             return None
+        # A dependency path may end at a wrapper in the candidate object.
+        # Prove the remaining intra-object path with the same range-attributed
+        # call decoder. Object co-location by itself is never a witness.
+        if allow_local_tail and path[-1]['symbol'] != symbol:
+            path = [*path, {'symbol': symbol, 'object': path[-1]['object']}]
         witnesses = confirm(side, image, path)
         if witnesses is not None:
             bindings[entry] = {'path': path, 'transfers': witnesses}
@@ -103,10 +108,14 @@ def apply(prior, evidence, review, confirm=None):
         symbol = entry['symbol']
         group = groups[entry['sourceFile'], symbol]
         expected = entry.get('ordinaryPaths')
+        allow_local_tail = entry.get('allowBoundLocalTail', False)
+        screen.require(type(allow_local_tail) is bool and (not allow_local_tail or expected is not None),
+                       'Local tail review needs explicit captured object paths')
         if expected is not None:
             screen.require(confirm is not None and isinstance(expected, dict) and expected
-                           and all(isinstance(path, list) and len(path) >= 2 and path[0] == name
-                                   and path[-1] == symbol and len(path) == len(set(path))
+                           and all(isinstance(path, list) and len(path) >= (1 if allow_local_tail else 2) and path[0] == name
+                                   and (path[-1] == symbol or allow_local_tail and symbol not in path)
+                                   and len(path) == len(set(path))
                                    for name, path in expected.items()), 'Invalid reviewed call paths')
         reasons = entry['notRequired']
         screen.require(set(reasons) == audit.SUPPORTED and all(isinstance(v, str) and v.strip()
@@ -131,12 +140,16 @@ def apply(prior, evidence, review, confirm=None):
                 profile_key = fact['profile']
                 profile_matches = (profile_key.startswith(f'shared:{side}:') if row['route'] == 'shared'
                                    else profile_key == f"archive:{image['digest']}:{image['path']}")
+                function_evidence = {'external_function_symbol'}
+                if allow_local_tail:
+                    function_evidence.add('local_function_symbol')
                 if (fact['status'] != 'no_named_dependency_detected'
-                        or fact['functionEvidence'] != 'external_function_symbol'
+                        or fact['functionEvidence'] not in function_evidence
                         or not profile_matches
                         or profile['objectIssues'] or profile['missingRoots']):
                     continue
-                binding = bind_paths(fact, symbol, expected, side, image, confirm)
+                binding = bind_paths(fact, symbol, expected, side, image, confirm,
+                                     allow_local_tail=allow_local_tail)
                 if binding is None:
                     continue
                 refs.append(image)
