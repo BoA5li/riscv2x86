@@ -39,9 +39,10 @@ def path_checker(tools):
             path = named_call_path(disassemble(raw, tools[side]['path']), caller['symbol'], callee)
         except (OSError, subprocess.SubprocessError):
             return None
-        if len(path) == 1:
-            return path[0]
-        return None
+        # The object-level path may name a public wrapper. Its transfer to
+        # the next object can originate in a local helper in this same object.
+        # The decoder attributes every edge to a concrete function range.
+        return path or None
 
     def confirm(side, image, path):
         witnesses = []
@@ -50,7 +51,7 @@ def path_checker(tools):
                          json.dumps(caller, sort_keys=True), callee['symbol'])
             if item is None:
                 return None
-            witnesses.append(item)
+            witnesses.extend(item)
         return witnesses
 
     return confirm
