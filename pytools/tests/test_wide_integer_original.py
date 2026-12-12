@@ -39,12 +39,14 @@ def configure_mixed_fragment(fragment):
 
 
 
-def build(tmp_path,width=64,mutation=None,*,signed=False):
+def build(tmp_path,width=64,mutation=None,*,signed=False,word=None):
     _,report,_=example(name='renamed_real_input')
     f=report['findings'][0];f['fragment']['id']='independent-instance'
     f['fragment']['isVolatile']=True
     if signed == 'mixed':
         configure_mixed_fragment(f['fragment'])
+    if word is not None:
+        f['fragment']['inputs'][0]['constraint'] = 'r'
     if width==32:
         for o in f['fragment']['outputs']+f['fragment']['inputs']:
             o['compilerType'].update(canonicalType='unsigned int',widthBits=32,alignmentBytes=4)
@@ -52,7 +54,9 @@ def build(tmp_path,width=64,mutation=None,*,signed=False):
     ctx=pypcode.Context('RISCV:LE:'+str(width)+':default');names={}
     for name in ('a0','a1','a2'):
         v=ctx.registers[name];names[('register',v.offset,v.size)]=name
-    lifted=lift(bytes.fromhex(HIGH_PRODUCT_ENCODINGS[signed]),xlen=width,
+        if word is not None:
+            names[('register',v.offset,4)]=name
+    lifted=lift(bytes.fromhex(word or HIGH_PRODUCT_ENCODINGS[signed]),xlen=width,
         register_name_resolver=PythonRunRegisterNameResolver(names),require_authoritative_register_names=True)
     assert lifted.ok,lifted.error
     blocks,summary=from_lifted(lifted.insns)
@@ -159,8 +163,10 @@ def test_phase6c_reports_the_exact_failed_wide_integer_operand_check(tmp_path):
     ]
 
 
-@pytest.mark.parametrize("signed", [False, True, "mixed"])
-def test_original_pipeline_reaches_emitted_archive_with_real_lifter(tmp_path,monkeypatch,signed):
+@pytest.mark.parametrize(("signed", "word"), [
+    (False, None), (True, None), ("mixed", None), (False, "3b85c502"),
+])
+def test_original_pipeline_reaches_emitted_archive_with_real_lifter(tmp_path,monkeypatch,signed,word):
     from riscv2x86_py import pipeline
     from riscv2x86_py.assemble import AssembleResult
     from riscv2x86_py.translation_attempt import load_translation_attempt_archive
@@ -170,14 +176,21 @@ def test_original_pipeline_reaches_emitted_archive_with_real_lifter(tmp_path,mon
     finding['hasRewriteRange']=True
     if signed == 'mixed':
         configure_mixed_fragment(finding['fragment'])
+    if word is not None:
+        fragment = finding['fragment']
+        for field in ('asmText', 'rawAsmText'):
+            fragment[field] = fragment[field].replace('mulhu', 'mulw')
+        fragment['inputs'][0]['constraint'] = 'r'
     input_path=tmp_path/'report.json';input_path.write_text(json.dumps(report))
     ctx=pypcode.Context('RISCV:LE:64:default');names={}
     for name in ('a0','a1','a2'):
         v=ctx.registers[name];names[('register',v.offset,v.size)]=name
+        if word is not None:
+            names[('register',v.offset,4)]=name
     facts=TranslationRuntimeFacts(rv_to_operand_index={'a0':0,'a1':1,'a2':2},operand_width_bits={0:64,1:64,2:64})
     # Only the unavailable source assembler boundary is a fixture. Actual
     # lifting, source modeling, original selection/proof/render and archive run.
-    monkeypatch.setattr(pipeline,'assemble',lambda *a,**kw:AssembleResult(True,bytes.fromhex(HIGH_PRODUCT_ENCODINGS[signed]),[],translation_runtime_facts=facts))
+    monkeypatch.setattr(pipeline,'assemble',lambda *a,**kw:AssembleResult(True,bytes.fromhex(word or HIGH_PRODUCT_ENCODINGS[signed]),[],translation_runtime_facts=facts))
     output=tmp_path/'translated.json'
     stats=pipeline.run(str(input_path),str(output),register_name_resolver=PythonRunRegisterNameResolver(names),verify_enabled=False)
     archived=load_translation_attempt_archive(str(output)+'.attempts.json')
@@ -185,13 +198,14 @@ def test_original_pipeline_reaches_emitted_archive_with_real_lifter(tmp_path,mon
     assert archived.attempts[0].translation_outcome.value=='emitted',output.read_text()
     value=json.loads(output.read_text())['findings'][0]
     assert value['sourceModelDiagnostics']['valueOperationKind'] == (
+        'word_mul_sign_extend' if word is not None else
         'mixed_multiply_high' if signed == 'mixed' else
         'signed_multiply_high' if signed else 'unsigned_multiply_high')
     assert value['sourceModelDiagnostics']['missingSourceFacts']==[]
     assert value['validationOutcome']=='not_verified' and value['publicationOutcome']=='withheld'
     from riscv2x86_py.operand_permutation_proof import consume, FIELD
     approval = value['approvalArtifact']
-    if signed == 'mixed':
+    if signed == 'mixed' or word is not None:
         assert FIELD not in approval
     else:
         assert consume(approval[FIELD], value['fragment'], approval)['proofIdentity'] == approval['proofIdentity']
@@ -271,3 +285,32 @@ def test_host_binary_matches_independent_arbitrary_precision_oracle(tmp_path,wid
         out = (carrier * 3)(5, 6, 7)
         fn(out, 1, a, b)
         assert list(out) == [5, expected(a, b), 7]
+
+@pytest.mark.parametrize(('encoding', 'operation', 'apply'), [
+    ('3b85c500', 'word_add_sign_extend', lambda a, b: a + b),
+    ('3b85c540', 'word_sub_sign_extend', lambda a, b: a - b),
+    ('3b85c502', 'word_mul_sign_extend', lambda a, b: a * b),
+])
+def test_word_binary_extends_low_result(tmp_path, encoding, operation, apply):
+    model = build(tmp_path, word=encoding)
+    assert model.value_operation.kind.value == operation
+    text, _, _ = lower(model)
+    cc = shutil.which('gcc')
+    if not cc:
+        pytest.skip('real host GCC required')
+    source = tmp_path / 'target.c'
+    library = tmp_path / 'target.so'
+    source.write_text(f'unsigned long eval(unsigned long left, unsigned long right) {{'
+                      f'unsigned long hi; {text} return hi; }}')
+    subprocess.run([cc, '-shared', '-fPIC', '-O2', '-Wall', '-Werror',
+                    str(source), '-o', str(library)], check=True, capture_output=True)
+    fn = ctypes.CDLL(str(library)).eval
+    fn.argtypes = [ctypes.c_uint64, ctypes.c_uint64]
+    fn.restype = ctypes.c_uint64
+    boundaries = [0, 1, 2, 0x7fffffff, 0x80000000, 0xffffffff, 0xabcdef0180000001]
+    rng = random.Random(197)
+    pairs = [(a, b) for a in boundaries for b in boundaries]
+    pairs.extend((rng.getrandbits(64), rng.getrandbits(64)) for _ in range(1024))
+    for a, b in pairs:
+        expected = ctypes.c_uint64(ctypes.c_int32(apply(a, b)).value).value
+        assert fn(a, b) == expected

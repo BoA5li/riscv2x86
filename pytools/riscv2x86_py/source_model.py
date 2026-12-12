@@ -3165,6 +3165,9 @@ class SourceValueOperationKind(str, Enum):
     UNSIGNED_MULTIPLY_HIGH = "unsigned_multiply_high"
     SIGNED_MULTIPLY_HIGH = "signed_multiply_high"
     MIXED_MULTIPLY_HIGH = "mixed_multiply_high"
+    WORD_ADD_SIGN_EXTEND = "word_add_sign_extend"
+    WORD_SUB_SIGN_EXTEND = "word_sub_sign_extend"
+    WORD_MUL_SIGN_EXTEND = "word_mul_sign_extend"
     ZERO_EXTEND = "zero_extend"
     TRUNCATE = "truncate"
     # This is deliberately a named, finite straight-line contract rather

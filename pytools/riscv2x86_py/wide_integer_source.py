@@ -31,6 +31,26 @@ def build(*, blocks, runtime_status, operands, operation):
         if v in values:return values[v]
         i=slot(v)
         return ('input',i) if i in inputs and v.size*8==width else None
+    steps = [op for op in blocks[0].ops if op.opcode.upper() != "IMARK"]
+    word_kinds = {
+        "INT_ADD": SourceValueOperationKind.WORD_ADD_SIGN_EXTEND,
+        "INT_SUB": SourceValueOperationKind.WORD_SUB_SIGN_EXTEND,
+        "INT_MULT": SourceValueOperationKind.WORD_MUL_SIGN_EXTEND,
+    }
+    if width == 64 and len(steps) == 2:
+        binary, extend = steps
+        kind = word_kinds.get(binary.opcode.upper())
+        if (kind is not None and binary.output is not None
+                and binary.output.kind is VarKind.UNIQUE and binary.output.size == 4
+                and len(binary.inputs) == 2 and all(v.size == 4 for v in binary.inputs)
+                and extend.opcode.upper() == "INT_SEXT"
+                and tuple(extend.inputs) == (binary.output,)
+                and extend.output is not None and extend.output.size == 8
+                and slot(extend.output) == outputs[0]):
+            indexes = tuple(slot(v) for v in binary.inputs)
+            if set(indexes) == set(inputs):
+                return SourceValueOperationModel(kind, indexes, outputs[0], True)
+
     for serial,op in enumerate(blocks[0].ops):
         code=op.opcode.upper()
         if code=='IMARK':continue

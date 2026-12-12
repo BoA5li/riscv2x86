@@ -1045,7 +1045,7 @@ def _generate_register_only_candidates(
                 requirements=_x86_requirements(preserve_cc=True),
                 metadata={"renderer_semantic_contract_id":CONTRACT_BY_OPERATION[operation],
                           "semantic_input_indexes":value.input_operand_indexes},
-                rationale=("Closed wide-product projection with explicit accumulator/high clobbers.",),
+                rationale=("Closed integer result with explicit scratch-register clobbers.",),
                 reason_codes=(f"{operation.replace('_', '-')}-candidate",)))
             return candidates
         if (value is not None and value.complete and value.immediate_value is None and

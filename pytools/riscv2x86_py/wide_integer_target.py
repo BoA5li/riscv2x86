@@ -10,13 +10,27 @@ import json
 CONTRACT='x86.gnu-att.gpr.unsigned-multiply-high.u32-u64.v1'
 SIGNED_CONTRACT = 'x86.gnu-att.gpr.signed-multiply-high.u32-u64.v1'
 MIXED_CONTRACT = 'x86.gnu-att.gpr.mixed-multiply-high.u32-u64.v1'
+WORD_CONTRACT = 'x86.gnu-att.gpr.word-binary-sign-extend.u64.v1'
+WORD_OPERATIONS = {
+    'word_add_sign_extend': 'addl',
+    'word_sub_sign_extend': 'subl',
+    'word_mul_sign_extend': 'imull',
+}
+ORDERED_OPERATIONS = frozenset({'mixed_multiply_high', *WORD_OPERATIONS})
 CONTRACT_BY_OPERATION = {
     'unsigned_multiply_high': CONTRACT,
     'signed_multiply_high': SIGNED_CONTRACT,
     'mixed_multiply_high': MIXED_CONTRACT,
+    **dict.fromkeys(WORD_OPERATIONS, WORD_CONTRACT),
 }
 CLOBBERS=('rax','rdx')
 MIXED_CLOBBERS = (*CLOBBERS, 'rcx')
+
+
+def register_clobbers(kind):
+    if kind in WORD_OPERATIONS:
+        return ('rax',)
+    return MIXED_CLOBBERS if kind == 'mixed_multiply_high' else CLOBBERS
 
 
 def applicability_failures(model):
@@ -61,7 +75,8 @@ def applicability_failures(model):
     if len(set(order)) != 3 or set(order) != set(by_index):
         return (*failures, 'operand_index_binding_mismatch')
     width = by_index[order[0]].width_bits
-    if width not in (32, 64) or model.xlen != width:
+    allowed_widths = (64,) if operation.kind.value in WORD_OPERATIONS else (32, 64)
+    if width not in allowed_widths or model.xlen != width:
         failures.append('output_width_unsupported')
     for index in order:
         operand = by_index[index]
@@ -107,7 +122,7 @@ def applicability_failures(model):
                 failures.append('operand_permutations_missing')
             elif not all(
                 perm == identity or (
-                    operation.kind.value != 'mixed_multiply_high' and perm == tuple(swap)
+                    operation.kind.value not in ORDERED_OPERATIONS and perm == tuple(swap)
                 )
                 for perm in model.operand_permutations
             ):
@@ -145,7 +160,7 @@ def derive(s,plan,env):
             typ,'zero_extend' if o.width_bits==32 else 'preserve',early_clobber=o.early_clobber))
         target.append(TargetOperandConstraint(o.source_operand_index,Role.OUTPUT if output else Role.INPUT,
             frozenset({Class.GENERAL_REGISTER}),None,o.early_clobber,o.width_bits,o.signedness,False,None,'r'))
-    clobbers = MIXED_CLOBBERS if s.value_operation.kind.value == "mixed_multiply_high" else CLOBBERS
+    clobbers = register_clobbers(s.value_operation.kind.value)
     contract=X86GnuInlineAsmContract(tuple(operands),s.shell.is_volatile,True,'x86:gpr_inline_asm',
         s.value_operation.kind,implicit_clobbers=clobbers,operand_relation_identity=s.operand_relation_identity,
         allowed_operand_permutations=s.operand_permutations)
@@ -212,6 +227,31 @@ def mixed_bitvector_lemma(width):
     return solver.check() == z3.unsat
 
 
+@lru_cache(maxsize=3)
+def word_binary_lemma(kind):
+    """Check the low-word result and explicit sign-extension of the target."""
+    import operator
+    operations = {
+        'word_add_sign_extend': operator.add,
+        'word_sub_sign_extend': operator.sub,
+        'word_mul_sign_extend': operator.mul,
+    }
+    try:
+        import z3
+    except ImportError:
+        return False
+
+    apply = operations[kind]
+    left, right = z3.BitVecs('word_left word_right', 32)
+    low = z3.Extract(31, 0, apply(z3.ZeroExt(32, left), z3.ZeroExt(32, right)))
+    target = apply(left, right)
+    target_extended = z3.Concat(z3.If(target < 0, z3.BitVecVal(-1, 32), z3.BitVecVal(0, 32)), target)
+    solver = z3.Solver()
+    solver.set(timeout=2000)
+    solver.add(z3.SignExt(32, low) != target_extended)
+    return solver.check() == z3.unsat
+
+
 def prove(r):
     from .phase6d_common import reject,finalize,SemanticProofReasonCode as E,PreservationConclusion as C
     s=r.source_model
@@ -220,8 +260,12 @@ def prove(r):
         return reject(r,E.PLAN_CONTRACT_MISSING)
     kind = s.value_operation.kind.value
     width = s.operands.operands[0].width_bits
-    proven = (mixed_bitvector_lemma(width) if kind == "mixed_multiply_high"
-              else bitvector_lemma(width, kind == "signed_multiply_high"))
+    if kind in WORD_OPERATIONS:
+        proven = word_binary_lemma(kind)
+    elif kind == "mixed_multiply_high":
+        proven = mixed_bitvector_lemma(width)
+    else:
+        proven = bitvector_lemma(width, kind == "signed_multiply_high")
     if not proven:return reject(r,E.REQUIREMENT_UNPROVEN)
     return finalize(r,(C.ARCHITECTURE_EQUIVALENT,C.SHELL_PRESERVED))
 
@@ -232,7 +276,7 @@ def recipe(approved):
     if c is None or c.value_operation_kind is None:return None
     kind = c.value_operation_kind.value
     contract = CONTRACT_BY_OPERATION.get(kind)
-    clobbers = MIXED_CLOBBERS if kind == "mixed_multiply_high" else CLOBBERS
+    clobbers = register_clobbers(kind)
     if (contract is None or approved.plan.metadata.get('renderer_semantic_contract_id') != contract
             or c.implicit_clobbers!=clobbers
             or not c.cc_clobber or not approved.constraints.preserve_cc_clobber):return None
@@ -244,7 +288,15 @@ def recipe(approved):
     if not isinstance(order,tuple) or set(order)!={o.source_operand_index for o in inputs}:return None
     width=outputs[0].width_bits
     multiply = 'imul' if kind == 'signed_multiply_high' else 'mul'
-    if kind == 'mixed_multiply_high':
+    if kind in WORD_OPERATIONS:
+        if width != 64:
+            return None
+        text = '\n'.join((
+            'movl %k1, %%eax',
+            f'{WORD_OPERATIONS[kind]} %k2, %%eax',
+            'movslq %%eax, %0',
+        ))
+    elif kind == 'mixed_multiply_high':
         if width not in (32, 64):
             return None
         suffix, left, right, output, accumulator, high, scratch = (
