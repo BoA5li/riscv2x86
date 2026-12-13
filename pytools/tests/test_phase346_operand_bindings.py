@@ -26,8 +26,8 @@ def op(opcode, output, *inputs):
     return SimpleNamespace(opcode=opcode, output=output, inputs=list(inputs))
 
 
-def model(outputs, inputs, operations, widths, immediates=None):
-    registers = {"a0": 0, "a1": 1}
+def model(outputs, inputs, operations, widths, immediates=None, *, volatile=False):
+    registers = {f"a{i}": i for i in (0, 1) if i in widths}
     if 2 in widths and not immediates:
         registers["a2"] = 2
     facts = TranslationRuntimeFacts(
@@ -39,7 +39,7 @@ def model(outputs, inputs, operations, widths, immediates=None):
                           terminator_kind=None, raw_ops=operations)
     blocks, summary = from_lifted([ins])
     return build_source_semantic_model(
-        fragment=AsmFragment(outputs=outputs, inputs=inputs),
+        fragment=AsmFragment(outputs=outputs, inputs=inputs, isVolatile=volatile),
         blocks=blocks, cfg=CFGResult(ok=True), summary=summary, xlen=64, runtime_facts=facts,
     )
 
@@ -141,3 +141,74 @@ def test_register_compare_preserves_early_clobber(tmp_path):
     executable = tmp_path / "compare"
     subprocess.run(["cc", "-O2", str(program), "-o", str(executable)], check=True)
     subprocess.run([str(executable)], check=True)
+
+
+@pytest.mark.parametrize(("opcode", "instruction", "expected"), [
+    ("INT_ADD", "addq", 11), ("INT_SUB", "subq", 5),
+    ("INT_XOR", "xorq", 11), ("INT_MULT", "imulq", 24),
+    ("COPY", "movq", 3), ("NO_EFFECT", "nop", 8),
+    ("ADD_LITERAL", "addq", 11),
+])
+def test_scalar_effects_preserve_gnu_contract(tmp_path, opcode, instruction, expected):
+    def operand(constraint, expression, output=False, early=False):
+        return AsmOperand(
+            constraint=constraint, exprText=expression, isOutput=output, isEarlyClobber=early,
+            compilerType={
+                "schemaVersion": "riscv2x86.clang-operand-type.v1",
+                "canonicalType": "unsigned long", "widthBits": 64, "alignmentBytes": 8,
+                "isInteger": True, "isPointer": False, "isSigned": False,
+                "pointeeType": "", "pointeeWidthBits": 0, "pointeeAlignmentBytes": 0,
+                "pointeeIsInteger": False, "sideEffectFree": True, "modifiableLvalue": output,
+                "qualifiers": "", "pointeeQualifiers": "", "expressionRepeatable": True,
+            },
+        )
+
+    dst = node("register", 10, 8, "a0")
+    src = node("register", 11, 8, "a1")
+    outputs = [operand("=&r" if opcode == "COPY" else "+r", "out", True, opcode == "COPY")]
+    inputs = [operand("r", "value")]
+    widths = {0: 64, 1: 64}
+    expressions = {0: "out", 1: "value"}
+    if opcode == "NO_EFFECT":
+        outputs, inputs, widths, expressions = [], [], {}, {}
+        tmp = node("unique", 10, 1)
+        operations = [op("COPY", tmp, node("const", 0, 1)), op("COPY", tmp, tmp)]
+    elif opcode == "COPY":
+        operations = [op("COPY", dst, src)]
+    elif opcode == "ADD_LITERAL":
+        inputs, widths, expressions = [], {0: 64}, {0: "out"}
+        tmp = node("unique", 10, 8)
+        operations = [op("COPY", tmp, node("const", 3, 8)), op("INT_ADD", dst, dst, tmp)]
+    else:
+        operations = [op(opcode, dst, dst, src)]
+    source = model(outputs, inputs, operations, widths, volatile=True)
+    rendered = render(source, expressions)
+    assert instruction in rendered
+    assert "volatile" in rendered
+    if outputs:
+        assert f'"{outputs[0].constraint}"(out)' in rendered
+    program = tmp_path / "scalar.c"
+    program.write_text("int main(void) { unsigned long out = 8, value = 3; "
+                       + rendered + f"return out != {expected}; }}")
+    exe = tmp_path / "scalar"
+    subprocess.run(["cc", "-O2", str(program), "-o", str(exe)], check=True)
+    subprocess.run([str(exe)], check=True)
+
+
+def test_read_write_subtraction_rejects_unrepresentable_input_order():
+    dst = node("register", 10, 8, "a0")
+    src = node("register", 11, 8, "a1")
+    source = model(
+        [AsmOperand(constraint="+r", exprText="out", isOutput=True)],
+        [AsmOperand(constraint="r", exprText="value")],
+        [op("INT_SUB", dst, src, dst)], {0: 64, 1: 64},
+    )
+    assert source.value_operation is None
+
+
+def test_unbound_architectural_write_is_not_no_effect():
+    tmp = node("unique", 10, 8)
+    register = node("register", 10, 8, "a0")
+    source = model([], [], [op("COPY", tmp, node("const", 0, 8)),
+                            op("COPY", register, tmp)], {}, volatile=True)
+    assert source.value_operation is None

@@ -292,6 +292,12 @@ def _validate_renderer_operand_contract(candidate_plan, operands, target_operand
 
     outputs = [op for op in target_operands if op.role.name == "READ_WRITE"]
     inputs = [op for op in target_operands if op.role.name == "INPUT"]
+    if semantic_id == "x86.gnu-att.gpr.rw-immediate-binary.v1" and not inputs:
+        if (len(outputs) == 1 and outputs[0].required_width_bits in {32, 64}
+                and outputs[0].allowed_classes == frozenset({TargetOperandClass.GENERAL_REGISTER})
+                and outputs[0].tied_to_source_operand_index is None
+                and not outputs[0].requires_fixed_register):
+            return None
     if len(outputs) != 1 or len(inputs) != 1:
         return _fail(candidate_plan, "X86_INLINE_ASM_OPERAND_CONTRACT_MISMATCH", {
             "renderer_semantic_contract_id": semantic_id,
@@ -477,9 +483,22 @@ def derive_x86_gnu_inline_asm_constraints(source_model: SourceSemanticModel, can
                 "renderer_semantic_contract_id": str(semantic_id),
                 "expected": "proven_immediate_shift_count",
             })
+    if ".gpr.rw-" in semantic_id:
+        value = source_model.value_operation
+        register_inputs = tuple(item.source_operand_index for item in source_model.operands.operands
+                                if item.access is SourceOperandAccess.INPUT
+                                and item.kind is not SourceOperandKind.IMMEDIATE)
+        if (value is None or value.input_operand_indexes != (value.result_operand_index, *register_inputs)
+                or value.kind not in {SourceValueOperationKind.UNSIGNED_ADD, SourceValueOperationKind.UNSIGNED_SUB,
+                                      SourceValueOperationKind.BIT_AND, SourceValueOperationKind.BIT_OR,
+                                      SourceValueOperationKind.BIT_XOR}):
+            return _fail(candidate_plan, "X86_INLINE_ASM_OPERAND_CONTRACT_MISMATCH")
+        if semantic_id.endswith("rw-immediate-binary.v1") and value.immediate_value is None:
+            return _fail(candidate_plan, "X86_INLINE_ASM_OPERAND_CONTRACT_MISMATCH")
     if (source_model.value_operation is not None and
           source_model.value_operation.immediate_value is not None and
-          not sequence_route and not immediate_route and not immediate_shift_route and not program_route and not comparison_route):
+          not sequence_route and not immediate_route and not immediate_shift_route and not program_route and not comparison_route
+          and not semantic_id.endswith("rw-immediate-binary.v1")):
         return _fail(candidate_plan, "X86_INLINE_ASM_OPERAND_CONTRACT_MISMATCH", {
             "renderer_semantic_contract_id": str(semantic_id),
             "expected": "dedicated_immediate_contract",

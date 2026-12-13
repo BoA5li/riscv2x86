@@ -3210,6 +3210,7 @@ class SourceOperationKind(str, Enum):
 class SourceValueOperationKind(str, Enum):
     """Operations explicitly admitted to the Phase 6C-2 C subset."""
     COPY = "copy"
+    NO_EFFECT = "no_effect"
     INTEGER_LITERAL = "integer_literal"
     BIT_NOT = "bit_not"
     BIT_AND = "bit_and"
@@ -3580,7 +3581,7 @@ class SourceValueOperationModel:
     """Exact source-proven pure value operation consumed by Phase 6C-2."""
     kind: SourceValueOperationKind
     input_operand_indexes: Tuple[int, ...]
-    result_operand_index: int
+    result_operand_index: int | None
     complete: bool
     # A canonical p-code constant, normalized to the source operation width.
     # It is not a GNU asm operand and therefore has no source operand index.
@@ -3601,6 +3602,10 @@ class SourceValueOperationModel:
             raise TypeError("kind must be SourceValueOperationKind")
         if not isinstance(self.complete, bool):
             raise TypeError("complete must be bool")
+        if self.kind is SourceValueOperationKind.NO_EFFECT:
+            if self.result_operand_index is not None or self.input_operand_indexes or self.immediate_value is not None:
+                raise ValueError("no-effect operation cannot have operands")
+            return
         if isinstance(self.result_operand_index, bool) or not isinstance(self.result_operand_index, int) or self.result_operand_index < 0:
             raise TypeError("result_operand_index must be a non-negative int")
         if (not self.input_operand_indexes and self.kind is not SourceValueOperationKind.INTEGER_LITERAL
@@ -5901,7 +5906,35 @@ def _build_value_operation_model(
         item for item in blocks[0].ops
         if getattr(item, "opcode", "").upper() != "IMARK"
     ]
+    bindings = {item.source_operand_index: item for item in operands.operands}
+    registers = {canonicalize_riscv_register_name(name): index
+                 for name, index in runtime_status.rv_to_operand_index.items()}
+    if not bindings and not registers and canonical_ops:
+        # Admit only closed, width-preserving temporary definitions.
+        defined = set()
+        for item in canonical_ops:
+            out = item.output
+            if (item.opcode != "COPY" or out is None or out.kind is not VarKind.UNIQUE
+                    or len(item.inputs) != 1 or out.size != item.inputs[0].size
+                    or (item.inputs[0].kind is not VarKind.CONST and item.inputs[0] not in defined)):
+                break
+            defined.add(out)
+        else:
+            return SourceValueOperationModel(SourceValueOperationKind.NO_EFFECT, (), None, True)
+    if len(canonical_ops) == 1 and canonical_ops[0].opcode == "COPY":
+        copy = canonical_ops[0]
+        if (copy.output is not None and copy.output.kind is VarKind.REG
+                and len(copy.inputs) == 1 and copy.inputs[0].kind is VarKind.REG):
+            dst = registers.get(canonicalize_riscv_register_name(copy.output.name))
+            src = registers.get(canonicalize_riscv_register_name(copy.inputs[0].name))
+            if (dst != src and set(bindings) == {dst, src}
+                    and bindings[dst].access is SourceOperandAccess.OUTPUT
+                    and bindings[src].access is SourceOperandAccess.INPUT
+                    and bindings[dst].width_bits == bindings[src].width_bits == copy.output.size * 8
+                    and copy.output.size == copy.inputs[0].size):
+                return SourceValueOperationModel(SourceValueOperationKind.COPY, (src,), dst, True)
     value_kind_by_opcode = {
+        "INT_MULT": SourceValueOperationKind.UNSIGNED_MUL,
         "INT_ADD": SourceValueOperationKind.UNSIGNED_ADD,
         "INT_SUB": SourceValueOperationKind.UNSIGNED_SUB,
         "INT_AND": SourceValueOperationKind.BIT_AND,
@@ -6005,7 +6038,7 @@ def _build_value_operation_model(
     result = by_index.get(result_index)
     if (
         result is None
-        or result.access is not SourceOperandAccess.OUTPUT
+        or result.access not in {SourceOperandAccess.OUTPUT, SourceOperandAccess.READ_WRITE}
         or result.width_bits not in {32, 64}
     ):
         return None
@@ -6076,8 +6109,23 @@ def _build_value_operation_model(
     if constants and len(input_indexes) != 1:
         return None
     inputs = tuple(by_index.get(item) for item in input_indexes)
-    if any(item is None or item.access is not SourceOperandAccess.INPUT
-           or item.width_bits != result.width_bits for item in inputs):
+    read_write = result.access is SourceOperandAccess.READ_WRITE
+    if kind is SourceValueOperationKind.UNSIGNED_MUL and not read_write:
+        return None
+    if read_write and (
+            op.output.kind is not VarKind.REG or operand_index(op.output) != result_index
+            or op.output.size * 8 != result.width_bits
+            or any(copy.output.kind is not VarKind.UNIQUE or copy.inputs[0].kind is not VarKind.CONST
+                   or copy.output not in op.inputs or canonical_ops.index(copy) >= canonical_ops.index(op)
+                   for copy in copy_ops)
+            or any(value.kind is VarKind.REG and value.size * 8 != result.width_bits for value in op.inputs)):
+        return None
+    if (read_write and (not result.read_before_write or input_indexes[0] != result_index)
+            or not read_write and result_index in input_indexes):
+        return None
+    if any(item is None or item.access is not (
+            SourceOperandAccess.READ_WRITE if index == result_index else SourceOperandAccess.INPUT)
+           or item.width_bits != result.width_bits for index, item in zip(input_indexes, inputs)):
         return None
 
     immediate_value: int | None = None

@@ -29,6 +29,9 @@ CONTRACT_BY_OPERATION = {
     'signed_multiply_high': SIGNED_CONTRACT,
     'mixed_multiply_high': MIXED_CONTRACT,
     'integer_literal': LITERAL_CONTRACT,
+    'copy': 'x86.gnu-att.gpr.scalar-effects.v1',
+    'unsigned_mul': 'x86.gnu-att.gpr.scalar-effects.v1',
+    'no_effect': 'x86.gnu-att.gpr.scalar-effects.v1',
     **dict.fromkeys(WORD_OPERATIONS, WORD_CONTRACT),
     **dict.fromkeys(division_target.KINDS, division_target.CONTRACT),
 }
@@ -37,7 +40,7 @@ MIXED_CLOBBERS = (*CLOBBERS, 'rcx')
 
 
 def register_clobbers(kind, immediate=None):
-    if kind == "integer_literal":
+    if kind in {"integer_literal", "copy", "unsigned_mul", "no_effect"}:
         return ()
     if kind in division_target.KINDS:
         return division_target.clobbers(kind)
@@ -63,7 +66,7 @@ def applicability_failures(model):
         return ('value_operation_missing',)
     kind = operation.kind.value
     immediate = operation.immediate_value
-    expected_inputs = 2
+    expected_inputs = {"copy": 1, "no_effect": 0}.get(kind, 2)
     valid_immediate = immediate is None
     expected_mask = 31 if kind in WORD_SHIFTS and immediate is None else None
     if immediate is not None:
@@ -121,11 +124,17 @@ def applicability_failures(model):
             or by_index[index].tied_to_source_operand_index is not None
             for index in immediate_slots):
         failures.append('compiler_immediate_binding_mismatch')
+    if kind == "no_effect":
+        if by_index or operation.result_operand_index is not None or not model.shell.is_volatile:
+            failures.append("operand_free_volatile_contract_required")
+        return tuple(failures)
     order = (operation.result_operand_index, *operation.input_operand_indexes)
     result_reads_input = operation.result_operand_index in operation.input_operand_indexes
     if (len(set(operation.input_operand_indexes)) != expected_inputs
             or set(order) != set(by_index) - immediate_slots):
         return (*failures, 'operand_index_binding_mismatch')
+    if kind == 'unsigned_mul' and (not result_reads_input or operation.input_operand_indexes[0] != order[0]):
+        failures.append('multiply_requires_read_write_left_operand')
     width = by_index[order[0]].width_bits
     allowed_widths = (64,) if operation.kind.value in WORD_OPERATIONS or operation.kind.value in division_target.KINDS else (32, 64)
     if width not in allowed_widths or model.xlen != width:
@@ -234,12 +243,13 @@ def derive(s,plan,env):
             frozenset({Class.IMMEDIATE if immediate_input else Class.GENERAL_REGISTER}),o.tied_to_source_operand_index,
             o.early_clobber,o.width_bits,o.signedness,False,None,'i' if immediate_input else 'r'))
     clobbers = register_clobbers(s.value_operation.kind.value, s.value_operation.immediate_value)
-    contract=X86GnuInlineAsmContract(tuple(operands),s.shell.is_volatile,True,'x86:gpr_inline_asm',
+    cc = s.shell.has_cc_clobber or s.value_operation.kind.value not in {"copy", "no_effect"}
+    contract=X86GnuInlineAsmContract(tuple(operands),s.shell.is_volatile,cc,'x86:gpr_inline_asm',
         s.value_operation.kind,immediate_value=s.value_operation.immediate_value,implicit_clobbers=clobbers,operand_relation_identity=s.operand_relation_identity,
         allowed_operand_permutations=s.operand_permutations)
     return R.succeeded(TargetConstraintModel(plan_id=plan.plan_id,environment=env,
         operand_constraints=tuple(target),x86_gnu_inline_asm_contract=contract,
-        preserve_volatile=s.shell.is_volatile,preserve_cc_clobber=True))
+        preserve_volatile=s.shell.is_volatile,preserve_cc_clobber=cc))
 
 
 @lru_cache(maxsize=4)
@@ -343,8 +353,12 @@ def prove(r):
     if not expected.success or expected.constraints!=r.constraints:
         return reject(r,E.PLAN_CONTRACT_MISSING)
     kind = s.value_operation.kind.value
-    width = s.operands.operands[0].width_bits
-    if kind == "integer_literal":
+    width = s.xlen
+    if kind in {"copy", "no_effect", "unsigned_mul"}:
+        # MOV copies the entire carrier; NOP leaves it untouched. Signed
+        # IMUL and unsigned multiplication have identical low carrier bits.
+        proven = width in {32, 64}
+    elif kind == "integer_literal":
         # The bound literal maps directly to the width-matched MOV immediate.
         proven = 0 <= s.value_operation.immediate_value < (1 << width)
     elif kind in division_target.KINDS:
@@ -369,13 +383,18 @@ def recipe(approved):
     clobbers = register_clobbers(kind, immediate)
     if (contract is None or approved.plan.metadata.get('renderer_semantic_contract_id') != contract
             or c.implicit_clobbers!=clobbers
-            or not c.cc_clobber or not approved.constraints.preserve_cc_clobber):return None
+            or c.cc_clobber != approved.constraints.preserve_cc_clobber
+            or (kind not in {"copy", "no_effect"} and not c.cc_clobber)):return None
     outputs = [o for o in c.operands if o.role.value in {'output', 'read_write'}]
     inputs = [o for o in c.operands if o.role.value in {'input', 'read_write'} and not o.immediate]
     immediate_slots = tuple(o.source_operand_index for o in c.operands if o.immediate)
     if immediate_slots and (len(immediate_slots) != 1 or immediate is None or kind not in WORD_OPERATIONS):
         return None
-    input_count = 0 if kind == "integer_literal" else (2 if immediate is None else 1)
+    if kind == "no_effect":
+        if outputs or inputs or immediate_slots or immediate is not None or not c.volatile:
+            return None
+        return RendererContractKind.GNU_INLINE_ASM, GnuInlineAsmRecipe("nop", (), ())
+    input_count = 0 if kind == "integer_literal" else (1 if kind == "copy" or immediate is not None else 2)
     if len(outputs) != 1 or len(inputs) != input_count:return None
     # Bind the semantic input order explicitly; source slots need not be read
     # in numerical order in canonical p-code.
@@ -391,7 +410,19 @@ def recipe(approved):
         return None
     width=outputs[0].width_bits
     multiply = 'imul' if kind == 'signed_multiply_high' else 'mul'
-    if kind == "integer_literal":
+    if kind in {"copy", "unsigned_mul"}:
+        if width not in {32, 64} or immediate is not None:
+            return None
+        suffix = "q" if width == 64 else "l"
+        view = "" if width == 64 else "k"
+        if kind == "copy":
+            text = f"mov{suffix} %{view}{input_slots[0]}, %{view}0"
+        else:
+            left, right = input_slots
+            if left != 0 or right == 0:
+                return None
+            text = f"imul{suffix} %{view}{right}, %{view}0"
+    elif kind == "integer_literal":
         if width not in (32, 64) or type(immediate) is not int or not 0 <= immediate < (1 << width):
             return None
         target = "movabsq" if width == 64 else "movl"

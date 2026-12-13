@@ -1214,7 +1214,7 @@ def _generate_register_only_candidates(
             # existing exact shapes.
             if variant == "out-gpr-immediate" and immediate_value is None:
                 continue
-            if variant != "out-gpr-immediate" and immediate_value is not None:
+            if variant not in {"out-gpr-immediate", "rw-immediate"} and immediate_value is not None:
                 continue
             candidates.append(
                 _plan(

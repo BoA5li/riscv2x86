@@ -408,20 +408,24 @@ def _gpr_rw_binary_recipe(
         return None
     outputs = [x for x in c.operand_constraints if x.role is TargetOperandRole.READ_WRITE]
     inputs = [x for x in c.operand_constraints if x.role is TargetOperandRole.INPUT]
-    if len(outputs) != 1 or len(inputs) != 1 or outputs[0].required_width_bits not in {32, 64}:
+    if len(outputs) != 1 or outputs[0].required_width_bits not in {32, 64}:
         return None
-    output, input_ = outputs[0], inputs[0]
-    if inputs[0].required_width_bits != outputs[0].required_width_bits:
+    encoded = input_class is TargetOperandClass.IMMEDIATE and not inputs
+    if not encoded and len(inputs) != 1:
+        return None
+    output = outputs[0]
+    input_ = None if encoded else inputs[0]
+    if input_ is not None and input_.required_width_bits != output.required_width_bits:
         return None
     if TargetOperandClass.GENERAL_REGISTER not in output.allowed_classes:
         return None
-    if input_class not in input_.allowed_classes:
+    if input_ is not None and input_class not in input_.allowed_classes:
         return None
     if output.early_clobber is not output_early_clobber:
         return None
-    if input_.early_clobber or output.tied_to_source_operand_index is not None or input_.tied_to_source_operand_index is not None:
+    if output.tied_to_source_operand_index is not None or (input_ is not None and (input_.early_clobber or input_.tied_to_source_operand_index is not None)):
         return None
-    if output.requires_fixed_register or input_.requires_fixed_register:
+    if output.requires_fixed_register or (input_ is not None and input_.requires_fixed_register):
         return None
     suffix = "l" if output.required_width_bits == 32 else "q"
     opcode = {
@@ -429,10 +433,13 @@ def _gpr_rw_binary_recipe(
         SourceValueOperationKind.BIT_AND:"and", SourceValueOperationKind.BIT_OR:"or",
         SourceValueOperationKind.BIT_XOR:"xor",
     }[contract.value_operation_kind]
+    if encoded and (contract.immediate_value is None or not -(1 << 31) <= contract.immediate_value < (1 << 31)):
+        return None
+    rhs = f"${contract.immediate_value}" if encoded else "%1"
     return (RendererContractKind.GNU_INLINE_ASM, GnuInlineAsmRecipe(
-        template=f"{opcode}{suffix} %1, %0",
+        template=f"{opcode}{suffix} {rhs}, %0",
         output_operand_indexes=(output.source_operand_index,),
-        input_operand_indexes=(input_.source_operand_index,),
+        input_operand_indexes=() if encoded else (input_.source_operand_index,),
     ))
 
 
@@ -1333,6 +1340,10 @@ GPR_INTEGER_RENDERER_CONTRACT_REGISTRY = RendererContractRegistry(
             TargetLoweringKind.X86_GNU_INLINE_ASM,"x86.gnu-att.gpr.mixed-multiply-high.u32-u64",
             _wide_integer_recipe,
             "x86_gnu_inline_asm_contract",frozenset({"x86:gpr_inline_asm"})),
+        RegisteredRendererContract("x86.gnu-att.gpr.scalar-effects.v1",
+            TargetLoweringKind.X86_GNU_INLINE_ASM, "x86.gnu-att.gpr.scalar-effects",
+            _wide_integer_recipe,
+            "x86_gnu_inline_asm_contract", frozenset({"x86:gpr_inline_asm"})),
         RegisteredRendererContract("x86.gnu-att.gpr.word-binary-sign-extend.u64.v1",
             TargetLoweringKind.X86_GNU_INLINE_ASM,"x86.gnu-att.gpr.word-binary-sign-extend.u64",
             _wide_integer_recipe,
