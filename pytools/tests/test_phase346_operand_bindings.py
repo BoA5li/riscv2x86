@@ -1,0 +1,121 @@
+import subprocess
+from types import SimpleNamespace
+
+import pytest
+
+from riscv2x86_py.candidate_plans import generate_candidate_plans
+from riscv2x86_py.cfg import CFGResult
+from riscv2x86_py.pcode_ir import from_lifted
+from riscv2x86_py.phase6c_constraints import TargetEnvironment, derive_target_constraints
+from riscv2x86_py.phase6d_common import CompilerCapabilityModel, TargetSemanticCatalog, run_semantic_proof_gate
+from riscv2x86_py.phase6e_selection import ApprovedTargetLoweringPlan, SelectionTier
+from riscv2x86_py.phase6f_contract_registry import GPR_INTEGER_RENDERER_CONTRACT_REGISTRY
+from riscv2x86_py.phase6f_renderer import Phase6FRenderRequest, RendererContext, render_approved_target_lowering
+from riscv2x86_py.runtime_facts import (
+    TranslationRuntimeFacts, translation_runtime_facts_to_dict, translation_runtime_facts_from_dict,
+)
+from riscv2x86_py.schema import AsmFragment, AsmOperand
+from riscv2x86_py.source_model import build_source_semantic_model
+
+
+def node(space, offset, size, name=""):
+    return SimpleNamespace(space=space, offset=offset, size=size, name=name)
+
+
+def op(opcode, output, *inputs):
+    return SimpleNamespace(opcode=opcode, output=output, inputs=list(inputs))
+
+
+def model(outputs, inputs, operations, widths, immediates=None):
+    facts = TranslationRuntimeFacts(
+        rv_to_operand_index={"a0": 0, "a1": 1}, operand_width_bits=widths,
+        immediate_operands=immediates or {},
+    )
+    facts = translation_runtime_facts_from_dict(translation_runtime_facts_to_dict(facts))
+    ins = SimpleNamespace(addr=0, size=4, asm_mnem="", asm_body="",
+                          terminator_kind=None, raw_ops=operations)
+    blocks, summary = from_lifted([ins])
+    return build_source_semantic_model(
+        fragment=AsmFragment(outputs=outputs, inputs=inputs),
+        blocks=blocks, cfg=CFGResult(ok=True), summary=summary, xlen=64, runtime_facts=facts,
+    )
+
+
+def render(source, expressions):
+    env = TargetEnvironment.fixed_sysv_amd64_gnu_att(available_features={"x86:gpr_inline_asm"})
+    for plan in generate_candidate_plans(source):
+        derived = derive_target_constraints(source_model=source, candidate_plan=plan, target_environment=env)
+        if not derived.success:
+            continue
+        proof = run_semantic_proof_gate(
+            source_model=source, preservation_decision=source.preservation, candidate_plan=plan,
+            constraints=derived.constraints, target_environment=env,
+            target_semantic_catalog=TargetSemanticCatalog(
+                frozenset({plan.kind}), frozenset({plan.metadata["renderer_semantic_contract_id"]}), "operand-test"),
+            compiler_capabilities=CompilerCapabilityModel(True, False),
+        )
+        assert proof.approved, proof
+        approval = ApprovedTargetLoweringPlan(
+            plan, derived.constraints, proof, proof.evidence.source_model_id,
+            proof.evidence.preservation_decision_id, proof.evidence.target_environment_id,
+            "test", "1", SelectionTier.X86_INLINE_ASM,
+        )
+        renderer = GPR_INTEGER_RENDERER_CONTRACT_REGISTRY.resolve(approval)
+        return render_approved_target_lowering(Phase6FRenderRequest(
+            approval, env, RendererContext({plan.plan_id: renderer}, expressions),
+        )).emitted_text
+    pytest.fail("No plan satisfied the target constraints")
+
+
+def test_compiler_immediate_is_joined_to_decoded_compare_bits(tmp_path):
+    result = node("register", 10, 8, "a0")
+    left = node("register", 11, 8, "a1")
+    right = node("unique", 80, 8)
+    boolean = node("unique", 88, 1)
+    operations = [
+        op("COPY", right, node("const", (1 << 64) - 1, 8)),
+        op("INT_LESS", boolean, left, right),
+        op("INT_ZEXT", result, boolean),
+    ]
+    outputs = [AsmOperand(constraint="=r", exprText="out", isOutput=True)]
+    inputs = [AsmOperand(constraint="r", exprText="value"), AsmOperand(constraint="i", exprText="-1")]
+    source = model(outputs, inputs, operations, {0: 64, 1: 64, 2: 32}, {2: -1})
+    assert source.operands.complete
+    assert source.value_operation.immediate_value == -1
+    rendered = render(source, {0: "out", 1: "value", 2: "-1"})
+    assert "cmpq $-1, %1" in rendered
+    program = tmp_path / "comparison.c"
+    program.write_text("int main(void) { unsigned long value = 0, out; "
+                       + rendered + "return out != 1; }")
+    executable = tmp_path / "comparison"
+    subprocess.run(["cc", "-O2", str(program), "-o", str(executable)], check=True)
+    subprocess.run([str(executable)], check=True)
+    mismatched = model(outputs, inputs, operations, {0: 64, 1: 64, 2: 32}, {2: 7})
+    assert not mismatched.operands.complete
+
+
+def test_typed_memory_output_preserves_lvalue_and_width(tmp_path):
+    obj = {
+        "schemaVersion": "riscv2x86.clang-operand-type.v1",
+        "canonicalType": "unsigned char", "widthBits": 8, "alignmentBytes": 1,
+        "isInteger": True, "isPointer": False, "isSigned": False,
+        "pointeeType": "", "pointeeWidthBits": 0, "pointeeAlignmentBytes": 0,
+        "pointeeIsInteger": False, "sideEffectFree": True, "modifiableLvalue": True,
+        "qualifiers": "", "pointeeQualifiers": "", "expressionRepeatable": False,
+    }
+    outputs = [AsmOperand(constraint="=m", exprText="obj[0]", isOutput=True, compilerType=obj)]
+    inputs = [AsmOperand(constraint="r", exprText="value")]
+    operations = [op("STORE", None, node("const", 0, 8), node("register", 10, 8, "a0"),
+                     node("register", 11, 1, "a1"))]
+    source = model(outputs, inputs, operations, {0: 8, 1: 64})
+    assert source.operands.complete
+    rendered = render(source, {0: "obj[0]", 1: "value"})
+    assert rendered == (
+        '__asm__ ("movb %b1, %0" : "=m"(obj[0]) : "r"(value) : );'
+    )
+    program = tmp_path / "store.c"
+    program.write_text("int main(void) { unsigned char obj[1]; unsigned long value = 0x1234; "
+                       + rendered + "return obj[0] != 0x34; }")
+    executable = tmp_path / "store"
+    subprocess.run(["cc", "-O2", str(program), "-o", str(executable)], check=True)
+    subprocess.run([str(executable)], check=True)

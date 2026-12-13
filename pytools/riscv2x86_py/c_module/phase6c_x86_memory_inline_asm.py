@@ -37,6 +37,7 @@ class X86MemoryInlineAsmContract:
     address_displacement_bytes: int | None = None
     carrier_width_bits: int | None = None
     value_projection: str = ""
+    direct_lvalue: bool = False
 
 
 from ..memory_contracts import LOAD_ROLES, STORE_WIDTHS
@@ -82,11 +83,21 @@ def derive_x86_memory_inline_asm_constraints(source_model: SourceSemanticModel, 
     if source_model.operation.kind is not expected_kind:
         return _fail(candidate_plan, "X86_MEMORY_ASM_SOURCE_INCOMPLETE", {"expected_operation": expected_kind.value})
 
-    address = [item for item in source_model.operands.operands if item.kind is SourceOperandKind.ADDRESS]
+    address = [item for item in source_model.operands.operands if item.kind in {SourceOperandKind.ADDRESS, SourceOperandKind.MEMORY}]
     if len(address) != 1 or address[0].address is None or not address[0].address.provenance_known:
         return _fail(candidate_plan, "X86_MEMORY_ASM_ADDRESS_BINDING_MISSING")
     address = address[0]
     displacement = address.address.byte_offset
+    direct_lvalue = address.kind is SourceOperandKind.MEMORY
+    memory_output = direct_lvalue and expected_kind is SourceOperationKind.STORE
+    barrier = source_model.shell.has_memory_clobber or not direct_lvalue
+    if direct_lvalue and (
+            displacement != 0 or address.width_bits != width
+            or address.access is not (SourceOperandAccess.OUTPUT if memory_output else SourceOperandAccess.INPUT)
+            or (memory_output and (address.lvalue is None or not address.lvalue.is_modifiable))
+            or (not memory_output and address.expression is None)):
+        return _fail(candidate_plan, "X86_MEMORY_ASM_ADDRESS_BINDING_MISSING")
+
     expects_displacement = "gpr-address-disp32" in str(semantic_id)
     if (not isinstance(displacement, int) or isinstance(displacement, bool) or
             not -(1 << 31) <= displacement < (1 << 31) or
@@ -96,9 +107,9 @@ def derive_x86_memory_inline_asm_constraints(source_model: SourceSemanticModel, 
     if address.early_clobber or address.tied_to_source_operand_index is not None:
         return _fail(candidate_plan, "X86_MEMORY_ASM_ADDRESS_BINDING_MISSING")
     if expected_kind is SourceOperationKind.LOAD:
-        values = [item for item in source_model.operands.operands if item.access is SourceOperandAccess.OUTPUT]
+        values = [item for item in source_model.operands.operands if item is not address and item.access is SourceOperandAccess.OUTPUT]
     else:
-        values = [item for item in source_model.operands.operands if item.access is SourceOperandAccess.INPUT]
+        values = [item for item in source_model.operands.operands if item is not address and item.access is SourceOperandAccess.INPUT]
     if len(source_model.operands.operands) != 2 or len(values) != 1:
         return _fail(candidate_plan, "X86_MEMORY_ASM_ADDRESS_BINDING_MISSING")
     value = values[0]
@@ -113,8 +124,8 @@ def derive_x86_memory_inline_asm_constraints(source_model: SourceSemanticModel, 
     target_operands = [
         TargetOperandConstraint(
             source_operand_index=address.source_operand_index,
-            role=TargetOperandRole.INPUT,
-            allowed_classes=frozenset({TargetOperandClass.GENERAL_REGISTER}),
+            role=TargetOperandRole.OUTPUT if memory_output else TargetOperandRole.INPUT,
+            allowed_classes=frozenset({TargetOperandClass.MEMORY if direct_lvalue else TargetOperandClass.GENERAL_REGISTER}),
             required_width_bits=address.width_bits,
             required_signedness=address.signedness,
         ),
@@ -128,7 +139,8 @@ def derive_x86_memory_inline_asm_constraints(source_model: SourceSemanticModel, 
     ]
     contract = X86MemoryInlineAsmContract(
         operands=(X86MemoryOperandContract(address.source_operand_index, "address", address.address.alignment_bytes, "precise"),),
-        memory_clobber=True, compiler_barrier=True,
+        memory_clobber=barrier, compiler_barrier=barrier,
+        direct_lvalue=direct_lvalue,
         volatile=source_model.shell.is_volatile,
         semantic_contract_id=semantic_id,
         operation_kind=expected_kind.value,
@@ -140,8 +152,8 @@ def derive_x86_memory_inline_asm_constraints(source_model: SourceSemanticModel, 
         address_displacement_bytes=displacement,
     )
     memory = TargetMemoryConstraint(
-        requires_memory_clobber=True,
-        requires_compiler_barrier=True,
+        requires_memory_clobber=barrier,
+        requires_compiler_barrier=barrier,
         required_alignment_bytes=address.address.alignment_bytes,
     )
     return TargetConstraintDerivationResult.succeeded(TargetConstraintModel(

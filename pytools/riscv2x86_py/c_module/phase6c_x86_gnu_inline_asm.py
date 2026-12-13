@@ -158,7 +158,8 @@ def _validate_renderer_operand_contract(candidate_plan, operands, target_operand
 
     if semantic_id == "x86.gnu-att.gpr.out-gpr-immediate-shift.u32-u64.v1":
         outputs = [op for op in target_operands if op.role.name == "OUTPUT"]
-        inputs = [op for op in target_operands if op.role.name == "INPUT"]
+        inputs = [op for op in target_operands if op.role.name == "INPUT"
+                  and TargetOperandClass.IMMEDIATE not in op.allowed_classes]
         if (len(outputs) != 1 or len(inputs) != 1 or not outputs[0].early_clobber or
                 outputs[0].required_width_bits not in {32, 64} or
                 any(item.required_width_bits != outputs[0].required_width_bits or
@@ -177,9 +178,10 @@ def _validate_renderer_operand_contract(candidate_plan, operands, target_operand
         inputs = [op for op in target_operands if op.role.name == "INPUT"]
         if (len(outputs) != 1 or len(inputs) != 2 or outputs[0].early_clobber or
                 outputs[0].required_width_bits not in {32, 64} or
-                any(item.required_width_bits != outputs[0].required_width_bits or
-                    item.early_clobber or item.requires_fixed_register or
-                    TargetOperandClass.GENERAL_REGISTER not in item.allowed_classes
+                any(item.early_clobber or item.requires_fixed_register or
+                    (TargetOperandClass.IMMEDIATE not in item.allowed_classes and
+                     (item.required_width_bits != outputs[0].required_width_bits or
+                      TargetOperandClass.GENERAL_REGISTER not in item.allowed_classes))
                     for item in (*outputs, *inputs))):
             return _fail(candidate_plan, "X86_INLINE_ASM_OPERAND_CONTRACT_MISMATCH", {
                 "renderer_semantic_contract_id": semantic_id,
@@ -258,6 +260,8 @@ def _validate_renderer_operand_contract(candidate_plan, operands, target_operand
     }:
         outputs = [op for op in target_operands if op.role.name == "OUTPUT"]
         inputs = [op for op in target_operands if op.role.name == "INPUT"]
+        if semantic_id.endswith("immediate-binary.v1"):
+            inputs = [item for item in inputs if TargetOperandClass.IMMEDIATE not in item.allowed_classes]
         expected_input_count = 1 if semantic_id.endswith("immediate-binary.v1") else 2
         if len(outputs) != 1 or len(inputs) != expected_input_count:
             return _fail(candidate_plan, "X86_INLINE_ASM_OPERAND_CONTRACT_MISMATCH", {
@@ -422,7 +426,7 @@ def derive_x86_gnu_inline_asm_constraints(source_model: SourceSemanticModel, can
             })
     if comparison_route:
         value = source_model.value_operation
-        if (value is None or value.immediate_value is not None or value.kind not in {
+        if (value is None or value.kind not in {
                 SourceValueOperationKind.SIGNED_LESS,
                 SourceValueOperationKind.UNSIGNED_LESS,
                 SourceValueOperationKind.SIGNED_LESS_EQUAL,
@@ -475,7 +479,7 @@ def derive_x86_gnu_inline_asm_constraints(source_model: SourceSemanticModel, can
             })
     if (source_model.value_operation is not None and
           source_model.value_operation.immediate_value is not None and
-          not sequence_route and not immediate_route and not immediate_shift_route and not program_route):
+          not sequence_route and not immediate_route and not immediate_shift_route and not program_route and not comparison_route):
         return _fail(candidate_plan, "X86_INLINE_ASM_OPERAND_CONTRACT_MISMATCH", {
             "renderer_semantic_contract_id": str(semantic_id),
             "expected": "dedicated_immediate_contract",

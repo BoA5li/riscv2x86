@@ -3423,6 +3423,7 @@ class SourceOperandBinding:
     expression: Optional[SourceExpressionBinding]
     lvalue: Optional[SourceLvalueBinding]
     address: Optional[SourceAddressBinding]
+    compiler_immediate_value: int | None = None
     compiler_integer_type_complete: bool = False
     compiler_expression_evaluation_complete: bool = False
 
@@ -4230,6 +4231,21 @@ def _build_operand_model(
     # These three adapters are the only project-specific points that need
     # to be wired to TranslationRuntimeFacts.
     authoritative_bindings = _runtime_operand_bindings(runtime_facts)
+    # The assembler records the compiler-evaluated slot at substitution time.
+    # Require a unique single-instruction constant domain before using it.
+    instructions = [instruction for block in blocks for instruction in block.instructions]
+    if len(instructions) == 1 and len(runtime_facts.immediate_operands) == 1:
+        index, value = next(iter(runtime_facts.immediate_operands.items()))
+        if (0 <= index < len(shell.all_operands) and index not in authoritative_bindings
+                and not shell.all_operands[index].is_output
+                and shell.all_operands[index].constraint in {"i", "n"}
+                and any(node.kind is VarKind.CONST and 0 < node.size <= 8
+                        and node.offset % (1 << (8 * node.size)) ==
+                            value % (1 << (8 * node.size))
+                        for op in instructions[0].ops if op.opcode != "IMARK"
+                        for node in op.inputs)):
+            authoritative_bindings[index] = value
+
     from .gnu_operand_contract import parse_riscv_operand
     for index, output in getattr(runtime_facts, "matched_input_outputs", {}).items():
         if not (0 <= output < len(shell.outputs) <= index < len(shell.all_operands)):
@@ -4245,14 +4261,14 @@ def _build_operand_model(
                 and target.access == "output" and target.early_clobber is False):
             authoritative_bindings[index] = authoritative_bindings[output]
     authoritative_widths = _runtime_operand_widths(runtime_facts)
+    memory_offsets = _memory_address_operand_offsets(blocks=blocks, runtime_facts=runtime_facts)
+    direct_memory = _direct_memory_lvalue(blocks, runtime_facts, shell, memory_offsets)
     authoritative_semantics = _runtime_operand_semantics(
         runtime_facts,
         shell=shell,
         authoritative_bindings=authoritative_bindings,
-        memory_address_operand_offsets=_memory_address_operand_offsets(
-            blocks=blocks,
-            runtime_facts=runtime_facts,
-        ),
+        memory_address_operand_offsets=memory_offsets,
+        direct_memory_lvalue=direct_memory,
     )
 
     missing_codes: list[str] = []
@@ -4325,6 +4341,8 @@ def _build_operand_model(
                 expression=semantic.expression,
                 lvalue=semantic.lvalue,
                 address=semantic.address,
+                compiler_immediate_value=(runtime_facts.immediate_operands.get(source_operand_index)
+                                          if semantic.kind is SourceOperandKind.IMMEDIATE else None),
                 compiler_integer_type_complete=bool(
                     shell.all_operands[source_operand_index].compiler_type
                     and shell.all_operands[source_operand_index].compiler_type.is_integer
@@ -4557,12 +4575,38 @@ def _runtime_operand_widths(
 
     return result
 
+def _direct_memory_lvalue(blocks, runtime_facts, shell, offsets):
+    """Join a compiler memory slot to a decoded, exact-object access."""
+    from .memory_access_semantics import decoded_access
+
+    if len(offsets) != 1 or sum(len(block.instructions) for block in blocks) != 1:
+        return None
+    index, offset = next(iter(offsets.items()))
+    if offset != 0 or not 0 <= index < len(shell.all_operands):
+        return None
+    operand = shell.all_operands[index]
+    compiler_type = operand.compiler_type
+    expected_constraint = "=m" if operand.is_output else "m"
+    if (operand.constraint != expected_constraint or compiler_type is None
+            or not compiler_type.is_integer or not compiler_type.side_effect_free
+            or (operand.is_output and not compiler_type.modifiable_lvalue)):
+        return None
+    access = decoded_access(blocks, runtime_facts)
+    effects = [op.opcode for block in blocks for instruction in block.instructions
+               for op in instruction.ops if op.opcode in {"LOAD", "STORE"}]
+    if (access is None or access[1] == index or access[0] != compiler_type.width_bits
+            or effects != (["STORE"] if operand.is_output else ["LOAD"])):
+        return None
+    return index
+
+
 def _runtime_operand_semantics(
     runtime_facts: TranslationRuntimeFacts,
     *,
     shell: SourceShellModel,
     authoritative_bindings: dict[int, object],
     memory_address_operand_offsets: Mapping[int, int],
+    direct_memory_lvalue: int | None = None,
 ) -> dict[int, RuntimeOperandSemanticFact]:
     """
     Return runtime operand semantic records.
@@ -4592,7 +4636,7 @@ def _runtime_operand_semantics(
         constraint = operand.constraint.strip()
         # This classification only recognizes the small GPR/immediate family
         # that Phase 6C can validate; unknown constraints remain unavailable.
-        is_immediate = "i" in constraint or "n" in constraint
+        is_immediate = constraint in {"i", "n"}
         is_fixed = "{" in constraint and "}" in constraint
         kind = (
             SourceOperandKind.FIXED_REGISTER if is_fixed else
@@ -4617,13 +4661,16 @@ def _runtime_operand_semantics(
         except ValueError:
             declared_contract = None
         if (declared_contract is not None
-                and declared_contract.role == "memory_lvalue" and not memory_lvalue):
+                and declared_contract.role == "memory_lvalue"
+                and not memory_lvalue and index != direct_memory_lvalue):
             continue
         if memory_lvalue:
             from .gnu_operand_contract import parse_riscv_operand
             try:memory_contract=parse_riscv_operand(constraint,output=operand.is_output)
             except ValueError:continue
             if memory_contract.role!='memory_lvalue':continue
+            kind = SourceOperandKind.MEMORY
+        elif index == direct_memory_lvalue:
             kind = SourceOperandKind.MEMORY
         elif index in memory_address_operand_offsets:
             kind = SourceOperandKind.ADDRESS
@@ -5192,7 +5239,9 @@ def _build_operation_model(
     )
     proven_direct_memory_semantics = (
         kind in {SourceOperationKind.LOAD, SourceOperationKind.STORE}
-        and any(item.kind is SourceOperandKind.ADDRESS and item.address is not None and item.address.provenance_known for item in operands.operands)
+        and any(item.kind in {SourceOperandKind.ADDRESS, SourceOperandKind.MEMORY}
+                and item.address is not None and item.address.provenance_known
+                for item in operands.operands)
         and preservation_input_summary.is_single_block
         and preservation_input_summary.has_return is False
         and preservation_input_summary.has_tail_call is False
@@ -5730,7 +5779,8 @@ def _build_boolean_comparison_value_operation_model(
                 if getattr(item, "opcode", "").upper() in kind_by_opcode]
     extends = [item for item in items
                if getattr(item, "opcode", "").upper() == "INT_ZEXT"]
-    if len(compares) != 1 or len(extends) != 1 or len(items) != 2:
+    copies = [item for item in items if item.opcode == "COPY"]
+    if len(compares) != 1 or len(extends) != 1 or len(items) != 2 + len(copies):
         return None
     compare, extend = compares[0], extends[0]
     if (getattr(compare, "output", None) is None or
@@ -5754,7 +5804,29 @@ def _build_boolean_comparison_value_operation_model(
             return None
         return register_to_operand.get(canonicalize_riscv_register_name(getattr(value, "name", "")))
     result_index = index(extend.output)
-    input_indexes = tuple(index(value) for value in compare.inputs)
+    right = compare.inputs[1]
+    if copies:
+        if (len(copies) != 1 or copies[0].output != right or len(copies[0].inputs) != 1
+                or copies[0].inputs[0].size != right.size
+                or right.kind is not VarKind.UNIQUE):
+            return None
+        right = copies[0].inputs[0]
+    right_index = index(right)
+    immediate_value = None
+    if right.kind is VarKind.CONST:
+        # cmpq sign extends imm32. Bind the original GNU slot only when
+        # its compiler constant has exactly the decoded comparison bits.
+        immediate = [item for item in operands.operands
+                     if item.compiler_immediate_value is not None]
+        if (len(immediate) != 1 or right.size * 8 != width
+                or not -(1 << 31) <= immediate[0].compiler_immediate_value < (1 << 31)
+                or (immediate[0].compiler_immediate_value - right.offset) % (1 << width)):
+            return None
+        right_index = immediate[0].source_operand_index
+        immediate_value = immediate[0].compiler_immediate_value
+    elif copies:
+        return None
+    input_indexes = (index(compare.inputs[0]), right_index)
     if result_index is None or any(value is None for value in input_indexes):
         return None
     bindings = {item.source_operand_index: item for item in operands.operands}
@@ -5763,13 +5835,14 @@ def _build_boolean_comparison_value_operation_model(
     if (result is None or result.access is not SourceOperandAccess.OUTPUT or
             result.width_bits != width or
             any(value is None or value.access is not SourceOperandAccess.INPUT or
-                value.width_bits != width for value in inputs)):
+                (value.width_bits != width and value.kind is not SourceOperandKind.IMMEDIATE) for value in inputs)):
         return None
     return SourceValueOperationModel(
         kind=kind_by_opcode[getattr(compare, "opcode", "").upper()],
         input_operand_indexes=tuple(input_indexes),
         result_operand_index=result_index,
         complete=True,
+        immediate_value=immediate_value,
     )
 
 
@@ -6008,6 +6081,10 @@ def _build_value_operation_model(
         return None
 
     immediate_value: int | None = None
+    declared_immediates = [item for item in operands.operands
+                           if item.compiler_immediate_value is not None]
+    if declared_immediates and (len(declared_immediates) != 1 or not constants):
+        return None
     if constants:
         constant_position, constant = constants[0]
         # Subtraction is not commutative.  The registered x86 recipe has the
@@ -6033,6 +6110,9 @@ def _build_value_operation_model(
             if raw_value & (1 << (constant_width_bits - 1))
             else raw_value
         )
+        if declared_immediates and (
+                (declared_immediates[0].compiler_immediate_value - raw_value) & mask):
+            return None
         # x86 shifts and RISC-V immediate shifts both define only counts in
         # the operand width domain; keep the count canonical rather than using
         # the generic ALU imm32 policy below.

@@ -63,6 +63,7 @@ class MaterializedInlineAsm:
     # synthetic assembler label -> authoritative C asm-goto label.  This is
     # provenance only; the synthetic label is never rendered back to C.
     asm_goto_targets: Dict[str, str] = field(default_factory=dict)
+    immediate_operands: Dict[int, int] = field(default_factory=dict)
 
 
 @dataclass
@@ -536,6 +537,7 @@ def materialize_template(frag: AsmFragment) -> MaterializedInlineAsm:
     # 因为它不对应 fragment.outputs + fragment.inputs 中的合法 C operand。
     # ------------------------------------------------------------------
     register_by_operand_index: Dict[int, str] = {}
+    immediate_operands: Dict[int, int] = {}
 
     # ------------------------------------------------------------------
     # 4) 逐行、逐语句处理 %N。
@@ -577,6 +579,7 @@ def materialize_template(frag: AsmFragment) -> MaterializedInlineAsm:
                         if len(slots)!=1: raise ValueError('COMPILER_IMMEDIATE_EVALUATION_MISSING')
                         joined=evaluation['expressionJoin']['operands'][canonical_n]
                         value=literal_operand_value(slots[0],joined)
+                        immediate_operands[n] = value
                         op_pos += 1
                         return str(value)
 
@@ -687,6 +690,7 @@ def materialize_template(frag: AsmFragment) -> MaterializedInlineAsm:
         normalized_asm=normalized_asm,
         operand_bindings=operand_bindings,
         asm_goto_targets=goto_targets,
+        immediate_operands=immediate_operands,
     )
 
 
@@ -1857,6 +1861,7 @@ def assemble(
         runtime_facts = build_assembled_translation_runtime_facts(
             operand_bindings=materialized.operand_bindings,
             operand_width_bits=dict(operand_width_bits or {}),
+            immediate_operands=materialized.immediate_operands,
             matching_constraints={
                 len(frag.outputs) + index: int(operand.constraint)
                 for index, operand in enumerate(frag.inputs)

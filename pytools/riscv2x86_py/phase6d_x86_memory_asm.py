@@ -24,6 +24,12 @@ def prove(r):
             and not s.memory.reads_memory)
     )
     from .memory_access_semantics import value_matches
+    direct_lvalue = getattr(getattr(address, "kind", None), "value", "") == "memory"
+    expected_address_access = (
+        ("output" if contract.operation_kind == "store" else "input")
+        if direct_lvalue else "address"
+    )
+    barrier = s.shell.has_memory_clobber or not direct_lvalue
     expected_value_access = "output" if contract.operation_kind == "load" else "input"
     if (expected is None or contract.semantic_contract_id != semantic_id or
             semantic_id not in r.target_semantic_catalog.semantic_contract_ids or
@@ -34,7 +40,9 @@ def prove(r):
             contract.address_operand_index is None or contract.value_operand_index is None or
             contract.address_operand_index == contract.value_operand_index or
             address is None or value is None or
-            getattr(getattr(address, "access", None), "value", "") != "address" or
+            getattr(getattr(address, "access", None), "value", "") != expected_address_access or
+            contract.direct_lvalue != direct_lvalue or
+            (direct_lvalue and (displacement != 0 or address.width_bits != contract.value_width_bits)) or
             getattr(getattr(value, "access", None), "value", "") != expected_value_access or
             not value_matches(s.memory, value, contract.value_width_bits, contract.operation_kind) or
             contract.carrier_width_bits != value.width_bits or
@@ -44,10 +52,10 @@ def prove(r):
             contract.address_displacement_bytes != displacement or
             (expects_displacement and displacement == 0) or
             (not expects_displacement and displacement != 0) or
-            not s.shell.has_memory_clobber or not s.shell.is_volatile or
-            not contract.memory_clobber or not contract.compiler_barrier or
-            not c.preserve_volatile or
-            not c.memory_constraint.requires_memory_clobber or
-            not c.memory_constraint.requires_compiler_barrier):
+            (not direct_lvalue and (not s.shell.has_memory_clobber or not s.shell.is_volatile)) or
+            contract.memory_clobber != barrier or contract.compiler_barrier != barrier or
+            c.preserve_volatile != s.shell.is_volatile or
+            c.memory_constraint.requires_memory_clobber != barrier or
+            c.memory_constraint.requires_compiler_barrier != barrier):
         return reject(r,SemanticProofReasonCode.PLAN_CONTRACT_MISSING)
     return finalize(r,(PreservationConclusion.ARCHITECTURE_EQUIVALENT,PreservationConclusion.SHELL_PRESERVED))

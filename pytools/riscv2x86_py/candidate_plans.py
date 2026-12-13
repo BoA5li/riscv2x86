@@ -894,7 +894,7 @@ def _memory_renderer_semantic_contract_id(
     from .memory_access_semantics import value_matches
     width = source_model.memory.access_width_bits
     operands = tuple(source_model.operands.operands)
-    address = [item for item in operands if item.kind is SourceOperandKind.ADDRESS]
+    address = [item for item in operands if item.kind in {SourceOperandKind.ADDRESS, SourceOperandKind.MEMORY}]
     if len(address) != 1 or address[0].address is None or not address[0].address.provenance_known:
         return None
     displacement = address[0].address.byte_offset
@@ -904,12 +904,12 @@ def _memory_renderer_semantic_contract_id(
     if any(item.early_clobber or item.tied_to_source_operand_index is not None for item in operands):
         return None
     if source_model.operation.kind is SourceOperationKind.LOAD:
-        values = [item for item in operands if item.access is SourceOperandAccess.OUTPUT]
+        values = [item for item in operands if item is not address[0] and item.access is SourceOperandAccess.OUTPUT]
         if len(operands) == 2 and len(values) == 1 and value_matches(source_model.memory, values[0], width, "load"):
             from .memory_contracts import load_id
             return load_id(width,values[0].width_bits,source_model.memory.value_projection,displacement)
     if source_model.operation.kind is SourceOperationKind.STORE:
-        values = [item for item in operands if item.access is SourceOperandAccess.INPUT]
+        values = [item for item in operands if item is not address[0] and item.access is SourceOperandAccess.INPUT]
         if len(operands) == 2 and len(values) == 1 and width in {8, 16, 32, 64} and value_matches(source_model.memory, values[0], width, "store"):
             suffix = "gpr-address" if displacement == 0 else "gpr-address-disp32"
             return f"x86.gnu-att.memory.store.{suffix}.u{width}.v1"
@@ -1049,7 +1049,7 @@ def _generate_register_only_candidates(
                 rationale=("Closed integer result with explicit scratch-register clobbers.",),
                 reason_codes=(f"{operation.replace('_', '-')}-candidate",)))
             return candidates
-        if (value is not None and value.complete and value.immediate_value is None and
+        if (value is not None and value.complete and
                 value.kind.value in {"signed_less", "unsigned_less", "signed_less_equal",
                                     "unsigned_less_equal", "equal", "not_equal"}):
             candidates.append(_plan(

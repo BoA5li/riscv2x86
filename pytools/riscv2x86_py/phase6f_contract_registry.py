@@ -543,7 +543,9 @@ def _gpr_output_immediate_binary_recipe(approved: ApprovedTargetLoweringPlan):
         return None
     outputs = [item for item in c.operand_constraints if item.role is TargetOperandRole.OUTPUT]
     inputs = [item for item in c.operand_constraints if item.role is TargetOperandRole.INPUT]
-    if len(outputs) != 1 or len(inputs) != 1:
+    immediate_inputs = [item for item in inputs if item.allowed_classes == frozenset({TargetOperandClass.IMMEDIATE})]
+    inputs = [item for item in inputs if item not in immediate_inputs]
+    if len(outputs) != 1 or len(inputs) != 1 or len(immediate_inputs) > 1:
         return None
     output, input_ = outputs[0], inputs[0]
     if (
@@ -575,7 +577,7 @@ def _gpr_output_immediate_binary_recipe(approved: ApprovedTargetLoweringPlan):
                 f"{opcode}{suffix} ${contract.immediate_value}, %0"
             ),
             output_operand_indexes=(output.source_operand_index,),
-            input_operand_indexes=(input_.source_operand_index,),
+            input_operand_indexes=(input_.source_operand_index, *(item.source_operand_index for item in immediate_inputs)),
         ),
     )
 
@@ -770,7 +772,9 @@ def _gpr_immediate_shift_recipe(approved: ApprovedTargetLoweringPlan):
         return None
     outputs = [item for item in c.operand_constraints if item.role is TargetOperandRole.OUTPUT]
     inputs = [item for item in c.operand_constraints if item.role is TargetOperandRole.INPUT]
-    if len(outputs) != 1 or len(inputs) != 1:
+    immediate_inputs = [item for item in inputs if item.allowed_classes == frozenset({TargetOperandClass.IMMEDIATE})]
+    inputs = [item for item in inputs if item not in immediate_inputs]
+    if len(outputs) != 1 or len(inputs) != 1 or len(immediate_inputs) > 1:
         return None
     output, source = outputs[0], inputs[0]
     if (output.required_width_bits not in {32, 64} or not output.early_clobber or
@@ -784,7 +788,7 @@ def _gpr_immediate_shift_recipe(approved: ApprovedTargetLoweringPlan):
     return (RendererContractKind.GNU_INLINE_ASM, GnuInlineAsmRecipe(
         template=f"mov{suffix} %1, %0\n\t{opcodes[contract.value_operation_kind]}{suffix} ${contract.immediate_value}, %0",
         output_operand_indexes=(output.source_operand_index,),
-        input_operand_indexes=(source.source_operand_index,),
+        input_operand_indexes=(source.source_operand_index, *(item.source_operand_index for item in immediate_inputs)),
     ))
 
 
@@ -807,16 +811,21 @@ def _gpr_boolean_compare_recipe(approved: ApprovedTargetLoweringPlan):
     if len(outputs) != 1 or len(inputs) != 2:
         return None
     output, left, right = outputs[0], inputs[0], inputs[1]
+    immediate_rhs = right.allowed_classes == frozenset({TargetOperandClass.IMMEDIATE})
+    register_operands = (output, left) if immediate_rhs else (output, left, right)
     if (output.required_width_bits not in {32, 64} or output.early_clobber or
             any(item.required_width_bits != output.required_width_bits or
                 item.early_clobber or item.requires_fixed_register or
                 TargetOperandClass.GENERAL_REGISTER not in item.allowed_classes
-                for item in (output, left, right))):
+                for item in register_operands)):
         return None
     suffix = "l" if output.required_width_bits == 32 else "q"
     zero_extend = "movzbl" if output.required_width_bits == 32 else "movzbq"
+    if immediate_rhs != (contract.immediate_value is not None):
+        return None
+    rhs = f"${contract.immediate_value}" if immediate_rhs else "%2"
     return (RendererContractKind.GNU_INLINE_ASM, GnuInlineAsmRecipe(
-        template=(f"cmp{suffix} %2, %1\n\t{opcodes[contract.value_operation_kind]} %b0"
+        template=(f"cmp{suffix} {rhs}, %1\n\t{opcodes[contract.value_operation_kind]} %b0"
                   f"\n\t{zero_extend} %b0, %0"),
         output_operand_indexes=(output.source_operand_index,),
         input_operand_indexes=(left.source_operand_index, right.source_operand_index),
@@ -1172,15 +1181,19 @@ def _x86_direct_memory_recipe(approved: ApprovedTargetLoweringPlan):
             not -(1 << 31) <= displacement < (1 << 31) or
             (expects_displacement and displacement == 0) or
             (not expects_displacement and displacement != 0) or
-            not contract.memory_clobber or not contract.compiler_barrier or
-            not memory.requires_memory_clobber or not memory.requires_compiler_barrier):
+            (contract.direct_lvalue and displacement != 0) or
+            (not contract.direct_lvalue and not contract.memory_clobber) or
+            contract.memory_clobber != memory.requires_memory_clobber or
+            contract.compiler_barrier != memory.requires_compiler_barrier):
         return None
     operands = {item.source_operand_index: item for item in approved.constraints.operand_constraints}
     address = operands.get(contract.address_operand_index)
     value = operands.get(contract.value_operand_index)
     if (len(operands) != 2 or address is None or value is None or
-            address.role is not TargetOperandRole.INPUT or
-            address.allowed_classes != frozenset({TargetOperandClass.GENERAL_REGISTER}) or
+            address.role is not (TargetOperandRole.OUTPUT if contract.direct_lvalue
+                                 and expected[0] == "store" else TargetOperandRole.INPUT) or
+            address.allowed_classes != frozenset({TargetOperandClass.MEMORY if contract.direct_lvalue
+                                                  else TargetOperandClass.GENERAL_REGISTER}) or
             value.allowed_classes != frozenset({TargetOperandClass.GENERAL_REGISTER}) or
             value.required_width_bits != contract.carrier_width_bits or
             not ((contract.value_projection == "identity" and contract.carrier_width_bits == expected[1])
@@ -1193,6 +1206,8 @@ def _x86_direct_memory_recipe(approved: ApprovedTargetLoweringPlan):
     suffix = {8: "b", 16: "w", 32: "l", 64: "q"}[expected[1]]
     value_view = {8: "b", 16: "w", 32: "k", 64: "q"}[expected[1]]
     address_format = "(%1)" if expected[0] == "load" else "(%0)"
+    if contract.direct_lvalue:
+        address_format = "%1" if expected[0] == "load" else "%0"
     if displacement:
         address_format = f"{displacement}{address_format}"
     if expected[0] == "load":
@@ -1208,8 +1223,9 @@ def _x86_direct_memory_recipe(approved: ApprovedTargetLoweringPlan):
             return None
         recipe = GnuInlineAsmRecipe(
             template=f"mov{suffix} %{value_view}1, {address_format}",
-            output_operand_indexes=(),
-            input_operand_indexes=(address.source_operand_index, value.source_operand_index),
+            output_operand_indexes=(address.source_operand_index,) if contract.direct_lvalue else (),
+            input_operand_indexes=((value.source_operand_index,) if contract.direct_lvalue
+                                   else (address.source_operand_index, value.source_operand_index)),
         )
     return RendererContractKind.GNU_INLINE_ASM, recipe
 

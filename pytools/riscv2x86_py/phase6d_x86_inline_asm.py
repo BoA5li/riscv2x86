@@ -117,19 +117,25 @@ def prove(r):
             "unsigned_less_equal", "equal", "not_equal",
         }
         if (value is None or value.kind.value not in kinds or
-                value.immediate_value is not None or len(value.input_operand_indexes) != 2 or
+                len(value.input_operand_indexes) != 2 or
                 contract is None or contract.value_operation_kind is not value.kind or
+                contract.immediate_value != value.immediate_value or
                 not c.preserve_cc_clobber):
             return reject(r, SemanticProofReasonCode.PLAN_CONTRACT_MISSING)
         output = operands.get(value.result_operand_index)
         left = operands.get(value.input_operand_indexes[0])
         right = operands.get(value.input_operand_indexes[1])
+        immediate = next((item.compiler_immediate_value for item in s.operands.operands
+                          if item.source_operand_index == value.input_operand_indexes[1]), None)
         if (output is None or left is None or right is None or
+                left.source_operand_index >= right.source_operand_index or
+                immediate != value.immediate_value or
                 output.role.value != "output" or output.early_clobber or
                 left.role.value != "input" or right.role.value != "input" or
                 output.required_width_bits not in {32, 64} or
                 left.required_width_bits != output.required_width_bits or
-                right.required_width_bits != output.required_width_bits):
+                (right.required_width_bits != output.required_width_bits and
+                 immediate is None)):
             return reject(r, SemanticProofReasonCode.PLAN_CONTRACT_MISSING)
         # GNU ``r`` operands carry the exact XLEN bit patterns; the signed or
         # unsigned interpretation is supplied by the canonical comparison

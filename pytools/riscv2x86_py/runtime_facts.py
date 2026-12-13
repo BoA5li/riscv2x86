@@ -109,6 +109,7 @@ class TranslationRuntimeFacts:
     # Set by the assembler from the unfiltered ELF relocation sections.
     text_relocations_absent: bool | None = None
     matched_input_outputs: Mapping[int, int] = field(default_factory=dict)
+    immediate_operands: Mapping[int, int] = field(default_factory=dict)
 
     def __post_init__(self):
         if self.lrsc_sequence_evidence is not None:
@@ -494,11 +495,25 @@ def _normalize_assembler_width_map(
     return normalized_widths
 
 
+def _validated_immediate_operands(values, registers, widths):
+    if not isinstance(values, Mapping):
+        raise ValueError("invalid immediate operand mapping")
+    result = {}
+    for key, value in values.items():
+        index = int(key) if isinstance(key, str) and key.isdecimal() else key
+        if (type(index) is not int or index not in widths or index in registers.values()
+                or index in result or type(value) is not int):
+            raise ValueError("invalid materialized immediate operand")
+        result[index] = value
+    return result
+
+
 def build_assembled_translation_runtime_facts(
     *,
     operand_bindings: Sequence[AsmOperandBinding],
     operand_width_bits: Mapping[int, int] | None = None,
     matching_constraints: Mapping[int, int] | None = None,
+    immediate_operands: Mapping[int, int] | None = None,
 ) -> TranslationRuntimeFacts:
     """
     Phase 3 / Phase 4 使用的 facts 构造入口。
@@ -554,6 +569,8 @@ def build_assembled_translation_runtime_facts(
         rv_to_operand_index=rv_to_operand_index,
         operand_width_bits=normalized_widths,
         matched_input_outputs=matched,
+        immediate_operands=_validated_immediate_operands(
+            immediate_operands or {}, rv_to_operand_index, normalized_widths),
     )
 
 
@@ -584,6 +601,7 @@ def translation_runtime_facts_to_dict(
            if facts.lrsc_sequence_evidence is not None else {}),
         "rvToOperandIndex": dict(facts.rv_to_operand_index),
         "operandWidthBits": dict(facts.operand_width_bits),
+        **({"immediateOperands": dict(facts.immediate_operands)} if facts.immediate_operands else {}),
         **({"matchedInputOutputs": dict(facts.matched_input_outputs)} if facts.matched_input_outputs else {}),
         "asmGotoMachineJoin": dict(facts.asm_goto_machine_join),
         "asmGotoConditionKind": facts.asm_goto_condition_kind,
@@ -762,6 +780,8 @@ def translation_runtime_facts_from_dict(
         lrsc_sequence_evidence=sequence_evidence,
         rv_to_operand_index=rv_to_operand_index,
         operand_width_bits=operand_width_bits,
+        immediate_operands=_validated_immediate_operands(
+            value.get("immediateOperands", {}), rv_to_operand_index, operand_width_bits),
         matched_input_outputs=_normalize_matching_bindings(
             value.get("matchedInputOutputs", {}), rv_to_operand_index, operand_width_bits),
         asm_goto_condition_kind=asm_goto_condition_kind,
@@ -1229,5 +1249,6 @@ def build_translation_runtime_facts(
             provenance=str(_read_field(container,"provenance",default="assembled") or "assembled"),
             text_relocations_absent=_read_field(container, "text_relocations_absent", default=None),
             matched_input_outputs=matched,
+            immediate_operands=dict(_read_field(container, "immediate_operands", default={}) or {}),
         ),
     )
