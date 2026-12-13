@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Translation-only runner for the frozen Phase341 corpus and Phase343 tools."""
+"""Translation-only runner for the frozen Phase341 corpus with compiler evidence."""
 import argparse
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
@@ -39,10 +39,13 @@ def classify(row, directory):
     attempts = {a["fragmentId"]: a for a in archive["attempts"] if a.get("fragmentId")}
     edited = {edit["attemptArtifactId"] for edit in edits}
     findings = defaultdict(list)
+    failed_fragments = set()
     for finding in result["findings"]:
         fragment = finding.get("fragment") or {}
         if fragment.get("id") in attempts:
-            findings[fragment.get("enclosingFunction")].append(fragment)
+            findings[fragment.get("enclosingFunction")].append((fragment, finding))
+            if finding.get("verificationStatus") == "failed":
+                failed_fragments.add(fragment["id"])
     probes = []
     for probe in row["probes"]:
         matches = findings[probe["function"]]
@@ -50,13 +53,17 @@ def classify(row, directory):
         if len(matches) != 1:
             record["status"] = "inventory_unresolved"
         else:
-            fragment = matches[0]
+            fragment, finding = matches[0]
             attempt = attempts[fragment["id"]]
             staged = attempt["artifactId"] in edited
-            record.update(status="staged" if staged else "not_staged",
+            failed = fragment["id"] in failed_fragments or attempt["translationOutcome"] == "failed"
+            record.update(status="staged" if staged else "translation_failed" if failed else "not_staged",
                           fragmentId=fragment["id"], asm=fragment.get("rawAsmText"),
                           translationOutcome=attempt["translationOutcome"],
                           reasonCodes=attempt.get("reasonCodes", []))
+            if failed:
+                record["verificationDetail"] = finding.get("verificationDetail")
+                record["compilerFragmentJoin"] = fragment.get("compilerFragmentJoin")
         probes.append(record)
     counts = Counter(p["status"] for p in probes)
     if counts["inventory_unresolved"] or len(attempts) != len(probes):
@@ -74,6 +81,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for flag in ("tooling", "corpus", "frontend", "ghidra", "sysroot"):
         parser.add_argument(f"--{flag}", type=Path, required=True)
+    parser.add_argument("--clang", default="clang-10", help="RV64 AST inspection compiler")
+    parser.add_argument("--retry-from", type=Path, help="Prior batch directory; select translation_failed cases")
     parser.add_argument("--jobs", type=int, default=1)
     parser.add_argument("--timeout", type=int, default=600, help="Seconds per stage")
     parser.add_argument("--suite", choices=["all", *SUITES], default="all")
@@ -85,11 +94,14 @@ def main():
     )
     git = ["git", "-C", str(tooling)]
     commit = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
-    runner_path = "experiment/run_phase343_translate_batch.py"
-    if (subprocess.run([*git, "merge-base", "--is-ancestor", BASELINE, commit], check=False).returncode
-            or subprocess.run([*git, "diff", "--quiet", BASELINE, "--", ".",
-                               f":(exclude){runner_path}"], check=False).returncode):
-        parser.error("tooling must use the Phase343 baseline plus the batch runner")
+    if subprocess.run([*git, "merge-base", "--is-ancestor", BASELINE, commit], check=False).returncode:
+        parser.error("tooling must descend from the Phase343 baseline")
+    if subprocess.run([*git, "diff", "--quiet", "HEAD", "--", "pytools", "src", "include",
+                       "experiment/run_phase343_translate_batch.py"], check=False).returncode:
+        parser.error("commit tooling changes before recording experimental results")
+    clang = shutil.which(args.clang)
+    if not clang:
+        parser.error(f"compiler inspection tool not found: {args.clang}")
     if not os.access(frontend, os.X_OK) or digest(frontend) != FRONTEND_SHA256:
         parser.error("frontend must be the validated Phase342 executable")
     if not os.access(ghidra / "support/pythonRun", os.X_OK) or not sysroot.is_dir():
@@ -104,16 +116,28 @@ def main():
         if digest(path) != row["sha256"]:
             parser.error(f"source digest mismatch: {path}")
     selected = [r for r in rows if args.suite in ("all", r["suite"])]
+    if args.retry_from:
+        previous = args.retry_from.resolve()
+        if read(previous / "configuration.json").get("manifestSha256") != digest(manifest_path):
+            parser.error("retry source manifest differs from current corpus")
+        prior_cases = read(previous / "cases.json")
+        files = {r["file"] for r in prior_cases if r["status"] == "translation_failed"}
+        selected = [row for row in selected if row["file"] in files]
+    if not selected:
+        parser.error("no cases selected")
     output = tooling / "experiment/results"
     output.mkdir(parents=True, exist_ok=True)
-    run = Path(tempfile.mkdtemp(prefix="phase343-translate-batch-", dir=output))
+    run = Path(tempfile.mkdtemp(prefix="phase345-translate-batch-", dir=output))
     env = dict(os.environ, PYTHONPATH=str(tooling / "pytools"))
     flags = ["--target=riscv64-linux-gnu", f"--sysroot={sysroot}", "-march=rv64gc",
              "-mabi=lp64d", "-std=gnu11"]
     write(run / "configuration.json", {
         "commit": commit, "translationBaseline": BASELINE, "manifestSha256": digest(manifest_path), "frontend": str(frontend),
         "frontendSha256": FRONTEND_SHA256, "python": sys.executable, "ghidra": str(ghidra),
-        "frontendFlags": flags, "suite": args.suite, "validationExecuted": False,
+        "frontendFlags": flags, "inspectionCompiler": clang,
+        "inspectionCompilerSha256": digest(Path(clang)),
+        "suite": args.suite, "retryFrom": str(args.retry_from.resolve()) if args.retry_from else None,
+        "validationExecuted": False,
         "environmentCases": "translation under common frontend configuration; no environment sidecar or harness",
     })
     print(f"TRANSLATION_RUN={run}", flush=True)
@@ -126,17 +150,22 @@ def main():
         source = source_dir / f"{name}.c"
         shutil.copyfile(corpus / row["file"], source)
         raw = directory / "raw.json"
+        enriched = directory / "compiler-report.json"
         translated = directory / "translated.json"
+        archive = directory / "translated.json.attempts.json"
         stages = (
             ("frontend", [frontend, "--analysis-only", "-o", directory / "frontend-output",
                           "--src-root", source_dir, "--report-json", raw, source, "--", *flags]),
-            ("translation", [sys.executable, "-m", "riscv2x86_py.cli", "--in", raw, "--out", translated,
+            ("compiler_evidence", [sys.executable, "-m", "riscv2x86_py.compiler_translation_ingress",
+                                   "--source", source, "--raw", raw, "--output", enriched,
+                                   "--clang", clang, "--", *flags]),
+            ("translation", [sys.executable, "-m", "riscv2x86_py.cli", "--in", enriched, "--out", translated,
                              "--xlen", "64", "--ghidra-install-dir", ghidra, "--skip-verify",
                              "--require-frontend-analysis"]),
             ("materialization", [sys.executable, "-m", "riscv2x86_py.candidate_apply_cli",
                                  "--source-root", source_dir, "--staging-root", directory / "candidate-staging",
                                  "--translated-report", translated, "--attempt-archive",
-                                 f"{translated}.attempts.json", "--manifest-output", directory / "candidate-manifest.json"]),
+                                 archive, "--manifest-output", directory / "candidate-manifest.json"]),
         )
         record = {"case": name, "file": row["file"], "suite": row["suite"], "profile": row["profile"]}
         stage = "frontend"
@@ -145,6 +174,13 @@ def main():
                 with (directory / f"{stage}.log").open("w", encoding="utf-8") as log:
                     code = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, cwd=tooling,
                                           env=env, timeout=args.timeout, check=False).returncode
+                if (stage == "translation" and code == 1 and translated.is_file() and archive.is_file()
+                        and not (directory / "translated.json.pipeline-failure.json").exists()
+                        and any(f.get("verificationStatus") == "failed"
+                                for f in read(translated).get("findings", []))):
+                    # candidate_apply_cli still validates the report and the sealed archive.
+                    record["translationExitCode"] = code
+                    continue
                 if code:
                     record.update(status=f"{stage}_failed", exitCode=code)
                     if stage == "frontend" and raw.is_file():
@@ -154,6 +190,8 @@ def main():
                     break
             else:
                 status, probes = classify(row, directory)
+                if record.get("translationExitCode") and status == "no_candidate_staged":
+                    status = "translation_failed"
                 record.update(status=status, probes=probes)
         except subprocess.TimeoutExpired:
             record.update(status=f"{stage}_timeout")

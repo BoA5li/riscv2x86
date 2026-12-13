@@ -691,7 +691,8 @@ def _compiler_type_alias_resolver(root):
     return resolve_compiler_type
 
 
-def inspect_entry_points(source: Path, clang: str = "clang", *, target_isa: str = "riscv64", project_contract: dict | None = None) -> tuple[bool, tuple[dict[str, object], ...]]:
+def inspect_entry_points(source: Path, clang: str = "clang", *, target_isa: str = "riscv64", project_contract: dict | None = None, inspection_flags: tuple[str, ...] | None = None,
+                         translation_only: bool = False) -> tuple[bool, tuple[dict[str, object], ...]]:
     """Use the compiler AST, never textual `main`/signature guessing."""
     if project_contract is None:
         from .project_validation_operation import active
@@ -715,17 +716,21 @@ def inspect_entry_points(source: Path, clang: str = "clang", *, target_isa: str 
         root=acquisition['ast']
         project_dependency_identity=acquisition['dependencyManifest']['dependencyIdentity']
     else:
-        target_flags = (("--target=riscv64-linux-gnu", "--sysroot=" + _sysroot(),
-                         "-march=rv64gc", "-mabi=lp64d") if target_isa=='riscv64'
-                        else ('--target=x86_64-linux-gnu',))
-        command = (clang, *target_flags, "-std=gnu11", "-fsyntax-only",
+        if inspection_flags is None:
+            target_flags = (("--target=riscv64-linux-gnu", "--sysroot=" + _sysroot(),
+                             "-march=rv64gc", "-mabi=lp64d") if target_isa == "riscv64"
+                            else ("--target=x86_64-linux-gnu",))
+            inspection_flags = (*target_flags, "-std=gnu11")
+        flags = inspection_flags
+        command = (clang, *flags, "-fsyntax-only",
                    "-Xclang", "-ast-dump=json", str(source))
         result = subprocess.run(command, text=True, capture_output=True, check=False)
         if result.returncode:
             raise ValueError("entry-point AST inspection failed: " + result.stderr.strip())
         root = json.loads(result.stdout)
     result = entry_points_from_ast(root, source, project_contract=project_contract,
-                                   project_dependency_identity=project_dependency_identity)
+                                   project_dependency_identity=project_dependency_identity,
+                                   translation_only=translation_only)
     if project_contract is not None:
         from .project_build_contract import validate as validate_project
         validate_project(project_contract)
@@ -735,7 +740,8 @@ def inspect_entry_points(source: Path, clang: str = "clang", *, target_isa: str 
 
 
 def entry_points_from_ast(root, source, *, project_contract=None,
-                          project_dependency_identity=None, owning_nodes=None, source_bytes=None):
+                          project_dependency_identity=None, owning_nodes=None, source_bytes=None,
+                          translation_only=False):
     """Shared ORIGINAL compiler-fact exporter over an already acquired AST.
 
     Native callers supply exact physical asm owners, including unsupported
@@ -762,9 +768,9 @@ def entry_points_from_ast(root, source, *, project_contract=None,
         name = node.get("name")
         if name == "main":
             has_main = True
-            if owning_nodes is None:
+            if owning_nodes is None and not translation_only:
                 continue
-        if not isinstance(name, str) or (owning_nodes is None and node.get("storageClass") == "static"):
+        if not isinstance(name, str) or (owning_nodes is None and not translation_only and node.get("storageClass") == "static"):
             continue
         qualified = node.get("type", {}).get("qualType", "") if isinstance(node.get("type"), Mapping) else ""
         return_type = str(qualified).split(" (", 1)[0]
@@ -793,7 +799,7 @@ def entry_points_from_ast(root, source, *, project_contract=None,
             )
         )
         safe_void_call = return_type == "void" and not params
-        if owning_nodes is not None or safe_scalar or safe_memory_object or safe_void_call:
+        if translation_only or owning_nodes is not None or safe_scalar or safe_memory_object or safe_void_call:
             source_digest = "sha256:" + sha256(source_bytes).hexdigest()
             function_identity = value_flow_identity({
                 "schemaVersion": "riscv2x86.compiler-function-identity.v1",
@@ -861,7 +867,7 @@ def entry_points_from_ast(root, source, *, project_contract=None,
             joint=joint_scope(node,source_digest=source_digest,function_identity=function_identity,source_range=_source_range,resolve=resolve_compiler_type)
             if joint is not None:function['compilerJointScope']=joint
             functions.append(function)
-    if owning_nodes is None and not has_main and not functions:
+    if owning_nodes is None and not translation_only and not has_main and not functions:
         raise ValueError("no main and no safe externally visible scalar-integer function for L1 harness")
     return has_main, tuple(sorted(functions, key=lambda item: str(item["name"])))
 
