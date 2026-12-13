@@ -39,7 +39,7 @@ def configure_mixed_fragment(fragment):
 
 
 
-def build(tmp_path,width=64,mutation=None,*,signed=False,word=None,immediate=False,literal=False,relocation_free=None):
+def build(tmp_path,width=64,mutation=None,*,signed=False,word=None,immediate=False,compiler_immediate=None,literal=False,relocation_free=None):
     _,report,_=example(name='renamed_real_input')
     f=report['findings'][0];f['fragment']['id']='independent-instance'
     f['fragment']['isVolatile']=True
@@ -49,6 +49,10 @@ def build(tmp_path,width=64,mutation=None,*,signed=False,word=None,immediate=Fal
         f['fragment']['inputs'][0]['constraint'] = 'r'
     if literal:
         f['fragment']['inputs'].clear()
+    elif compiler_immediate is not None:
+        operand = f['fragment']['inputs'][1]
+        operand.update(constraint='i', exprText=str(compiler_immediate))
+        operand['compilerType'].update(canonicalType='int', widthBits=32, alignmentBytes=4, isSigned=True)
     elif immediate:
         f['fragment']['inputs'].pop()
     if width==32:
@@ -65,17 +69,18 @@ def build(tmp_path,width=64,mutation=None,*,signed=False,word=None,immediate=Fal
     assert lifted.ok,lifted.error
     blocks,summary=from_lifted(lifted.insns)
     if mutation:mutation(fragment,blocks)
-    count = 1 if literal else 2 if immediate else 3
+    count = 1 if literal else 2 if immediate or compiler_immediate is not None else 3
     model=build_source_semantic_model(fragment=fragment,blocks=blocks,cfg=build_cfg_from_blocks(blocks),
         summary=summary,xlen=width,runtime_facts=TranslationRuntimeFacts(
             rv_to_operand_index={f'a{i}':i for i in range(count)},
-            operand_width_bits={i:width for i in range(count)},
+            operand_width_bits={**{i:width for i in range(count)}, **({2:32} if compiler_immediate is not None else {})},
+            immediate_operands={2:compiler_immediate} if compiler_immediate is not None else {},
             text_relocations_absent=relocation_free),
         machine_code=bytes.fromhex(word or HIGH_PRODUCT_ENCODINGS[signed]))
     return model
 
 
-def lower(model, contract=None):
+def lower(model, contract=None, *, immediate_expression="right"):
     env=TargetEnvironment.fixed_sysv_amd64_gnu_att()
     plans=generate_candidate_plans(model)
     if contract is None:
@@ -94,7 +99,7 @@ def lower(model, contract=None):
     registered=GPR_INTEGER_RENDERER_CONTRACT_REGISTRY.resolve(approved)
     assert registered is not None
     request=Phase6FRenderRequest(approved,env,RendererContext({plan.plan_id:registered},
-        {0:'hi',1:'left',2:'right'}))
+        {0:'hi',1:'left',2:immediate_expression}))
     rendered=render_approved_target_lowering(request)
     assert rendered.emitted_text and not rendered.diagnostics
     return rendered.emitted_text,request,registered
@@ -312,11 +317,17 @@ def test_host_binary_matches_independent_arbitrary_precision_oracle(tmp_path,wid
     ('1bd55500', 'word_shr_sign_extend', lambda a, b: (a & 0xffffffff) >> b, 5),
     ('1bd55540', 'word_sar_sign_extend', lambda a, b: ctypes.c_int32(a).value >> b, 5),
 ])
-def test_word_binary_extends_low_result(tmp_path, encoding, operation, apply, immediate):
-    model = build(tmp_path, word=encoding, immediate=immediate is not None)
+@pytest.mark.parametrize("via_compiler", [False, True])
+def test_word_binary_extends_low_result(tmp_path, encoding, operation, apply, immediate, via_compiler):
+    if via_compiler and immediate is None:
+        pytest.skip("register-only form already exercised")
+    model = build(tmp_path, word=encoding, immediate=immediate is not None,
+                  compiler_immediate=immediate if via_compiler else None)
     assert model.value_operation.immediate_value == immediate
     assert model.value_operation.kind.value == operation
-    text, _, _ = lower(model)
+    text, _, _ = lower(model, immediate_expression=str(immediate) if via_compiler else "right")
+    if via_compiler:
+        assert f'"i"({immediate})' in text
     cc = shutil.which('gcc')
     if not cc:
         pytest.skip('real host GCC required')
@@ -345,3 +356,7 @@ def test_word_shift_requires_architectural_count_mask(tmp_path):
     model = build(tmp_path, mutation=wrong_mask, word="3b95c500")
     assert model.value_operation is None
     assert not target.applicable(model)
+
+def test_word_compiler_immediate_must_match_the_decoded_operation(tmp_path):
+    model = build(tmp_path, word="1b955500", compiler_immediate=6)
+    assert model.value_operation is None

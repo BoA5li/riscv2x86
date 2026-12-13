@@ -104,10 +104,25 @@ def applicability_failures(model):
         ) if failed
     ]
     by_index = {operand.source_operand_index: operand for operand in model.operands.operands}
+    from .wide_integer_source import word_immediate_matches
+
+    immediate_slots = {
+        index for index, operand in by_index.items() if operand.kind is SourceOperandKind.IMMEDIATE
+    }
+    if len(immediate_slots) > 1 or any(
+            not word_immediate_matches(kind, immediate, by_index[index].compiler_immediate_value)
+            or by_index[index].access is not SourceOperandAccess.INPUT
+            or not by_index[index].compiler_integer_type_complete
+            or not by_index[index].compiler_expression_evaluation_complete
+            or by_index[index].expression is None or not by_index[index].expression.c_type_id
+            or by_index[index].early_clobber or by_index[index].fixed_register_name
+            or by_index[index].tied_to_source_operand_index is not None
+            for index in immediate_slots):
+        failures.append('compiler_immediate_binding_mismatch')
     order = (operation.result_operand_index, *operation.input_operand_indexes)
     result_reads_input = operation.result_operand_index in operation.input_operand_indexes
     if (len(set(operation.input_operand_indexes)) != expected_inputs
-            or set(order) != set(by_index)):
+            or set(order) != set(by_index) - immediate_slots):
         return (*failures, 'operand_index_binding_mismatch')
     width = by_index[order[0]].width_bits
     allowed_widths = (64,) if operation.kind.value in WORD_OPERATIONS or operation.kind.value in division_target.KINDS else (32, 64)
@@ -198,8 +213,11 @@ def derive(s,plan,env):
         return R.failure(plan_id=plan.plan_id, reason_codes=(E.X86_INLINE_ASM_SOURCE_INCOMPLETE,))
     if plan.metadata.get('semantic_input_indexes') != s.value_operation.input_operand_indexes:
         return R.failure(plan_id=plan.plan_id, reason_codes=(E.X86_INLINE_ASM_SOURCE_INCOMPLETE,))
+    from .source_model import SourceOperandKind
+
     operands=[];target=[]
     for o in s.operands.operands:
+        immediate_input = o.kind is SourceOperandKind.IMMEDIATE
         output=o.source_operand_index==s.value_operation.result_operand_index
         read_write = output and o.source_operand_index in s.value_operation.input_operand_indexes
         role = (X86OperandRole.READ_WRITE if read_write
@@ -208,10 +226,11 @@ def derive(s,plan,env):
         typ=o.lvalue.c_type_id if output else o.expression.c_type_id
         operands.append(X86GprOperandContract(o.source_operand_index,role,o.width_bits,o.signedness.value,
             typ,'zero_extend' if o.width_bits==32 else 'preserve',
-            tied_to_source_operand_index=o.tied_to_source_operand_index, early_clobber=o.early_clobber))
+            tied_to_source_operand_index=o.tied_to_source_operand_index, early_clobber=o.early_clobber,
+            immediate=immediate_input))
         target.append(TargetOperandConstraint(o.source_operand_index,target_role,
-            frozenset({Class.GENERAL_REGISTER}),o.tied_to_source_operand_index,
-            o.early_clobber,o.width_bits,o.signedness,False,None,'r'))
+            frozenset({Class.IMMEDIATE if immediate_input else Class.GENERAL_REGISTER}),o.tied_to_source_operand_index,
+            o.early_clobber,o.width_bits,o.signedness,False,None,'i' if immediate_input else 'r'))
     clobbers = register_clobbers(s.value_operation.kind.value, s.value_operation.immediate_value)
     contract=X86GnuInlineAsmContract(tuple(operands),s.shell.is_volatile,True,'x86:gpr_inline_asm',
         s.value_operation.kind,immediate_value=s.value_operation.immediate_value,implicit_clobbers=clobbers,operand_relation_identity=s.operand_relation_identity,
@@ -350,7 +369,10 @@ def recipe(approved):
             or c.implicit_clobbers!=clobbers
             or not c.cc_clobber or not approved.constraints.preserve_cc_clobber):return None
     outputs = [o for o in c.operands if o.role.value in {'output', 'read_write'}]
-    inputs = [o for o in c.operands if o.role.value in {'input', 'read_write'}]
+    inputs = [o for o in c.operands if o.role.value in {'input', 'read_write'} and not o.immediate]
+    immediate_slots = tuple(o.source_operand_index for o in c.operands if o.immediate)
+    if immediate_slots and (len(immediate_slots) != 1 or immediate is None or kind not in WORD_OPERATIONS):
+        return None
     input_count = 0 if kind == "integer_literal" else (2 if immediate is None else 1)
     if len(outputs) != 1 or len(inputs) != input_count:return None
     # Bind the semantic input order explicitly; source slots need not be read
@@ -413,4 +435,4 @@ def recipe(approved):
     elif width==32:text=f'movl %k{input_slots[0]}, %%eax\n{multiply}l %k{input_slots[1]}\nmovl %%edx, %k0'
     else:return None
     return RendererContractKind.GNU_INLINE_ASM,GnuInlineAsmRecipe(text,
-        (output_index,),emitted_inputs,register_clobbers=clobbers)
+        (output_index,),emitted_inputs + immediate_slots,register_clobbers=clobbers)

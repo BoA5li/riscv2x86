@@ -13,16 +13,21 @@ def build(*, blocks, runtime_status, operands, operation):
             or operation.may_trap is not False):return None
     slots={o.source_operand_index:o for o in operands.operands}
     outputs = [i for i, operand in slots.items() if operand.writes]
-    inputs = [i for i, operand in slots.items() if operand.reads
+    immediates = {i: o.compiler_immediate_value for i, o in slots.items()
+                  if o.kind is SourceOperandKind.IMMEDIATE}
+    input_slots = {i: o for i, o in slots.items() if i not in immediates}
+    inputs = [i for i, operand in input_slots.items() if operand.reads
               and operand.access in {SourceOperandAccess.INPUT, SourceOperandAccess.READ_WRITE}]
-    widths={o.width_bits for o in slots.values()}
-    if (len(outputs)!=1 or len(inputs) not in (1, 2) or set(slots) != set(outputs + inputs) or len(widths)!=1
+    widths={o.width_bits for o in input_slots.values()}
+    if (len(outputs)!=1 or len(inputs) not in (1, 2) or set(input_slots) != set(outputs + inputs) or len(widths)!=1
             or next(iter(widths)) not in (32,64)
-            or any(not o.compiler_integer_type_complete or o.kind is not SourceOperandKind.REGISTER or o.fixed_register_name for o in slots.values())):return None
+            or any(not o.compiler_integer_type_complete or o.kind is not SourceOperandKind.REGISTER or o.fixed_register_name for o in input_slots.values())):return None
+    if len(immediates) > 1 or any(type(value) is not int for value in immediates.values()):
+        return None
     width=next(iter(widths));registers={}
     for name,index in runtime_status.rv_to_operand_index.items():
         key=canonicalize_riscv_register_name(name)
-        if not key or key in registers or index not in slots:return None
+        if not key or key in registers or index not in input_slots:return None
         registers[key]=index
     def slot(v):
         return registers.get(canonicalize_riscv_register_name(v.name)) if v.kind is VarKind.REG else None
@@ -40,8 +45,10 @@ def build(*, blocks, runtime_status, operands, operation):
     if width == 64:
         word = build_word(blocks[0].ops, slot, outputs[0], inputs, input_slot)
         if word is not None:
-            return word
-    if len(inputs) != 2:
+            if not immediates or word_immediate_matches(
+                    word.kind.value, word.immediate_value, next(iter(immediates.values()))):
+                return word
+    if immediates or len(inputs) != 2:
         return None
 
     for serial,op in enumerate(blocks[0].ops):
@@ -96,6 +103,17 @@ def build(*, blocks, runtime_status, operands, operation):
         kind = SourceValueOperationKind.UNSIGNED_MULTIPLY_HIGH
     return SourceValueOperationModel(kind,
         indexes,outputs[0],True)
+
+def word_immediate_matches(kind, decoded_value, compiler_value):
+    """Compare the compiler constant to the decoded word operation domain."""
+    if type(decoded_value) is not int or type(compiler_value) is not int:
+        return False
+    if kind == "word_add_sign_extend":
+        return (decoded_value - compiler_value) % (1 << 32) == 0
+    if kind in {"word_shl_sign_extend", "word_shr_sign_extend", "word_sar_sign_extend"}:
+        return decoded_value == compiler_value and 0 <= decoded_value < 32
+    return False
+
 
 def build_word(ops, slot, output, inputs, input_slot):
     """Recognize a closed value graph whose only write sign-extends a word."""

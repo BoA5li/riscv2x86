@@ -813,9 +813,9 @@ def _gpr_boolean_compare_recipe(approved: ApprovedTargetLoweringPlan):
     output, left, right = outputs[0], inputs[0], inputs[1]
     immediate_rhs = right.allowed_classes == frozenset({TargetOperandClass.IMMEDIATE})
     register_operands = (output, left) if immediate_rhs else (output, left, right)
-    if (output.required_width_bits not in {32, 64} or output.early_clobber or
+    if (output.required_width_bits not in {32, 64} or
             any(item.required_width_bits != output.required_width_bits or
-                item.early_clobber or item.requires_fixed_register or
+                (item is not output and item.early_clobber) or item.requires_fixed_register or
                 TargetOperandClass.GENERAL_REGISTER not in item.allowed_classes
                 for item in register_operands)):
         return None

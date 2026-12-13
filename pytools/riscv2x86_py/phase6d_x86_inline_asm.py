@@ -125,12 +125,15 @@ def prove(r):
         output = operands.get(value.result_operand_index)
         left = operands.get(value.input_operand_indexes[0])
         right = operands.get(value.input_operand_indexes[1])
+        source_output = next((item for item in s.operands.operands
+                              if item.source_operand_index == value.result_operand_index), None)
         immediate = next((item.compiler_immediate_value for item in s.operands.operands
                           if item.source_operand_index == value.input_operand_indexes[1]), None)
         if (output is None or left is None or right is None or
                 left.source_operand_index >= right.source_operand_index or
                 immediate != value.immediate_value or
-                output.role.value != "output" or output.early_clobber or
+                source_output is None or output.early_clobber != source_output.early_clobber or
+                output.role.value != "output" or
                 left.role.value != "input" or right.role.value != "input" or
                 output.required_width_bits not in {32, 64} or
                 left.required_width_bits != output.required_width_bits or

@@ -27,8 +27,11 @@ def op(opcode, output, *inputs):
 
 
 def model(outputs, inputs, operations, widths, immediates=None):
+    registers = {"a0": 0, "a1": 1}
+    if 2 in widths and not immediates:
+        registers["a2"] = 2
     facts = TranslationRuntimeFacts(
-        rv_to_operand_index={"a0": 0, "a1": 1}, operand_width_bits=widths,
+        rv_to_operand_index=registers, operand_width_bits=widths,
         immediate_operands=immediates or {},
     )
     facts = translation_runtime_facts_from_dict(translation_runtime_facts_to_dict(facts))
@@ -117,5 +120,24 @@ def test_typed_memory_output_preserves_lvalue_and_width(tmp_path):
     program.write_text("int main(void) { unsigned char obj[1]; unsigned long value = 0x1234; "
                        + rendered + "return obj[0] != 0x34; }")
     executable = tmp_path / "store"
+    subprocess.run(["cc", "-O2", str(program), "-o", str(executable)], check=True)
+    subprocess.run([str(executable)], check=True)
+
+def test_register_compare_preserves_early_clobber(tmp_path):
+    result = node("register", 10, 8, "a0")
+    left = node("register", 11, 8, "a1")
+    boolean = node("unique", 88, 1)
+    source = model(
+        [AsmOperand(constraint="=&r", exprText="out", isOutput=True, isEarlyClobber=True)],
+        [AsmOperand(constraint="r", exprText="value"), AsmOperand(constraint="r", exprText="limit")],
+        [op("INT_LESS", boolean, left, node("register", 12, 8, "a2")),
+         op("INT_ZEXT", result, boolean)], {0: 64, 1: 64, 2: 64},
+    )
+    rendered = render(source, {0: "out", 1: "value", 2: "limit"})
+    assert '"=&r"(out)' in rendered
+    program = tmp_path / "compare.c"
+    program.write_text("int main(void) { unsigned long out, value = 0, limit = ~0ul; "
+                       + rendered + "return out != 1; }")
+    executable = tmp_path / "compare"
     subprocess.run(["cc", "-O2", str(program), "-o", str(executable)], check=True)
     subprocess.run([str(executable)], check=True)
