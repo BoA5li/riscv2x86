@@ -725,12 +725,16 @@ def _gpr_variable_shift_recipe(approved: ApprovedTargetLoweringPlan):
             SourceValueOperationKind.SHIFT_RIGHT_LOGICAL_REGISTER,
             SourceValueOperationKind.SHIFT_RIGHT_ARITHMETIC_REGISTER}):
         return None
-    outputs = [item for item in c.operand_constraints if item.role is TargetOperandRole.OUTPUT]
+    outputs = [item for item in c.operand_constraints if item.role in {TargetOperandRole.OUTPUT, TargetOperandRole.READ_WRITE}]
     inputs = [item for item in c.operand_constraints if item.role is TargetOperandRole.INPUT]
-    if len(outputs) != 1 or len(inputs) != 2:
+    if len(outputs) != 1:
         return None
-    output, source, count = outputs[0], inputs[0], inputs[1]
-    if (output.required_width_bits not in {32, 64} or not output.early_clobber or
+    output = outputs[0]
+    read_write = output.role is TargetOperandRole.READ_WRITE
+    if len(inputs) != (1 if read_write else 2):
+        return None
+    source, count = (output, inputs[0]) if read_write else inputs
+    if (output.required_width_bits not in {32, 64} or (not read_write and not output.early_clobber) or
             source.required_width_bits != output.required_width_bits or
             count.required_width_bits != output.required_width_bits or
             count.gnu_constraint_body != "c" or
@@ -745,9 +749,10 @@ def _gpr_variable_shift_recipe(approved: ApprovedTargetLoweringPlan):
         SourceValueOperationKind.SHIFT_RIGHT_ARITHMETIC_REGISTER: "sar",
     }[contract.value_operation_kind]
     return (RendererContractKind.GNU_INLINE_ASM, GnuInlineAsmRecipe(
-        template=f"mov{suffix} %1, %0\n\t{opcode}{suffix} %b2, %0",
+        template=(f"{opcode}{suffix} %b1, %0" if read_write else
+                  f"mov{suffix} %1, %0\n\t{opcode}{suffix} %b2, %0"),
         output_operand_indexes=(output.source_operand_index,),
-        input_operand_indexes=(source.source_operand_index, count.source_operand_index),
+        input_operand_indexes=tuple(item.source_operand_index for item in inputs),
     ))
 
 

@@ -10,11 +10,38 @@ DIVISION_OPS = {
 }
 
 
-def build(*, blocks, runtime_status, operands, xlen):
-    from .source_model import (
-        SourceOperandAccess, SourceValueOperationKind, SourceValueOperationModel,
-        canonicalize_riscv_register_name,
-    )
+# funct3[1] selects remainder, funct3[0] selects unsigned arithmetic.
+def _direct_division(ops, machine_code, canonicalize):
+    if len(machine_code) != 4:
+        return None
+    encoding = int.from_bytes(machine_code, "little")
+    major = encoding & 0x7f
+    function = (encoding >> 12) & 7
+    if major not in (0x33, 0x3b) or encoding >> 25 != 1 or function < 4:
+        return None
+    word = major == 0x3b
+    if len(ops) != (2 if word else 1):
+        return None
+    divide, output = ops[0], ops[-1].output
+    opcode = ("INT_SDIV", "INT_DIV", "INT_SREM", "INT_REM")[function & 3]
+    width = 4 if word else 8
+    if (divide.opcode != opcode or divide.output is None or divide.output.size != width
+            or len(divide.inputs) != 2 or any(var.size != width for var in divide.inputs)
+            or output is None or output.size != 8):
+        return None
+    if word and (ops[-1].opcode != "INT_SEXT" or tuple(ops[-1].inputs) != (divide.output,)
+                 or divide.output.kind is not VarKind.UNIQUE):
+        return None
+    for var, field in zip((output, *divide.inputs), (7, 15, 20)):
+        register = (encoding >> field) & 31
+        if (register == 0 or var.kind is not VarKind.REG
+                or canonicalize(var.name) != canonicalize(f"x{register}")):
+            return None
+    return divide, output, word
+
+
+def build(*, blocks, runtime_status, operands, xlen, machine_code=b""):
+    from .source_model import canonicalize_riscv_register_name
 
     if xlen != 64 or len(blocks) != 1 or not runtime_status.structurally_valid or not operands.complete:
         return None
@@ -26,6 +53,12 @@ def build(*, blocks, runtime_status, operands, xlen):
         return None
     ops = [op for op in insn.ops if op.opcode != "IMARK"]
     parts = [i for i, op in enumerate(ops) if op.opcode == "CBRANCH"]
+    if not parts:
+        direct = _direct_division(ops, machine_code, canonicalize_riscv_register_name)
+        if direct is None or insn.size != 4:
+            return None
+        divide, output, word = direct
+        return _bind(divide, output, word, runtime_status, operands)
     if len(parts) != 1:
         return None
     branch_index = parts[0]
@@ -78,7 +111,19 @@ def build(*, blocks, runtime_status, operands, xlen):
         definitions[op.output] = op
     if check.output in definitions or (word and divide.output in definitions):
         return None
+    return _bind(divide, output, word, runtime_status, operands, definitions, zero)
+
+
+def _bind(divide, output, word, runtime_status, operands, definitions=None, zero=None):
+    from .source_model import (
+        SourceOperandAccess, SourceValueOperationKind, SourceValueOperationModel,
+        canonicalize_riscv_register_name,
+    )
+
+    definitions = {} if definitions is None else definitions
     used = set()
+    width = 4 if word else 8
+    name = DIVISION_OPS[divide.opcode]
 
     def resolve(var, opcode):
         op = definitions.get(var)
@@ -110,19 +155,20 @@ def build(*, blocks, runtime_status, operands, xlen):
             return None
         inputs.append(input_slot(var))
 
-    zero_value = zero.inputs[0]
-    if name.endswith("quotient"):
-        if zero_value.kind is VarKind.UNIQUE:
-            origin = resolve(zero_value, "INT_NEGATE")
-            if origin is None or origin.size != 8 or origin.kind is not VarKind.CONST or origin.offset != 0:
+    if zero is not None:
+        zero_value = zero.inputs[0]
+        if name.endswith("quotient"):
+            if zero_value.kind is VarKind.UNIQUE:
+                origin = resolve(zero_value, "INT_NEGATE")
+                if origin is None or origin.size != 8 or origin.kind is not VarKind.CONST or origin.offset != 0:
+                    return None
+            elif zero_value.kind is not VarKind.CONST or zero_value.offset % (1 << 64) != (1 << 64) - 1:
                 return None
-        elif zero_value.kind is not VarKind.CONST or zero_value.offset % (1 << 64) != (1 << 64) - 1:
+        elif word:
+            if resolve(zero_value, "INT_SEXT") != divide.inputs[0]:
+                return None
+        elif input_slot(zero_value) != inputs[0]:
             return None
-    elif word:
-        if resolve(zero_value, "INT_SEXT") != divide.inputs[0]:
-            return None
-    elif input_slot(zero_value) != inputs[0]:
-        return None
 
     result = slot(output)
     roles = {op.source_operand_index: op.access for op in operands.operands if op.width_bits == 64}

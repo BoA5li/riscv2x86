@@ -1233,7 +1233,9 @@ def build_source_semantic_model(
     )
     from .division_source import build as build_division
     division = build_division(blocks=blocks, runtime_status=runtime_status,
-                              operands=operands, xlen=xlen)
+                              operands=operands, xlen=xlen,
+                              machine_code=(machine_code or b"") if
+                              getattr(runtime_facts, "text_relocations_absent", None) is True else b"")
     if division is not None and (shell.has_asm_goto or shell.has_external_control_flow
                                  or memory.reads_memory or memory.writes_memory
                                  or memory.has_atomic or memory.has_memory_barrier
@@ -5672,8 +5674,12 @@ def _build_register_shift_value_operation_model(
     source_binding = bindings.get(source_index)
     count_binding = bindings.get(count_index)
     if (
-        result is None or result.access is not SourceOperandAccess.OUTPUT
-        or source_binding is None or source_binding.access is not SourceOperandAccess.INPUT
+        result is None or result.access is not (
+            SourceOperandAccess.READ_WRITE if result_index == source_index else SourceOperandAccess.OUTPUT
+        )
+        or source_binding is None or source_binding.access is not (
+            SourceOperandAccess.READ_WRITE if result_index == source_index else SourceOperandAccess.INPUT
+        )
         or count_binding is None or count_binding.access is not SourceOperandAccess.INPUT
         or any(item.width_bits != width for item in (result, source_binding, count_binding))
     ):

@@ -157,3 +157,46 @@ def test_read_write_reaches_original_pipeline(tmp_path, monkeypatch, tied, funct
     fn.argtypes = [ctypes.c_uint64, ctypes.c_uint64]
     fn.restype = ctypes.c_uint64
     assert fn((1 << 64) - 8, 2) == (1 << 64) - (1 if function == 2 else 4)
+
+
+@pytest.mark.parametrize(("encoding", "mnemonic", "calculate"), [
+    ("3315b500", "shl", lambda value, count: value << count),
+    ("3355b500", "shr", lambda value, count: value >> count),
+    ("3355b540", "sar", lambda value, count: ctypes.c_int64(value).value >> count),
+])
+def test_register_shift_preserves_read_write_operand(tmp_path, encoding, mnemonic, calculate):
+    def read_write(fragment, blocks):
+        fragment.outputs[0].constraint = "+r"
+
+    model = build(tmp_path, word=encoding, immediate=True, mutation=read_write)
+    assert model.value_operation.input_operand_indexes == (0, 1)
+    contract = "x86.gnu-att.gpr.out-gpr-variable-shift.u32-u64.v1"
+    text, _, _ = lower(model, contract)
+    assert f"{mnemonic}q %b1, %0" in text
+    assert '"+r"(hi)' in text and '"c"(left)' in text
+    cc = shutil.which("gcc")
+    if not cc:
+        pytest.skip("host GCC required")
+    source = tmp_path / "shift.c"
+    obj = tmp_path / "shift.so"
+    source.write_text(f"unsigned long run(unsigned long hi, unsigned long left) {{ {text} return hi; }}")
+    subprocess.run([cc, "-shared", "-fPIC", "-O2", "-Werror", str(source), "-o", str(obj)],
+                   check=True, capture_output=True)
+    fn = ctypes.CDLL(str(obj)).run
+    fn.argtypes = [ctypes.c_uint64, ctypes.c_uint64]
+    fn.restype = ctypes.c_uint64
+    for value in (0, 1, 0x8000000000000001, 0xffffffffffffffff):
+        for count in (0, 1, 31, 32, 63, 64, 65, 255):
+            assert fn(value, count) == calculate(value, count & 63) & ((1 << 64) - 1)
+
+
+def test_read_write_shift_rejects_wrong_count_mask(tmp_path):
+    from dataclasses import replace
+
+    def wrong_mask(fragment, blocks):
+        fragment.outputs[0].constraint = "+r"
+        subtract = next(op for op in blocks[0].ops if op.opcode == "INT_SUB")
+        subtract.inputs[1] = replace(subtract.inputs[1], offset=2)
+
+    model = build(tmp_path, word="3315b500", immediate=True, mutation=wrong_mask)
+    assert model.value_operation is None

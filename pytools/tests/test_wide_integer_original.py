@@ -70,7 +70,8 @@ def build(tmp_path,width=64,mutation=None,*,signed=False,word=None,immediate=Fal
         summary=summary,xlen=width,runtime_facts=TranslationRuntimeFacts(
             rv_to_operand_index={f'a{i}':i for i in range(count)},
             operand_width_bits={i:width for i in range(count)},
-            text_relocations_absent=relocation_free))
+            text_relocations_absent=relocation_free),
+        machine_code=bytes.fromhex(word or HIGH_PRODUCT_ENCODINGS[signed]))
     return model
 
 

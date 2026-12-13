@@ -139,9 +139,12 @@ def _validate_renderer_operand_contract(candidate_plan, operands, target_operand
         return None
 
     if semantic_id == "x86.gnu-att.gpr.out-gpr-variable-shift.u32-u64.v1":
-        outputs = [op for op in target_operands if op.role.name == "OUTPUT"]
+        outputs = [op for op in target_operands if op.role.name in {"OUTPUT", "READ_WRITE"}]
         inputs = [op for op in target_operands if op.role.name == "INPUT"]
-        if (len(outputs) != 1 or len(inputs) != 2 or not outputs[0].early_clobber or
+        read_write = len(outputs) == 1 and outputs[0].role.name == "READ_WRITE"
+        expected_inputs = 1 if read_write else 2
+        if (len(outputs) != 1 or len(inputs) != expected_inputs
+                or (not read_write and not outputs[0].early_clobber) or
                 outputs[0].required_width_bits not in {32, 64} or
                 any(item.required_width_bits != outputs[0].required_width_bits or
                     item.early_clobber or item.requires_fixed_register or

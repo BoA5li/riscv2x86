@@ -150,9 +150,11 @@ def prove(r):
         output = operands.get(value.result_operand_index)
         source = operands.get(value.input_operand_indexes[0])
         count = operands.get(value.input_operand_indexes[1])
-        if (output is None or source is None or count is None or
-                output.role.value != "output" or not output.early_clobber or
-                source.role.value != "input" or count.role.value != "input" or
+        read_write = output is not None and output.role.value == "read_write"
+        shape_matches = (source is output if read_write else
+                         output is not None and output.role.value == "output" and output.early_clobber
+                         and source is not None and source.role.value == "input")
+        if (not shape_matches or count is None or count.role.value != "input" or
                 count.gnu_constraint_body != "c" or
                 output.required_width_bits not in {32, 64} or
                 source.required_width_bits != output.required_width_bits or
