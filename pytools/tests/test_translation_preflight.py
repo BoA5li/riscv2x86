@@ -111,7 +111,10 @@ def test_command_writes_preflight_before_backend_on_closure_conflict(tmp_path,mo
         calls.append(list(argv))
         if '-print-sysroot' in argv: return subprocess.CompletedProcess(argv,0,'/sysroot','')
         if '--analysis-only' in argv:
-            (tmp_path/'raw_report.json').write_text('{"findings":[]}')
+            (tmp_path/'raw_report.json').write_text(json.dumps({"findings": [], "frontendAnalysis": {
+                "schemaVersion": "riscv2x86.frontend-analysis.v1",
+                "status": "complete", "clangExitCode": 0,
+            }}))
             return subprocess.CompletedProcess(argv,0,'','')
         pytest.fail('backend must not execute after conflicting authority')
     monkeypatch.setattr(command.subprocess,'run',run)

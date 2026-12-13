@@ -344,6 +344,12 @@ def main() -> int:
                                  "evaluation.translation-frontend-crashed" if front.returncode < 0
                                  else "evaluation.translation-frontend-failed",
                                  front.returncode if front.returncode > 0 else 2)
+    from .frontend_report_admission import validate_frontend_report
+    try:
+        validate_frontend_report(raw, require_current=True)
+    except (OSError, ValueError) as exc:
+        return preflight_failure("frontend_report_admission", exc,
+                                 "evaluation.translation-frontend-report-rejected")
     preflight_stage = "compiler_inspection"
     try:
         # Preserve both independent compiler inputs before any enrichment.

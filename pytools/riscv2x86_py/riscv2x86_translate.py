@@ -792,6 +792,8 @@ def translate_one(
     if not raw_report.exists():
         raise TranslationError(f"C++ frontend did not produce raw report: {raw_report}")
 
+    from .frontend_report_admission import validate_frontend_report
+    validate_frontend_report(raw_report, require_current=True)
     raw = load_json(raw_report)
     summarize_report(raw, title="raw frontend report")
 

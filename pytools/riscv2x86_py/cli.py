@@ -11,6 +11,7 @@ from .ghidra_pythonrun_bridge import (
     load_riscv_register_resolver_via_pythonrun,
 )
 from .pipeline import run
+from .frontend_report_admission import validate_frontend_report
 from .abi_sidecar import load_abi_call_sidecar, load_target_abi_wrapper_registry
 from .whole_function_sidecar import load_whole_function_sidecar
 from .privileged_pipeline_inputs import load_privileged_pipeline_inputs
@@ -61,6 +62,8 @@ def main() -> int:
         ),
     )
 
+    ap.add_argument("--require-frontend-analysis", action="store_true",
+                    help="Require a complete, versioned frontend analysis report.")
     ap.add_argument(
         "--skip-verify",
         action="store_true",
@@ -157,6 +160,12 @@ def main() -> int:
         ap.error("--skip-verify cannot be combined with --validation-context")
     if not args.skip_verify and args.validation_context is None:
         ap.error("--validation-context is required unless --skip-verify is used")
+
+    try:
+        validate_frontend_report(args.inp, require_current=args.require_frontend_analysis)
+    except (OSError, ValueError) as exc:
+        print(f"[riscv2x86-py] frontend report rejected: {exc}", file=sys.stderr)
+        return 2
 
     try:
         # 使用已经由 integration test 覆盖的 Ghidra support/pythonRun 路径。

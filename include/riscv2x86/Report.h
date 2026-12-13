@@ -131,7 +131,7 @@ struct FunctionFrontendFact {
 struct ClassificationReport {
     std::vector<Finding> findings;
     std::vector<FunctionFrontendFact> functionFrontendFacts;
-    void dumpJSON(const std::string &path) const;
+    bool dumpJSON(const std::string &path, int analysisExitCode) const;
     void dumpText(std::ostream &os) const;
 };
 

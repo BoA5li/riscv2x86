@@ -164,6 +164,17 @@ bool loadReportJSON(const std::string &path, ClassificationReport &rep) {
     auto *root = j->getAsObject();
     if (!root) return false;
 
+    if (root->get("frontendAnalysis")) {
+        const auto *analysis = root->getObject("frontendAnalysis");
+        if (!analysis) return false;
+        const auto schema = analysis->getString("schemaVersion");
+        const auto status = analysis->getString("status");
+        const auto exitCode = analysis->getInteger("clangExitCode");
+        if (!schema || *schema != "riscv2x86.frontend-analysis.v1"
+                || !status || *status != "complete" || !exitCode || *exitCode != 0)
+            return false;
+    }
+
     auto *arr = root->getArray("findings");
     if (!arr) return false;
 

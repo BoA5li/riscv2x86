@@ -117,20 +117,25 @@ int main(int argc, const char **argv) {
     // Analysis-only suppresses source writes, not safe Phase 1/2 public
     // replacement classification.  The Python backend must receive these
     // ReplaceableByRule findings so they bypass the asm semantic pipeline.
-    if (!NoRules) {
+    if (rc == 0 && !NoRules) {
         riscv2x86::RuleEngine eng;
         eng.loadBuiltinRules();
         eng.apply(classifier.getReport());
     }
 
     classifier.getReport().dumpText(std::cout);
-    classifier.getReport().dumpJSON(ReportJson);
+    if (!classifier.getReport().dumpJSON(ReportJson, rc)) {
+        std::cerr << "[riscv2x86] cannot write report: " << ReportJson << "\n";
+        return rc != 0 ? rc : 1;
+    }
 
     if (AnalysisOnly) {
         std::cout << "[riscv2x86] analysis-only: report written to "
                   << ReportJson << "\n";
         return rc;
     }
+
+    if (rc != 0) return rc;
 
     riscv2x86::SourceRewriter rw(SourceRoot, OutputDir);
     int n = rw.rewrite(classifier.getReport());

@@ -1,5 +1,6 @@
 #include "riscv2x86/Report.h"
 #include <fstream>
+#include <llvm/Config/llvm-config.h>
 #include <ostream>
 #include <sstream>
 
@@ -108,11 +109,15 @@ void ClassificationReport::dumpText(std::ostream &os) const {
     }
 }
 
-void ClassificationReport::dumpJSON(const std::string &path) const {
+bool ClassificationReport::dumpJSON(const std::string &path, int analysisExitCode) const {
     std::ofstream os(path.c_str(), std::ios::out | std::ios::trunc);
-    if (!os) return;
+    if (!os) return false;
 
     os << "{\n";
+    os << "  \"frontendAnalysis\": {\"schemaVersion\":\"riscv2x86.frontend-analysis.v1\","
+       << "\"status\":\"" << (analysisExitCode == 0 ? "complete" : "failed")
+       << "\",\"clangExitCode\":" << analysisExitCode
+       << ",\"llvmVersion\":\"" << LLVM_VERSION_STRING << "\"},\n";
     os << "  \"findings\": [\n";
 
     for (size_t i = 0; i < findings.size(); ++i) {
@@ -371,6 +376,8 @@ void ClassificationReport::dumpJSON(const std::string &path) const {
     }
     os << "  ]\n";
     os << "}\n";
+    os.close();
+    return !os.fail();
 }
 
 } // namespace riscv2x86
