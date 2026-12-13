@@ -52,7 +52,8 @@ def build(tmp_path,width=64,mutation=None,*,signed=False,word=None,immediate=Fal
     elif compiler_immediate is not None:
         operand = f['fragment']['inputs'][1]
         operand.update(constraint='i', exprText=str(compiler_immediate))
-        operand['compilerType'].update(canonicalType='int', widthBits=32, alignmentBytes=4, isSigned=True)
+        operand['compilerType'].update(canonicalType='int', widthBits=32, alignmentBytes=4,
+                                       isSigned=True, expressionRepeatable=False)
     elif immediate:
         f['fragment']['inputs'].pop()
     if width==32:
@@ -316,6 +317,14 @@ def test_host_binary_matches_independent_arbitrary_precision_oracle(tmp_path,wid
     ('1b955500', 'word_shl_sign_extend', lambda a, b: a << b, 5),
     ('1bd55500', 'word_shr_sign_extend', lambda a, b: (a & 0xffffffff) >> b, 5),
     ('1bd55540', 'word_sar_sign_extend', lambda a, b: ctypes.c_int32(a).value >> b, 5),
+    ('1b850580', 'word_add_sign_extend', lambda a, b: a + b, -2048),
+    ('1b85f57f', 'word_add_sign_extend', lambda a, b: a + b, 2047),
+    ('1b950500', 'word_shl_sign_extend', lambda a, b: a << b, 0),
+    ('1b95f501', 'word_shl_sign_extend', lambda a, b: a << b, 31),
+    ('1bd50500', 'word_shr_sign_extend', lambda a, b: (a & 0xffffffff) >> b, 0),
+    ('1bd5f501', 'word_shr_sign_extend', lambda a, b: (a & 0xffffffff) >> b, 31),
+    ('1bd50540', 'word_sar_sign_extend', lambda a, b: ctypes.c_int32(a).value >> b, 0),
+    ('1bd5f541', 'word_sar_sign_extend', lambda a, b: ctypes.c_int32(a).value >> b, 31),
 ])
 @pytest.mark.parametrize("via_compiler", [False, True])
 def test_word_binary_extends_low_result(tmp_path, encoding, operation, apply, immediate, via_compiler):
@@ -360,3 +369,10 @@ def test_word_shift_requires_architectural_count_mask(tmp_path):
 def test_word_compiler_immediate_must_match_the_decoded_operation(tmp_path):
     model = build(tmp_path, word="1b955500", compiler_immediate=6)
     assert model.value_operation is None
+
+def test_word_compiler_immediate_with_side_effects_is_rejected(tmp_path):
+    def mark_side_effect(fragment, blocks):
+        fragment.inputs[1].compilerType["sideEffectFree"] = False
+
+    model = build(tmp_path, word="1b955500", compiler_immediate=5, mutation=mark_side_effect)
+    assert "compiler_immediate_binding_mismatch" in target.applicability_failures(model)

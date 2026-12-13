@@ -109,12 +109,14 @@ def applicability_failures(model):
     immediate_slots = {
         index for index, operand in by_index.items() if operand.kind is SourceOperandKind.IMMEDIATE
     }
+    # The compiler-evaluated constant is already bound to the decoded value.
+    # The GNU input is emitted once, so its expression need not be repeatable.
     if len(immediate_slots) > 1 or any(
             not word_immediate_matches(kind, immediate, by_index[index].compiler_immediate_value)
             or by_index[index].access is not SourceOperandAccess.INPUT
             or not by_index[index].compiler_integer_type_complete
-            or not by_index[index].compiler_expression_evaluation_complete
             or by_index[index].expression is None or not by_index[index].expression.c_type_id
+            or not by_index[index].expression.is_side_effect_free
             or by_index[index].early_clobber or by_index[index].fixed_register_name
             or by_index[index].tied_to_source_operand_index is not None
             for index in immediate_slots):
