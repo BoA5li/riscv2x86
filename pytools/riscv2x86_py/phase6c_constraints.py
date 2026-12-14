@@ -1628,7 +1628,7 @@ def _derive_virtual_private_frame_0(*, source_model: SourceSemanticModel, candid
     from .virtual_private_frame import TargetVirtualPrivateFrameAccess, TargetVirtualPrivateFrameConstraint
     frame=source_model.stack_frame; private=None if frame is None else frame.virtual_private_frame
     shell=source_model.shell
-    shell_safe=not any((shell.is_volatile,shell.has_memory_clobber,shell.has_cc_clobber,shell.has_asm_goto,shell.has_early_clobber,shell.has_tied_operands,shell.has_control_flow_surface))
+    shell_safe=not any((shell.is_volatile,shell.has_memory_clobber,shell.has_cc_clobber,shell.has_asm_goto,(shell.has_early_clobber and not (frame and frame.scalar_effects_closed)),shell.has_tied_operands,shell.has_control_flow_surface))
     if private is None or not frame.virtual_private_frame_eligible or not shell_safe:
         return TargetConstraintDerivationResult.failure(plan_id=candidate_plan.plan_id,reason_codes=(TargetConstraintReasonCode.C_STRUCTURED_NOT_IMPLEMENTED,),details={"reason":"virtual-private-frame-ineligible"})
     accesses=tuple(TargetVirtualPrivateFrameAccess(x.source_block_address,x.source_operation_index,x.virtual_offset_bytes,x.width_bits,x.access,x.value_operand_index,x.signed_load) for x in private.accesses)

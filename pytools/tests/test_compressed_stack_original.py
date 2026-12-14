@@ -40,6 +40,7 @@ def inputs(tmp_path, *, word=False, signed=True, address_scratch=False):
                     rawAsmText=asm, asmText=asm, isVolatile=False)
     if address_scratch:
         fragment["clobbers"] = ["a2"]
+        fragment["outputs"][0].update(constraint="=&r", isEarlyClobber=True)
     fragment["inputs"].pop()
     fragment["inputs"][0]["constraint"] = "r"
     path = tmp_path / "report.json"
@@ -60,6 +61,7 @@ ADDRESS_FRAME = "3d7110082320b600032506000561"
     (bytes.fromhex("7d712ec212454161"), True, True, False),
     (bytes.fromhex("7d712ec2036541004161"), True, False, False),
     (bytes.fromhex(ADDRESS_FRAME), True, True, True),
+    (bytes.fromhex("3d7110080cc208420561"), True, True, True),
 ])
 def test_compressed_frame_lowers_without_source_stack_identity(tmp_path, monkeypatch, encoding, word, signed, scratch):
     path, resolver, facts = inputs(tmp_path, word=word, signed=signed, address_scratch=scratch)

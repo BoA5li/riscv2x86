@@ -1034,7 +1034,19 @@ def _phase7_shell_semantics_blockers(f: Finding, tr) -> List[str]:
                 "in phase7"
             )
 
-        if has_early_clobber:
+        # The registered scalar frame captures the input before publishing
+        # the output, so it has no shared register allocation to constrain.
+        proved_private_frame = (
+            artifact.get("artifactVersion") == "phase6-approval-v1"
+            and artifact.get("proofStatus") == "approved"
+            and artifact.get("replacementKind") == "virtual_private_frame"
+            and artifact.get("rendererSemanticContractId") == "virtual-private-frame.c.scalar-v1"
+            and artifact.get("sourceFragmentId") == frag.id
+            and artifact.get("replacementDigest") == _approval_digest(replacement)
+            and artifact.get("architectureSemanticsPreserved") is True
+            and artifact.get("shellSemanticsPreserved") is True
+        )
+        if has_early_clobber and not proved_private_frame:
             reasons.append(
                 "early-clobber constraint present; operand write timing is "
                 "not modeled in phase7 pure-C path"
