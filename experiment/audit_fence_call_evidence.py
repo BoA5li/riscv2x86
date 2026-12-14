@@ -1,5 +1,6 @@
 """Audit typed format arguments and byte-owned ELF transfers for fence context."""
 import argparse
+from collections import Counter, defaultdict
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -70,12 +71,46 @@ def machine_region(raw, symbol):
         if target is not None:
             direct.append({"instructionAddress": op["instructionAddress"],
                            "opcode": op["opcode"], "target": target})
-        elif op["opcode"] in {"CALL", "CALLIND", "BRANCHIND"}:
-            unresolved.append({"instructionAddress": op["instructionAddress"], "opcode": op["opcode"]})
+        if (op["opcode"] in {"CALL", "CALLIND", "BRANCHIND"}
+                and not (target and target.get("staticTargetIdentityChecked") is True)):
+            unresolved.append({"instructionAddress": op["instructionAddress"],
+                               "opcode": op["opcode"], "target": target})
     return {"functionSymbol": symbol, "address": facts["virtualAddress"],
             "codeDigest": facts["codeDigest"], "linearDecodeComplete": facts["linearByteDecodeComplete"],
             "directExternalTransfers": direct, "unresolvedCallOrIndirectTransfers": unresolved,
             "gaps": facts["gaps"]}
+
+
+def call_groups(calls, regions, proposed):
+    """Group source calls and machine transfers without inferring a site bijection."""
+    observed = defaultdict(list)
+    for call in calls:
+        target = call.get("target") or {}
+        observed[(call["caller"], target.get("name"), target.get("type"))].append(call)
+
+    root_regions = [region for region in regions if region["functionSymbol"] == proposed]
+    transfers = root_regions[0].get("directExternalTransfers", []) if len(root_regions) == 1 else []
+    result = []
+    for (caller, symbol, signature), group in observed.items():
+        matches = [row for row in transfers if row["opcode"] == "CALL"
+                   and row["target"]["disposition"] == "dynamic-jump-slot-trampoline"
+                   and row["target"]["symbol"]["name"] == symbol]
+        addresses = sorted({row["instructionAddress"] for row in matches})
+        slots = sorted({row["target"]["slotAddress"] for row in matches})
+        result.append({
+            "callerIdentity": caller,
+            "symbol": symbol,
+            "declaredType": signature,
+            "sourceCallOrdinals": [call["callOrdinal"] for call in group],
+            "sourceCallCount": len(group),
+            "rootRegionTransferAddresses": addresses,
+            "rootRegionTransferCount": len(addresses),
+            "dynamicSlotAddresses": slots,
+            "rootRegionCountMatchesSourceGroup": bool(addresses) and len(addresses) == len(group),
+            "individualCallSiteBindingProved": False,
+            "externalEffectsProved": False,
+        })
+    return result
 
 
 def collect(report, raw):
@@ -119,7 +154,8 @@ def collect(report, raw):
     return {"schemaVersion": "riscv2x86.fence-call-evidence-audit.v1",
             "executableDigest": image_digest, "elfEntry": entry,
             "entrySymbolCandidates": sorted(entry_symbols), "machineRegions": regions,
-            "calls": calls, "remainingObligations": report["remainingObligations"],
+            "calls": calls, "externalCallGroups": call_groups(calls, regions, proposed),
+            "remainingObligations": report["remainingObligations"],
             "semanticApproval": False}
 
 
@@ -130,12 +166,20 @@ def main():
     args = parser.parse_args()
     result = collect(json.loads(args.replay.read_text()), args.elf.read_bytes())
     atomic_json(args.output, result)
-    from collections import Counter
     print(json.dumps({
         "formatStatuses": Counter(row["formatArgumentAudit"]["status"] for row in result["calls"]),
         "regions": [{k: v for k, v in row.items() if k in
                      {"functionSymbol", "linearDecodeComplete", "inspectionFailure"}}
                     for row in result["machineRegions"]],
+        "externalCallGroups": [
+            {key: row[key] for key in ("symbol", "sourceCallCount", "rootRegionTransferCount",
+                                      "rootRegionCountMatchesSourceGroup", "individualCallSiteBindingProved")}
+            for row in result["externalCallGroups"]
+        ],
+        "unresolvedTransferCounts": {
+            row["functionSymbol"]: len(row["unresolvedCallOrIndirectTransfers"])
+            for row in result["machineRegions"] if "unresolvedCallOrIndirectTransfers" in row
+        },
         "semanticApproval": result["semanticApproval"],
     }))
     print(f"FENCE_CALL_AUDIT={args.output}")
