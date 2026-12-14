@@ -1,3 +1,5 @@
+import pytest
+
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -112,19 +114,28 @@ def _candidate_facts(**updates):
     return Phase6BCandidateFacts(**values)
 
 
-def _model(raw="not interpreted", comparison_opcode="INT_EQUAL"):
+def _model(raw="not interpreted", comparison_opcode="INT_EQUAL", *, binary=False, reverse=False):
     register = Var(VarKind.REG, "register", 10, 8, "a0")
     zero = Var(VarKind.CONST, "const", 0, 8)
     predicate = Var(VarKind.UNIQUE, "unique", 1, 1)
     target = Var(VarKind.CONST, "const", 0x100, 8)
-    ops = [Op(0, comparison_opcode, predicate, [register, zero]),
+    other = Var(VarKind.REG, "register", 11, 8, "a1") if binary else zero
+    inputs = [other, register] if reverse else [register, other]
+    fragment = _fragment(raw)
+    registers = {"a0": 0}
+    widths = {0: 64}
+    if binary:
+        fragment.inputs.append(AsmOperand(constraint="r", symbolicName="rhs"))
+        registers["a1"] = 1
+        widths[1] = 64
+    ops = [Op(0, comparison_opcode, predicate, inputs),
            Op(0, "CBRANCH", None, [target, predicate])]
     instruction = CanonicalInsn(
         addr=0, size=4, ops=ops, terminator_kind="CBRANCH",
         direct_target=0x100, has_branch_op=True)
     summary = IRSummary(
         is_single_block=True, has_branch=True, has_call_or_return=False,
-        has_memory_barrier=False, has_atomic=False, reads_regs={"a0"},
+        has_memory_barrier=False, has_atomic=False, reads_regs=set(registers),
         writes_regs=set(), reads_mem=False, writes_mem=False,
         has_return=False, has_tail_call=False,
         has_indirect_control_flow=False, has_timing_source=False,
@@ -133,10 +144,10 @@ def _model(raw="not interpreted", comparison_opcode="INT_EQUAL"):
     block = Block(0, ops=ops, summary=summary, instructions=[instruction],
                   terminator_kind="cbranch", has_branch=True)
     return build_source_semantic_model(
-        fragment=_fragment(raw), blocks=(block,), cfg=CFGResult(ok=True),
+        fragment=fragment, blocks=(block,), cfg=CFGResult(ok=True),
         summary=summary, xlen=64,
         runtime_facts=TranslationRuntimeFacts(
-            rv_to_operand_index={"a0": 0}, operand_width_bits={0: 64},
+            rv_to_operand_index=registers, operand_width_bits=widths,
             provenance="test", asm_goto_machine_join=_machine_join()),
     )
 
@@ -185,8 +196,19 @@ def test_explicit_source_helper_contract_remains_independent():
     assert plans[0].plan_id == "helper.branch_adapter@v1"
 
 
-def test_structured_authority_closes_phase6c_6d_and_renderer():
-    model = _model("unknown source mnemonic")
+@pytest.mark.parametrize(("opcode", "binary", "reverse", "compare", "jump"), [
+    ("INT_EQUAL", False, False, "testq %0, %0", "je"),
+    ("INT_EQUAL", True, False, "cmpq %1, %0", "je"),
+    ("INT_NOTEQUAL", True, False, "cmpq %1, %0", "jne"),
+    ("INT_SLESS", True, False, "cmpq %1, %0", "jl"),
+    ("INT_SLESSEQUAL", True, True, "cmpq %1, %0", "jle"),
+    ("INT_LESS", True, False, "cmpq %1, %0", "jb"),
+    ("INT_LESSEQUAL", True, True, "cmpq %1, %0", "jbe"),
+])
+def test_structured_authority_closes_phase6c_6d_and_renderer(
+    opcode, binary, reverse, compare, jump,
+):
+    model = _model("unknown source mnemonic", opcode, binary=binary, reverse=reverse)
     assert model.control_flow.asm_goto_authority is not None
     plans = generate_candidate_plans(model)
     assert len(plans) == 1
@@ -204,7 +226,7 @@ def test_structured_authority_closes_phase6c_6d_and_renderer():
         target_environment=environment,
         target_semantic_catalog=TargetSemanticCatalog(
             frozenset({plan.kind}),
-            frozenset({"x86.gnu-att.asm-goto.bzero.u32-u64.v1"}),
+            frozenset({plan.metadata["renderer_semantic_contract_id"]}),
             "asm-goto-structured-authority-test-v1"),
         compiler_capabilities=CompilerCapabilityModel(True, True),
     )
@@ -219,10 +241,14 @@ def test_structured_authority_closes_phase6c_6d_and_renderer():
     assert renderer_contract is not None
     rendered = render_approved_target_lowering(Phase6FRenderRequest(
         approved, environment, RendererContext(
-            {plan.plan_id: renderer_contract}, {0: "value"})))
+            {plan.plan_id: renderer_contract}, {0: "value", 1: "rhs"})))
     assert rendered.kind is RenderedReplacementKind.GNU_ASM_GOTO
-    assert "testq %0, %0" in rendered.emitted_text
-    assert "je %l[taken]" in rendered.emitted_text
+    assert compare in rendered.emitted_text
+    assert f"{jump} %l[taken]" in rendered.emitted_text
+    if binary:
+        assert rendered.emitted_text.index(f'"r"({"rhs" if reverse else "value"})') < (
+            rendered.emitted_text.index(f'"r"({"value" if reverse else "rhs"})')
+        )
     assert '"cc", "memory"' in rendered.emitted_text
     assert "unknown source mnemonic" not in rendered.emitted_text
 

@@ -1237,13 +1237,7 @@ def _x86_direct_memory_recipe(approved: ApprovedTargetLoweringPlan):
     return RendererContractKind.GNU_INLINE_ASM, recipe
 
 
-_ASM_GOTO_ZERO_TEST_RECIPES = {
-    "x86.gnu-att.asm-goto.bzero.u32-u64.v1": "je",
-    "x86.gnu-att.asm-goto.bnonzero.u32-u64.v1": "jne",
-}
-
-
-def _x86_asm_goto_zero_test_recipe(approved: ApprovedTargetLoweringPlan):
+def _x86_asm_goto_predicate_recipe(approved: ApprovedTargetLoweringPlan):
     """Build only the proof-compatible ``test + je/jne`` asm-goto family.
 
     The branch meaning, operand position, label set, width, cc clobber and
@@ -1251,16 +1245,14 @@ def _x86_asm_goto_zero_test_recipe(approved: ApprovedTargetLoweringPlan):
     This factory contains no source-asm/mnemonic interpretation.
     """
     semantic_id = approved.plan.metadata.get("renderer_semantic_contract_id")
-    jump = _ASM_GOTO_ZERO_TEST_RECIPES.get(semantic_id)
     flow = approved.constraints.structured_control_flow_contract
     operands = tuple(approved.constraints.operand_constraints)
     authority = None if flow is None else flow.asm_goto_authority
-    if (jump is None or flow is None or authority is None or
+    from .asm_goto_region import PREDICATE_CONTRACTS, PREDICATE_JUMPS, predicate_operand_indexes
+    indexes = predicate_operand_indexes(authority) if authority is not None else ()
+    if (not indexes or flow is None or authority is None or
             not authority.complete or
-            authority.condition_kind not in {"zero", "nonzero"} or
-            semantic_id != ("x86.gnu-att.asm-goto.b" +
-                            authority.condition_kind + ".u32-u64.v1") or
-            authority.rhs_binding is not None or authority.goto_outputs or
+            semantic_id != PREDICATE_CONTRACTS[authority.condition_kind] or authority.goto_outputs or
             flow.semantic_contract_id != semantic_id or
             not flow.uses_asm_goto or
             not approved.constraints.control_flow_constraint.preserve_asm_goto or
@@ -1272,17 +1264,20 @@ def _x86_asm_goto_zero_test_recipe(approved: ApprovedTargetLoweringPlan):
             flow.asm_goto_fallthrough_continuation_id != flow.fallthrough_continuations[0] or
             set(flow.asm_goto_successor_continuation_ids) !=
                 ({flow.fallthrough_continuations[0]} | {item.target_continuation_id for item in flow.asm_goto_labels}) or
-            len(operands) != 1):
+            tuple(item.source_operand_index for item in operands) != indexes
+            or len({item.required_width_bits for item in operands}) != 1):
         return None
     operand = operands[0]
-    if (operand.role is not TargetOperandRole.INPUT or
-            operand.allowed_classes != frozenset({TargetOperandClass.GENERAL_REGISTER}) or
-            operand.required_width_bits not in {32, 64} or
-            operand.tied_to_source_operand_index is not None or
-            operand.early_clobber or operand.requires_fixed_register):
+    if any(item.role is not TargetOperandRole.INPUT or
+            item.allowed_classes != frozenset({TargetOperandClass.GENERAL_REGISTER}) or
+            item.required_width_bits not in {32, 64} or
+            item.tied_to_source_operand_index is not None or
+            item.early_clobber or item.requires_fixed_register for item in operands):
         return None
     suffix = "l" if operand.required_width_bits == 32 else "q"
     label = flow.asm_goto_labels[0]
+    jump = PREDICATE_JUMPS[authority.condition_kind]
+    compare = f"cmp{suffix} %1, %0" if len(indexes) == 2 else f"test{suffix} %0, %0"
     if (authority.lhs_binding != f"operand:{operand.source_operand_index}" or
             authority.taken_label_identity != label.label or
             authority.taken_successor_block != label.target_continuation_id or
@@ -1292,9 +1287,9 @@ def _x86_asm_goto_zero_test_recipe(approved: ApprovedTargetLoweringPlan):
         RendererContractKind.GNU_ASM_GOTO,
         GnuAsmGotoRecipe(
             # Keep recipe text logical, rather than pre-escaped for C.
-            template=f"test{suffix} %0, %0\n\t{jump} %l[{label.label}]",
+            template=f"{compare}\n\t{jump} %l[{label.label}]",
             output_operand_indexes=(),
-            input_operand_indexes=(operand.source_operand_index,),
+            input_operand_indexes=indexes,
             label_bindings=(GnuAsmGotoLabelBinding(
                 label=label.label,
                 target_continuation_id=label.target_continuation_id,
@@ -1543,10 +1538,18 @@ GPR_INTEGER_RENDERER_CONTRACT_REGISTRY = RendererContractRegistry(
             )
         ),
         RegisteredRendererContract(
+            "x86.gnu-att.asm-goto.compare.u32-u64.v1",
+            TargetLoweringKind.STRUCTURED_CONTROL_FLOW,
+            "x86.gnu-att.asm-goto.compare.u32-u64",
+            _x86_asm_goto_predicate_recipe,
+            "structured_control_flow_contract",
+            frozenset({"x86:gpr_inline_asm"}),
+        ),
+        RegisteredRendererContract(
             "x86.gnu-att.asm-goto.bzero.u32-u64.v1",
             TargetLoweringKind.STRUCTURED_CONTROL_FLOW,
             "x86.gnu-att.asm-goto.bzero.u32-u64",
-            _x86_asm_goto_zero_test_recipe,
+            _x86_asm_goto_predicate_recipe,
             "structured_control_flow_contract",
             frozenset({"x86:gpr_inline_asm"}),
         ),
@@ -1554,7 +1557,7 @@ GPR_INTEGER_RENDERER_CONTRACT_REGISTRY = RendererContractRegistry(
             "x86.gnu-att.asm-goto.bnonzero.u32-u64.v1",
             TargetLoweringKind.STRUCTURED_CONTROL_FLOW,
             "x86.gnu-att.asm-goto.bnonzero.u32-u64",
-            _x86_asm_goto_zero_test_recipe,
+            _x86_asm_goto_predicate_recipe,
             "structured_control_flow_contract",
             frozenset({"x86:gpr_inline_asm"}),
         ),

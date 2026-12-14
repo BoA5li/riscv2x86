@@ -637,10 +637,8 @@ def _generate_cfg_candidates(
     if facts.has_asm_goto_semantics:
         requirements.add(PlanRequirement.PRESERVE_ASM_GOTO)
 
-    asm_goto_semantic_contract_id = {
-        "zero": "x86.gnu-att.asm-goto.bzero.u32-u64.v1",
-        "nonzero": "x86.gnu-att.asm-goto.bnonzero.u32-u64.v1",
-    }.get(facts.asm_goto_condition_kind)
+    from .asm_goto_region import PREDICATE_CONTRACTS
+    asm_goto_semantic_contract_id = PREDICATE_CONTRACTS.get(facts.asm_goto_condition_kind)
 
     return [
         _plan(

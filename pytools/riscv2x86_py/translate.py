@@ -3829,6 +3829,7 @@ def _translate_phase6_proof_pipeline(
             "x86.gnu-att.memory.store.gpr-address-disp32.u16.v1",
             "x86.gnu-att.memory.store.gpr-address-disp32.u32.v1",
             "x86.gnu-att.memory.store.gpr-address-disp32.u64.v1",
+            "x86.gnu-att.asm-goto.compare.u32-u64.v1",
             "x86.gnu-att.asm-goto.bzero.u32-u64.v1",
             "x86.gnu-att.asm-goto.bnonzero.u32-u64.v1",
             *("helper." + item for item in DEFAULT_RUNTIME_HELPER_CONTRACTS),

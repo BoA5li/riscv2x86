@@ -22,7 +22,7 @@ def test_actual_compressed_branch_ram_target_does_not_become_second_predicate():
     transfer = conditional_transfer_from_op(branch)
     assert transfer.target_kind == 'machine_address'
     assert transfer.condition is condition
-    assert _normalize_asm_goto_predicate([compare, branch], branch) == ('zero', register)
+    assert _normalize_asm_goto_predicate([compare, branch], branch) == ('zero', (register,))
 
 
 def test_constant_target_preserves_pcode_relative_role_and_constant_condition_role():

@@ -10,6 +10,42 @@ class AsmGotoRegionError(ValueError):
         self.reason_code = code
 
 
+BINARY_PREDICATES = {
+    "INT_EQUAL": "eq", "INT_NOTEQUAL": "ne",
+    "INT_SLESS": "signed_lt", "INT_SLESSEQUAL": "signed_le",
+    "INT_LESS": "unsigned_lt", "INT_LESSEQUAL": "unsigned_le",
+}
+PREDICATE_JUMPS = {
+    "zero": "je", "nonzero": "jne", "eq": "je", "ne": "jne",
+    "signed_lt": "jl", "signed_le": "jle", "unsigned_lt": "jb", "unsigned_le": "jbe",
+}
+BINARY_CONTRACT = "x86.gnu-att.asm-goto.compare.u32-u64.v1"
+PREDICATE_CONTRACTS = {
+    kind: f"x86.gnu-att.asm-goto.b{kind}.u32-u64.v1"
+    if kind in {"zero", "nonzero"} else BINARY_CONTRACT
+    for kind in PREDICATE_JUMPS
+}
+
+
+def predicate_operand_indexes(authority):
+    """Return the ordered GNU operand slots from checked source authority."""
+    if authority.condition_kind not in PREDICATE_CONTRACTS:
+        return ()
+    binary = authority.condition_kind in BINARY_PREDICATES.values()
+    if binary != (authority.rhs_binding is not None):
+        return ()
+    bindings = (authority.lhs_binding, authority.rhs_binding) if binary else (authority.lhs_binding,)
+    indexes = []
+    for binding in bindings:
+        if not isinstance(binding, str) or not binding.startswith("operand:"):
+            return ()
+        number = binding.removeprefix("operand:")
+        if not number.isascii() or not number.isdecimal():
+            return ()
+        indexes.append(int(number))
+    return tuple(indexes) if len(set(indexes)) == len(indexes) else ()
+
+
 def close_predicate_region(blocks, branch):
     """Prove the supported region has no effects outside the predicate slice.
 
@@ -24,7 +60,7 @@ def close_predicate_region(blocks, branch):
     if not ops or ops[-1] is not branch or sum(o.opcode.upper() == 'CBRANCH' for o in ops) != 1:
         reject('EXIT_NOT_FINAL', 'The conditional exit must be unique and final')
     producers, positions = {}, {}
-    allowed = {'COPY', 'INT_ZEXT', 'INT_SEXT', 'BOOL_NEGATE', 'INT_EQUAL', 'INT_NOTEQUAL'}
+    allowed = {'COPY', 'INT_ZEXT', 'INT_SEXT', 'BOOL_NEGATE', *BINARY_PREDICATES}
     for position, op in enumerate(ops[:-1]):
         if op.opcode.upper() not in allowed or op.output is None:
             reject('EFFECT_UNSUPPORTED', 'Region contains an operation outside the pure predicate vocabulary')

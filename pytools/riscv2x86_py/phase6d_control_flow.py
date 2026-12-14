@@ -21,13 +21,11 @@ def prove(r):
         # Prove the concrete, registered zero/nonzero branch family.  All
         # facts below originated in SourceSemanticModel/6C constraints; this
         # gate deliberately does not read asm, CFG text, or renderer text.
-        semantic_ids = {
-            "zero": "x86.gnu-att.asm-goto.bzero.u32-u64.v1",
-            "nonzero": "x86.gnu-att.asm-goto.bnonzero.u32-u64.v1",
-        }
+        from .asm_goto_region import PREDICATE_CONTRACTS as semantic_ids, predicate_operand_indexes
         kind = s.control_flow.asm_goto_condition_kind
         index = s.control_flow.asm_goto_condition_operand_index
         authority = s.control_flow.asm_goto_authority
+        indexes = predicate_operand_indexes(authority) if authority is not None else ()
         expected_binding = None if index is None else f"asm-goto:{kind}:operand:{index}"
         if (authority is None or not authority.complete or
                 not authority.predicate_region_identity or
@@ -56,7 +54,7 @@ def prove(r):
                 any(item.source_continuation_id != item.target_continuation_id
                     for item in contract.asm_goto_labels) or
                 authority.lhs_binding != f"operand:{index}" or
-                authority.rhs_binding is not None or
+                not indexes or indexes[0] != index or
                 authority.taken_label_identity != contract.asm_goto_labels[0].label or
                 authority.taken_successor_block !=
                     contract.asm_goto_labels[0].target_continuation_id or
@@ -78,15 +76,18 @@ def prove(r):
             return reject(r, SemanticProofReasonCode.CONTROL_FLOW_UNPRESERVED)
         source_operands = {item.source_operand_index: item for item in s.operands.operands}
         target_operands = tuple(c.operand_constraints)
-        source = source_operands.get(index)
-        if (source is None or len(target_operands) != 1 or
-                target_operands[0].source_operand_index != index or
-                target_operands[0].role is not TargetOperandRole.INPUT or
-                target_operands[0].allowed_classes != frozenset({TargetOperandClass.GENERAL_REGISTER}) or
-                target_operands[0].required_width_bits not in {32, 64} or
-                target_operands[0].required_width_bits != source.width_bits or
-                target_operands[0].required_signedness != source.signedness or
-                s.memory.reads_memory or s.memory.writes_memory or
+        if (tuple(item.source_operand_index for item in target_operands) != indexes
+                or set(source_operands) != set(indexes)
+                or len({item.required_width_bits for item in target_operands}) != 1
+                or any(item.role is not TargetOperandRole.INPUT
+                       or item.allowed_classes != frozenset({TargetOperandClass.GENERAL_REGISTER})
+                       or item.required_width_bits not in {32, 64}
+                       or item.required_width_bits != source_operands[item.source_operand_index].width_bits
+                       or item.required_signedness != source_operands[item.source_operand_index].signedness
+                       or item.early_clobber or item.requires_fixed_register
+                       or item.tied_to_source_operand_index is not None
+                       for item in target_operands)
+                or s.memory.reads_memory or s.memory.writes_memory or
                 s.atomic.present or
                 (s.barrier.present and not (
                     s.shell.has_memory_clobber and s.barrier.compiler_barrier and

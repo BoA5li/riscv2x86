@@ -115,7 +115,8 @@ class AsmGotoControlFlowAuthority:
     machine_continuation_join_payload: dict = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        if self.condition_kind not in {"zero", "nonzero", "eq", "ne", "unsigned_lt"}:
+        from .asm_goto_region import predicate_operand_indexes
+        if not predicate_operand_indexes(self):
             raise ValueError("unsupported asm-goto condition authority")
         if (not self.fragment_id or not self.lhs_binding or
                 not self.taken_label_identity or not self.taken_successor_block or
@@ -926,27 +927,49 @@ def _normalize_asm_goto_predicate(
             inverted = not inverted
             condition = producer.inputs[0]
             continue
-        if opcode not in {"INT_EQUAL", "INT_NOTEQUAL"} \
-                or len(producer.inputs) != 2:
+        from .asm_goto_region import BINARY_PREDICATES
+        if opcode not in BINARY_PREDICATES or len(producer.inputs) != 2:
             return None
         pairs = ((producer.inputs[0], producer.inputs[1]),
                  (producer.inputs[1], producer.inputs[0]))
         matches = [(value, constant) for value, constant in pairs
                    if getattr(constant, "kind", None) is VarKind.CONST
                    and getattr(constant, "offset", None) == 0]
-        if len(matches) != 1:
-            return None
+        if opcode not in {"INT_EQUAL", "INT_NOTEQUAL"} or len(matches) != 1:
+            # Preserve the width at which signedness and ordering are defined.
+            carriers = []
+            for value in producer.inputs:
+                while value in producers:
+                    copy = producers[value]
+                    if (copy.opcode.upper() != "COPY" or not transparent(copy)
+                            or not precedes(copy, producer)):
+                        return None
+                    value = copy.inputs[0]
+                if value.kind is not VarKind.REG:
+                    return None
+                carriers.append(value)
+            if producer.output.size != 1 or carriers[0].size != carriers[1].size:
+                return None
+            kind = BINARY_PREDICATES[opcode]
+            if inverted:
+                if kind in {"eq", "ne"}:
+                    kind = "ne" if kind == "eq" else "eq"
+                else:
+                    domain, relation = kind.rsplit("_", 1)
+                    kind = domain + ("_le" if relation == "lt" else "_lt")
+                    carriers.reverse()
+            return kind, tuple(carriers)
         condition = resolve_value(matches[0][0], seen, producer)
         if condition is None or getattr(condition, "kind", None) is not VarKind.REG:
             return None
         zero_when_true = opcode == "INT_EQUAL"
         if inverted:
             zero_when_true = not zero_when_true
-        return ("zero" if zero_when_true else "nonzero", condition)
+        return ("zero" if zero_when_true else "nonzero", (condition,))
     condition = resolve_value(condition, seen, consumer)
     if condition is None or getattr(condition, "kind", None) is not VarKind.REG:
         return None
-    return ("zero" if inverted else "nonzero", condition)
+    return ("zero" if inverted else "nonzero", (condition,))
 
 
 def _build_asm_goto_control_flow_authority(
@@ -1054,10 +1077,8 @@ def _build_asm_goto_control_flow_authority(
                       'Decoded target does not select the assembler-bound source continuation')
     normalized = _normalize_asm_goto_predicate(semantic_ops, branch)
     if normalized is None:
-        return record("predicate_normalization", "ASM_GOTO_PREDICATE_UNSUPPORTED", "Predicate is outside the closed zero/nonzero def-use vocabulary")
-    condition_kind, register_value = normalized
-    if getattr(register_value, "kind", None) is not VarKind.REG:
-        return record("operand_join", "ASM_GOTO_PREDICATE_CARRIER_UNSUPPORTED", "Normalized predicate has no register carrier")
+        return record("predicate_normalization", "ASM_GOTO_PREDICATE_UNSUPPORTED", "Predicate is outside the closed register comparison vocabulary")
+    condition_kind, register_values = normalized
 
     register_to_operand: dict[str, int] = {}
     for register, index in runtime_status.rv_to_operand_index.items():
@@ -1065,15 +1086,21 @@ def _build_asm_goto_control_flow_authority(
         if not canonical or canonical in register_to_operand:
             return record("operand_join", "ASM_GOTO_REGISTER_OPERAND_AMBIGUOUS", "Register-to-operand map is not unique")
         register_to_operand[canonical] = index
-    register = canonicalize_riscv_register_name(getattr(register_value, "name", ""))
-    operand_index = register_to_operand.get(register)
+    indexes = tuple(register_to_operand.get(canonicalize_riscv_register_name(value.name))
+                    for value in register_values)
     by_index = {item.source_operand_index: item for item in operands.operands}
-    operand = by_index.get(operand_index)
-    if (operand is None or operand.kind is not SourceOperandKind.REGISTER or
-            operand.access is not SourceOperandAccess.INPUT or
-            not operand.reads or operand.writes or operand.width_bits not in {32, 64} or
-            operand.signedness is SourceSignedness.UNKNOWN):
-        return record("operand_join", "ASM_GOTO_PREDICATE_OPERAND_UNBOUND", "Predicate must bind one complete read-only integer input")
+    if len(set(indexes)) != len(indexes) or set(indexes) != set(by_index):
+        return record("operand_join", "ASM_GOTO_PREDICATE_OPERAND_UNBOUND",
+                      "Predicate must account for each declared input")
+    for index, register_value in zip(indexes, register_values):
+        operand = by_index[index]
+        if (operand.kind is not SourceOperandKind.REGISTER or
+                operand.access is not SourceOperandAccess.INPUT or not operand.reads
+                or operand.writes or operand.width_bits not in {32, 64}
+                or operand.signedness is SourceSignedness.UNKNOWN
+                or (len(indexes) == 2 and operand.width_bits != register_value.size * 8)):
+            return record("operand_join", "ASM_GOTO_PREDICATE_OPERAND_UNBOUND",
+                          "Predicate needs width-matched read-only register input")
 
     edge = shell.goto_edges[0]
     fallthrough = shell.asm_goto_fallthrough_continuation_id
@@ -1091,7 +1118,8 @@ def _build_asm_goto_control_flow_authority(
     return AsmGotoControlFlowAuthority(
         fragment_id=str(fragment.id or fragment.fragmentId),
         condition_kind=condition_kind,
-        lhs_binding=f"operand:{operand_index}", rhs_binding=None,
+        lhs_binding=f"operand:{indexes[0]}",
+        rhs_binding=f"operand:{indexes[1]}" if len(indexes) == 2 else None,
         taken_label_identity=edge[1], taken_successor_block=taken,
         fallthrough_successor_block=fallthrough,
         external_label_index=edge[2], goto_outputs=output_ids,
@@ -5270,7 +5298,7 @@ def _build_operation_model(
         # other operation kinds retain unknown and therefore fail closed.
         may_trap=(False if (proven_local_branch_select or
                             (control_flow.has_asm_goto and
-                             control_flow.asm_goto_condition_kind in {"zero", "nonzero"} and
+                             control_flow.asm_goto_authority is not None and control_flow.asm_goto_authority.complete and
                              control_flow.asm_goto_condition_operand_index is not None and
                              not memory.reads_memory and
                              not memory.writes_memory and

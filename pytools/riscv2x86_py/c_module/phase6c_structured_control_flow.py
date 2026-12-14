@@ -91,13 +91,14 @@ def derive_structured_control_flow_constraints(source_model: SourceSemanticModel
     # This is intentionally a narrow contract family.  A condition is never
     # reconstructed from template text here: Phase 4 recorded a normalized
     # fact and Phase 6A exposed it through SourceSemanticModel.
-    branch_operand = None
+    from ..asm_goto_region import PREDICATE_CONTRACTS, predicate_operand_indexes
+    branch_operands = ()
     if cf.has_asm_goto:
         authority = cf.asm_goto_authority
         if (authority is None or not authority.complete or
                 authority.fragment_id == "" or
                 authority.condition_kind != cf.asm_goto_condition_kind or
-                authority.condition_kind not in {"zero", "nonzero"} or
+                authority.condition_kind not in PREDICATE_CONTRACTS or
                 cf.asm_goto_condition_operand_index is None):
             return _failure(candidate_plan, "STRUCTURED_CONTROL_FLOW_BRANCH_CONDITION_UNSUPPORTED")
         expected_binding = (
@@ -106,19 +107,18 @@ def derive_structured_control_flow_constraints(source_model: SourceSemanticModel
         )
         if candidate_plan.metadata.get("cfg_branch_condition_binding_id") != expected_binding:
             return _failure(candidate_plan, "STRUCTURED_CONTROL_FLOW_BRANCH_CONDITION_UNSUPPORTED")
-        matching = [item for item in source_model.operands.operands
-                    if item.source_operand_index == cf.asm_goto_condition_operand_index]
-        if len(matching) != 1:
+        indexes = predicate_operand_indexes(authority)
+        by_index = {item.source_operand_index: item for item in source_model.operands.operands}
+        if not indexes or indexes[0] != cf.asm_goto_condition_operand_index or set(indexes) != set(by_index):
             return _failure(candidate_plan, "STRUCTURED_CONTROL_FLOW_BRANCH_OPERAND_UNSAFE")
-        branch_operand = matching[0]
-        if (branch_operand.kind is not SourceOperandKind.REGISTER or
-                branch_operand.access is not SourceOperandAccess.INPUT or
-                not branch_operand.reads or branch_operand.writes or
-                branch_operand.width_bits not in {32, 64} or
-                branch_operand.early_clobber or
-                branch_operand.tied_to_source_operand_index is not None or
-                branch_operand.fixed_register_name is not None or
-                source_model.memory.reads_memory or source_model.memory.writes_memory or
+        branch_operands = tuple(by_index[index] for index in indexes)
+        if (len({item.width_bits for item in branch_operands}) != 1
+                or any(item.kind is not SourceOperandKind.REGISTER
+                    or item.access is not SourceOperandAccess.INPUT
+                    or not item.reads or item.writes or item.width_bits not in {32, 64}
+                    or item.early_clobber or item.tied_to_source_operand_index is not None
+                    or item.fixed_register_name is not None for item in branch_operands)
+                or source_model.memory.reads_memory or source_model.memory.writes_memory or
                 source_model.atomic.present or
                 (source_model.barrier.present and not (
                     source_model.shell.has_memory_clobber and
@@ -129,7 +129,7 @@ def derive_structured_control_flow_constraints(source_model: SourceSemanticModel
             return _failure(candidate_plan, "STRUCTURED_CONTROL_FLOW_BRANCH_OPERAND_UNSAFE")
         if (authority.lhs_binding !=
                 f"operand:{cf.asm_goto_condition_operand_index}" or
-                authority.rhs_binding is not None or authority.goto_outputs or
+                authority.goto_outputs or
                 authority.clobbers != tuple(sorted(set(source_model.shell.normalized_clobbers))) or
                 authority.memory_effect != ("compiler_barrier" if
                     source_model.shell.has_memory_clobber else "none")):
@@ -178,7 +178,7 @@ def derive_structured_control_flow_constraints(source_model: SourceSemanticModel
     if cf.has_asm_goto and merge_requirements:
         return _failure(candidate_plan, "STRUCTURED_CONTROL_FLOW_BRANCH_CONDITION_UNSUPPORTED")
     semantic_contract_id = (
-        f"x86.gnu-att.asm-goto.b{cf.asm_goto_condition_kind}.u32-u64.v1"
+        PREDICATE_CONTRACTS[cf.asm_goto_condition_kind]
         if cf.has_asm_goto else "x86.structured-cfg.explicit.v1"
     )
     contract = StructuredControlFlowContract(continuations, fallthrough, tuple(labels),
@@ -188,14 +188,14 @@ def derive_structured_control_flow_constraints(source_model: SourceSemanticModel
         cf.asm_goto_successor_continuation_ids, cf.asm_goto_authority)
     flow = TargetControlFlowConstraint(preserve_control_flow=True,
         preserve_asm_goto=cf.has_asm_goto)
-    operands = () if branch_operand is None else (
+    operands = tuple(
         TargetOperandConstraint(
             source_operand_index=branch_operand.source_operand_index,
             role=TargetOperandRole.INPUT,
             allowed_classes=frozenset({TargetOperandClass.GENERAL_REGISTER}),
             required_width_bits=branch_operand.width_bits,
             required_signedness=branch_operand.signedness,
-        ),
+        ) for branch_operand in branch_operands
     )
     return TargetConstraintDerivationResult.succeeded(TargetConstraintModel(plan_id=candidate_plan.plan_id,
         environment=target_environment, structured_control_flow_contract=contract,
