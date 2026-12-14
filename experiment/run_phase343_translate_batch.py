@@ -83,6 +83,7 @@ def main():
         parser.add_argument(f"--{flag}", type=Path, required=True)
     parser.add_argument("--clang", default="clang-10", help="RV64 AST inspection compiler")
     parser.add_argument("--retry-from", type=Path, help="Prior batch directory; select translation_failed cases")
+    parser.add_argument("--case", action="append", default=[], help="Select a corpus case by name. May be repeated.")
     parser.add_argument("--jobs", type=int, default=1)
     parser.add_argument("--timeout", type=int, default=600, help="Seconds per stage")
     parser.add_argument("--suite", choices=["all", *SUITES], default="all")
@@ -123,6 +124,12 @@ def main():
         prior_cases = read(previous / "cases.json")
         files = {r["file"] for r in prior_cases if r["status"] == "translation_failed"}
         selected = [row for row in selected if row["file"] in files]
+    if args.case:
+        requested = set(args.case)
+        available = {Path(row["file"]).stem for row in selected}
+        if requested - available:
+            parser.error(f"cases outside the selected inventory: {sorted(requested - available)}")
+        selected = [row for row in selected if Path(row["file"]).stem in requested]
     if not selected:
         parser.error("no cases selected")
     output = tooling / "experiment/results"
@@ -136,7 +143,7 @@ def main():
         "frontendSha256": FRONTEND_SHA256, "python": sys.executable, "ghidra": str(ghidra),
         "frontendFlags": flags, "inspectionCompiler": clang,
         "inspectionCompilerSha256": digest(Path(clang)),
-        "suite": args.suite, "retryFrom": str(args.retry_from.resolve()) if args.retry_from else None,
+        "suite": args.suite, "selectedCases": sorted(set(args.case)), "retryFrom": str(args.retry_from.resolve()) if args.retry_from else None,
         "validationExecuted": False,
         "environmentCases": "translation under common frontend configuration; no environment sidecar or harness",
     })

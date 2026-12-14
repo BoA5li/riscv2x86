@@ -206,3 +206,36 @@ int main(void) {
         histories = [tuple(map(int, line.split())) for line in output.splitlines()]
         assert len(histories) == 16
         assert all(history in allowed for history in histories), (side, histories)
+
+
+@pytest.mark.parametrize("encoding", ["2fa5c580", "2fa5c5c0"])
+@pytest.mark.parametrize("mutation", [None, "predicate", "store_value", "exit", "store_address"])
+def test_archived_word_extrema_branch_is_closed_only_with_matching_dataflow(encoding, mutation):
+    from dataclasses import replace
+    import pypcode
+    from riscv2x86_py.atomic_extrema import has_closed_lifter_branch
+    from riscv2x86_py.ghidra_pythonrun_bridge import PythonRunRegisterNameResolver
+    from riscv2x86_py.lift import lift
+    from riscv2x86_py.pcode_ir import from_lifted
+
+    ctx = pypcode.Context("RISCV:LE:64:default")
+    registers = {("register", ctx.registers[name].offset, width): name
+                 for name in ("a0", "a1", "a2") for width in (4, 8)}
+    lifted = lift(bytes.fromhex(encoding), xlen=64,
+                  register_name_resolver=PythonRunRegisterNameResolver(registers),
+                  require_authoritative_register_names=True)
+    assert lifted.ok, lifted.error
+    blocks, summary = from_lifted(lifted.insns)
+    operations = blocks[0].instructions[0].ops
+    branch = next(op for op in operations if op.opcode == "CBRANCH")
+    store = next(op for op in operations if op.opcode == "STORE")
+    compare = next(op for op in operations if op.output == branch.inputs[1])
+    if mutation == "predicate":
+        compare.inputs.reverse()
+    elif mutation == "store_value":
+        store.inputs[2] = compare.inputs[0]
+    elif mutation == "exit":
+        branch.inputs[0] = replace(branch.inputs[0], offset=branch.inputs[0].offset + 4)
+    elif mutation == "store_address":
+        store.inputs[1] = replace(store.inputs[1], offset=store.inputs[1].offset + 1024)
+    assert has_closed_lifter_branch(blocks, summary.atomic_semantics) is (mutation is None)

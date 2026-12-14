@@ -86,25 +86,84 @@ def has_closed_lifter_branch(blocks, atomic_semantics):
             or insn.has_call_or_return_op or insn.has_unknown_barrier or insn.barrier_info):
         return False
     body = [op for op in insn.ops if op.opcode != "IMARK"]
-    ops = [op.opcode for op in body]
-    discard = atomic_semantics.result_binding is None
-    prefix = ["COPY", "COPY", "LOAD"]
-    projection = ["COPY" if atomic_semantics.width_bits == atomic_semantics.register_width_bits else "INT_SEXT"]
-    if discard:
-        prefix.insert(0, "COPY")
-        if len(body) <= 4:
-            return False
-        initial = body[0]
-        if (initial.output is None or initial.output.kind is not VarKind.UNIQUE
-                or len(initial.inputs) != 1 or initial.inputs[0].kind is not VarKind.CONST
-                or initial.inputs[0].offset != 0 or body[4].output != initial.output):
-            return False
-    relation = EXTREMA_RELATIONS[atomic_semantics.operation_kind]
-    compare = "INT_SLESSEQUAL" if relation.startswith("signed") else "INT_LESSEQUAL"
-    if ops != [*prefix, *projection, compare, "CBRANCH", "STORE"]:
+    if len(body) < 5:
         return False
-    branch = next(op for op in insn.ops if op.opcode == "CBRANCH")
-    if branch.output is not None or len(branch.inputs) != 2:
+    compare, branch, store = body[-3:]
+    relation = EXTREMA_RELATIONS[atomic_semantics.operation_kind]
+    comparison_opcode = "INT_SLESSEQUAL" if relation.startswith("signed_") else "INT_LESSEQUAL"
+    width = atomic_semantics.width_bits // 8
+    register_width = atomic_semantics.register_width_bits // 8
+    if width not in {4, 8} or register_width not in {4, 8} or width > register_width:
+        return False
+
+    # Resolve temporary copies in execution order. Register views may be
+    # narrower than XLEN, but may only refer to the original source value.
+    values = {}
+    load = None
+    result_written = False
+    discard = atomic_semantics.result_binding is None
+
+    def read(var):
+        if var.kind is VarKind.UNIQUE:
+            return values.get(var)
+        if var.kind is VarKind.REG and not (
+                result_written and var.name == atomic_semantics.result_binding):
+            return ("register", var.name)
+        return None
+
+    address = ("register", atomic_semantics.address_binding)
+    incoming = ("register", atomic_semantics.input_value_binding)
+    for op in body[:-3]:
+        out = op.output
+        if out is not None and out.kind is VarKind.UNIQUE and any(
+                old != out and old.space == out.space and old.offset < out.offset + out.size
+                and out.offset < old.offset + old.size for old in values):
+            return False
+        if op.opcode == "LOAD":
+            if (load is not None or out is None or out.kind is not VarKind.UNIQUE
+                    or out.size != width or len(op.inputs) != 2
+                    or op.inputs[0].kind is not VarKind.CONST
+                    or op.inputs[1].size != register_width or read(op.inputs[1]) != address):
+                return False
+            load = op
+            values[out] = ("old",)
+            continue
+        if out is None or len(op.inputs) != 1:
+            return False
+        source = op.inputs[0]
+        token = read(source)
+        if op.opcode == "COPY" and source.size == out.size and out.kind is VarKind.UNIQUE:
+            if token in (address, incoming, ("old",)) and values.get(out) != ("discard_zero",):
+                values[out] = token
+                continue
+            if discard and source.kind is VarKind.CONST and source.offset == 0:
+                values[out] = ("discard_zero",)
+                continue
+        expected_projection = "COPY" if width == register_width else "INT_SEXT"
+        output_matches = (
+            (out.kind is VarKind.CONST and out.offset == 0
+             or out.kind is VarKind.REG and out.name in {"zero", "x0"}
+             or out.kind is VarKind.UNIQUE and values.get(out) == ("discard_zero",))
+            if discard else out.kind is VarKind.REG and out.name == atomic_semantics.result_binding
+        )
+        if (result_written or op.opcode != expected_projection or not output_matches
+                or token != ("old",) or source.size != width or out.size != register_width):
+            return False
+        result_written = True
+
+    if load is None or not result_written:
+        return False
+    order = (("old",), incoming) if relation.endswith("_min") else (incoming, ("old",))
+    if (compare.opcode != comparison_opcode or compare.output is None
+            or compare.output.kind is not VarKind.UNIQUE or compare.output.size != 1
+            or len(compare.inputs) != 2 or any(var.size != width for var in compare.inputs)
+            or tuple(map(read, compare.inputs)) != order
+            or branch.opcode != "CBRANCH" or branch.output is not None
+            or len(branch.inputs) != 2 or branch.inputs[1] != compare.output
+            or store.opcode != "STORE" or store.output is not None or len(store.inputs) != 3
+            or store.inputs[0] != load.inputs[0] or store.inputs[1].size != register_width
+            or read(store.inputs[1]) != address or store.inputs[2].size != width
+            or read(store.inputs[2]) != incoming):
         return False
     target = branch.inputs[0]
     return (target.kind is VarKind.MEM and target.space == "ram"
