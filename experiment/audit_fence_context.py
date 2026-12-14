@@ -6,6 +6,7 @@ from pathlib import Path
 
 from riscv2x86_py.compiler_call_dependencies import acquire
 from riscv2x86_py.compiler_call_inventory import closure
+from riscv2x86_py.compiler_local_object_uses import audit_local_object_uses
 from riscv2x86_py.requirement_staging import atomic_json
 
 
@@ -33,7 +34,8 @@ def audit(run, cases, entry):
         if joins["flags"] != flags:
             raise ValueError(f"frontend flag mismatch for {case}")
         evidence = acquire(source, clang=str(clang), target="riscv64",
-                           compile_args=arguments)
+                           compile_args=arguments, include_ast=True)
+        ast = evidence.pop("ast")
         calls = evidence["inventory"]
         if calls["sourceDigest"] != joins["sourceDigest"]:
             raise ValueError(f"source digest mismatch for {case}")
@@ -41,6 +43,7 @@ def audit(run, cases, entry):
         if len(roots) > 1:
             raise ValueError(f"ambiguous proposed entry for {case}")
         call_closure = closure(calls, roots[0]["functionIdentity"]) if roots else None
+        object_uses = audit_local_object_uses(ast, calls, call_closure) if call_closure else None
         blockers = [
             "linked-executable-and-entry-closure-unproven",
             "observer-and-memory-object-closure-unproven",
@@ -54,6 +57,7 @@ def audit(run, cases, entry):
             "source": str(source),
             "compilerEvidence": evidence,
             "sourceCallClosure": call_closure,
+            "localObjectUses": object_uses,
             "blockers": blockers,
         })
 
@@ -77,8 +81,11 @@ def main():
     atomic_json(args.output, result)
     for record in result["cases"]:
         call_closure = record["sourceCallClosure"] or {}
+        uses = (record["localObjectUses"] or {}).get("directLocalAddressArguments", [])
         print(json.dumps({
             "case": record["case"],
+            "localAddressArguments": len(uses),
+            "directReadMatches": sum(item["matchesDirectReadPattern"] for item in uses),
             "callBlockers": call_closure.get("unresolvedPrerequisites", []),
             "blockers": record["blockers"],
         }))
