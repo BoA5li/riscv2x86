@@ -64,6 +64,11 @@ def machine_region(raw, symbol):
     transfers = {row["entryAddress"]: row for row in facts["externalTransferIdentities"]}
     direct = []
     unresolved = []
+    local_calls = []
+    if facts["machine"] == 243:
+        import pypcode
+        from riscv2x86_py.rv64_local_return_effect import derive as local_effect
+        context = pypcode.Context(facts["language"])
     for op in facts["controlOperations"]:
         if op["opcode"] not in {"CALL", "CALLIND", "BRANCHIND", "BRANCH"} or not op["inputs"]:
             continue
@@ -73,11 +78,18 @@ def machine_region(raw, symbol):
                            "opcode": op["opcode"], "target": target})
         if (op["opcode"] in {"CALL", "CALLIND", "BRANCHIND"}
                 and not (target and target.get("staticTargetIdentityChecked") is True)):
-            unresolved.append({"instructionAddress": op["instructionAddress"],
-                               "opcode": op["opcode"], "target": target})
+            local = None
+            if facts["machine"] == 243 and op["opcode"] == "CALL" and target is not None:
+                local = local_effect(raw, context, op["instructionAddress"], target["entryAddress"])
+            if local is None:
+                unresolved.append({"instructionAddress": op["instructionAddress"],
+                                   "opcode": op["opcode"], "target": target})
+            else:
+                local_calls.append(local)
     return {"functionSymbol": symbol, "address": facts["virtualAddress"],
             "codeDigest": facts["codeDigest"], "linearDecodeComplete": facts["linearByteDecodeComplete"],
             "directExternalTransfers": direct, "unresolvedCallOrIndirectTransfers": unresolved,
+            "boundedLocalCallEffects": local_calls,
             "gaps": facts["gaps"]}
 
 
