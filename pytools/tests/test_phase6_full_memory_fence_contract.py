@@ -1,5 +1,7 @@
 """Proof-gated regression coverage for the narrow full RISC-V fence route."""
 
+from itertools import permutations
+import json
 from pathlib import Path
 import shutil
 import subprocess
@@ -212,6 +214,11 @@ def test_directional_fences_have_source_order_but_require_target_equivalence(
     )
     assert not derived.success
     assert derived.details["reason"] == "directional-fence-target-equivalence-unproven"
+    assert {
+        tuple(pair) for pair in json.loads(derived.details["additionalTargetFencePairs"])
+    } == {(a, b) for a in "RW" for b in "RW"} - {
+        (a, b) for a in predecessors for b in successors
+    }
 
 
 def test_canonical_summary_marks_standalone_full_fence_as_no_control_flow() -> None:
@@ -315,3 +322,53 @@ def test_canonical_summary_decodes_numeric_fence_masks_from_lifter() -> None:
     assert barrier.pred_mask == FenceSet.R | FenceSet.W
     assert barrier.succ_mask == FenceSet.R | FenceSet.W
     assert barrier.semantics_complete
+
+
+def _independent_access_outcomes(threads, ordered_pairs):
+    """Enumerate these litmus tests' independent aligned accesses.
+
+    Each event has a fixed address, all writes store one, and neither thread
+    reads its own writes. Same-address local ordering, forwarding, and data
+    dependencies therefore require no additional rules in these fixtures.
+    """
+    events = tuple(event for thread in threads for event in thread)
+    edges = [
+        (before, after) for before, after in threads
+        if (before[0], after[0]) in ordered_pairs
+    ]
+    outcomes = set()
+    for order in permutations(events):
+        positions = {event: index for index, event in enumerate(order)}
+        if any(positions[a] >= positions[b] for a, b in edges):
+            continue
+        memory = {"x": 0, "y": 0}
+        reads = {}
+        for kind, address, label in order:
+            if kind == "W":
+                memory[address] = 1
+            else:
+                reads[label] = memory[address]
+        outcomes.add((reads["r0"], reads["r1"]))
+    return outcomes
+
+
+@pytest.mark.parametrize(("ordering", "threads", "witness"), [
+    ("r_r", ((("R", "x", "r0"), ("W", "y", "s0")),
+             (("R", "y", "r1"), ("W", "x", "s1"))), (1, 1)),
+    ("w_w", ((("R", "x", "r0"), ("W", "y", "s0")),
+             (("R", "y", "r1"), ("W", "x", "s1"))), (1, 1)),
+    ("rw_r", ((("W", "x", "s0"), ("W", "y", "s1")),
+              (("R", "y", "r0"), ("R", "x", "r1"))), (1, 0)),
+    ("w_rw", ((("W", "x", "s0"), ("W", "y", "s1")),
+              (("R", "y", "r0"), ("R", "x", "r1"))), (1, 0)),
+])
+def test_directional_fence_local_lowering_can_lose_observable_outcomes(ordering, threads, witness):
+    from riscv2x86_py.fence_semantics import RW_PAIRS
+    from riscv2x86_py.source_model import SourceFenceOrdering
+
+    before, after = SourceFenceOrdering(ordering).access_sets
+    rvwmo_pairs = {(a, b) for a in before for b in after}
+    tso_pairs = {("R", "R"), ("R", "W"), ("W", "W")}
+    assert witness in _independent_access_outcomes(threads, rvwmo_pairs)
+    assert witness not in _independent_access_outcomes(threads, tso_pairs)
+    assert witness not in _independent_access_outcomes(threads, set(RW_PAIRS))

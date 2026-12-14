@@ -1,10 +1,12 @@
 """Phase 6C-6 x86 atomic and barrier contracts, derived fail-closed."""
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING
 
+from ..fence_semantics import RW_PAIRS
 from ..plan_types import TargetLoweringKind, TargetLoweringPlan
 from ..source_model import (
     SourceAtomicKind,
@@ -266,10 +268,17 @@ def derive_x86_barrier_constraints(source_model: SourceSemanticModel, candidate_
         # directional source contract does not establish target equivalence.
         if (isinstance(barrier.ordering, SourceFenceOrdering)
                 and barrier.ordering is not SourceFenceOrdering.RW_RW):
-            return _failure(candidate_plan, "X86_BARRIER_SEMANTICS_UNSUPPORTED", {
+            details = {
                 "reason": "directional-fence-target-equivalence-unproven",
                 "sourceOrdering": barrier.ordering.value,
-            })
+            }
+            if candidate_plan.metadata.get("renderer_semantic_contract_id") == "x86.gnu-att.mfence.ordinary-rw.v2":
+                predecessors, successors = barrier.ordering.access_sets
+                details["additionalTargetFencePairs"] = json.dumps([
+                    [before, after] for before, after in RW_PAIRS
+                    if before not in predecessors or after not in successors
+                ])
+            return _failure(candidate_plan, "X86_BARRIER_SEMANTICS_UNSUPPORTED", details)
         semantic_id = "x86.gnu-att.mfence.ordinary-rw.v2"
         feature, route = "x86:hardware_fence", "full_hardware_fence"
         if (not barrier.hardware_memory_barrier or
