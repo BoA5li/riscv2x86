@@ -3331,7 +3331,27 @@ class SourceMemoryOrdering(str, Enum):
 
 class SourceFenceOrdering(str, Enum):
     """ISA fence access-pair ordering, deliberately distinct from C orders."""
+    R_R = "r_r"
+    R_W = "r_w"
+    R_RW = "r_rw"
+    W_R = "w_r"
+    W_W = "w_w"
+    W_RW = "w_rw"
+    RW_R = "rw_r"
+    RW_W = "rw_w"
     RW_RW = "rw_rw"
+
+    @classmethod
+    def from_masks(cls, predecessor: FenceSet, successor: FenceSet) -> Optional["SourceFenceOrdering"]:
+        names = {FenceSet.R: "r", FenceSet.W: "w", FenceSet.R | FenceSet.W: "rw"}
+        if predecessor not in names or successor not in names:
+            return None
+        return cls(f"{names[predecessor]}_{names[successor]}")
+
+    @property
+    def access_sets(self) -> tuple[str, str]:
+        predecessor, successor = self.value.split("_")
+        return predecessor.upper(), successor.upper()
 
 
 class SourceBarrierScope(str, Enum):
@@ -6449,25 +6469,17 @@ def _build_barrier_model(
     # source barrier contract.  It is deliberately consumed here, at the
     # Phase-6A boundary, rather than re-reading a source asm mnemonic later.
     #
-    # The only automatic hardware-fence route is the narrow, architecture
-    # defined ``fence rw,rw`` case.  Its R/W predecessor and successor sets
-    # are both complete, and remain an ISA access-pair ordering, not a C seq_cst order.
-    # The target contract is selected and proved separately.  Directional fences, I/O fences,
-    # fence.tso, fence.i, multiple barriers and incomplete metadata retain the
-    # existing fail-closed path.
-    summary_barrier = getattr(summary, "barrier_info", None)
-    full_rw_fence = bool(
-        structured_barrier is None
-        and summary_barrier is not None
-        and getattr(summary_barrier, "kind", None) is BarrierKind.MEMORY_FENCE
-        and getattr(summary_barrier, "semantics_complete", False)
-        and getattr(summary_barrier, "pred_mask", FenceSet.NONE)
-            == (FenceSet.R | FenceSet.W)
-        and getattr(summary_barrier, "succ_mask", FenceSet.NONE)
-            == (FenceSet.R | FenceSet.W)
-    )
+    # Preserve the decoded ordinary-memory sets through source modeling.
+    # The target proof independently decides which orders it can implement.
+    summary_barrier = summary.barrier_info
+    fence_order = None
+    if (structured_barrier is None and summary_barrier is not None
+            and summary_barrier.kind is BarrierKind.MEMORY_FENCE
+            and summary_barrier.semantics_complete):
+        fence_order = SourceFenceOrdering.from_masks(
+            summary_barrier.pred_mask, summary_barrier.succ_mask)
 
-    if full_rw_fence:
+    if fence_order is not None:
         return SourceBarrierModel(
             present=True,
             # This preserves an explicit GNU ``memory`` clobber.  It must not
@@ -6476,7 +6488,7 @@ def _build_barrier_model(
             hardware_memory_barrier=True,
             instruction_serializing=False,
             speculation_control=False,
-            ordering=SourceFenceOrdering.RW_RW,
+            ordering=fence_order,
             scope=SourceBarrierScope.SYSTEM,
             complete=True,
         )

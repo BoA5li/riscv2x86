@@ -262,9 +262,14 @@ def derive_x86_barrier_constraints(source_model: SourceSemanticModel, candidate_
             requires_compiler_barrier=True, requires_instruction_serialization=True,
             barrier_scope=barrier.scope)
     else:
-        # This is deliberately the narrow SYSTEM + ordinary R/W pair-order route.
-        # Load/store-only ordering lacks an authoritative direction model and
-        # is therefore not guessed as lfence/sfence.
+        # The registered target is the full SYSTEM R/W fence. A complete
+        # directional source contract does not establish target equivalence.
+        if (isinstance(barrier.ordering, SourceFenceOrdering)
+                and barrier.ordering is not SourceFenceOrdering.RW_RW):
+            return _failure(candidate_plan, "X86_BARRIER_SEMANTICS_UNSUPPORTED", {
+                "reason": "directional-fence-target-equivalence-unproven",
+                "sourceOrdering": barrier.ordering.value,
+            })
         semantic_id = "x86.gnu-att.mfence.ordinary-rw.v2"
         feature, route = "x86:hardware_fence", "full_hardware_fence"
         if (not barrier.hardware_memory_barrier or

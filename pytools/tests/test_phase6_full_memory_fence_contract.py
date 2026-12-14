@@ -5,6 +5,8 @@ import shutil
 import subprocess
 import tempfile
 
+import pytest
+
 from riscv2x86_py.candidate_plans import generate_candidate_plans
 from riscv2x86_py.cfg import CFGResult
 from riscv2x86_py.pcode_ir import BarrierInfo, BarrierKind, Block, FenceSet, IRSummary
@@ -176,11 +178,27 @@ def test_full_rw_fence_has_proven_mfence_contract_and_compiles() -> None:
     assert completed.returncode == 0, completed.stderr
 
 
-def test_directional_fences_remain_fail_closed() -> None:
-    """Do not infer lfence/sfence/mfence from partial RISC-V ordering sets."""
-    model = _model(pred=FenceSet.R, succ=FenceSet.W)
-    assert not model.barrier.complete
-    assert model.barrier.ordering is None
+@pytest.mark.parametrize(("pred", "succ", "predecessors", "successors"), [
+    (FenceSet.R, FenceSet.R, "R", "R"),
+    (FenceSet.R, FenceSet.W, "R", "W"),
+    (FenceSet.R, FenceSet.R | FenceSet.W, "R", "RW"),
+    (FenceSet.W, FenceSet.R, "W", "R"),
+    (FenceSet.W, FenceSet.W, "W", "W"),
+    (FenceSet.W, FenceSet.R | FenceSet.W, "W", "RW"),
+    (FenceSet.R | FenceSet.W, FenceSet.R, "RW", "R"),
+    (FenceSet.R | FenceSet.W, FenceSet.W, "RW", "W"),
+])
+def test_directional_fences_have_source_order_but_require_target_equivalence(
+    pred, succ, predecessors, successors,
+) -> None:
+    from riscv2x86_py.source_model_diagnostics import missing
+
+    model = _model(pred=pred, succ=succ)
+    assert model.barrier.complete
+    domain = missing(model)["sourceFenceOrdering"]
+    assert domain["orderedPairs"] == [
+        [a, b] for a in predecessors for b in successors
+    ]
 
     environment = _environment()
     mfence = next(
@@ -193,6 +211,7 @@ def test_directional_fences_remain_fail_closed() -> None:
         target_environment=environment,
     )
     assert not derived.success
+    assert derived.details["reason"] == "directional-fence-target-equivalence-unproven"
 
 
 def test_canonical_summary_marks_standalone_full_fence_as_no_control_flow() -> None:
