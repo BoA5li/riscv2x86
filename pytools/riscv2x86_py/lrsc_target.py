@@ -182,7 +182,7 @@ def recipe(approved):
     symbolic_proof(c)
     roles=dict(c.role_indexes)
     outputs=tuple(sorted((roles['old'],roles['next'],roles['status'],c.memory_index)))
-    inputs=tuple(sorted((roles['address'],roles['input'])))
+    inputs=tuple(sorted({roles['address'], roles['input']} - {c.memory_index}))
     positions={i:n for n,i in enumerate(outputs+inputs)}
     old,nxt,status,mem,arg=(positions[i] for i in (roles['old'],roles['next'],roles['status'],c.memory_index,roles['input']))
     size='l' if c.width==32 else 'q'

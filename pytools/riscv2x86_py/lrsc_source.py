@@ -163,7 +163,8 @@ class SourceLrScSequenceModel:
         _require(len(self.role_operand_indexes) == 5 and set(roles) == {
             'old', 'next', 'status', 'address', 'input'} and
             all(type(i) is int and i >= 0 for i in (*roles.values(), self.memory_operand_index))
-            and len(set(roles.values()) | {self.memory_operand_index}) == 6,
+            and len(set(roles.values())) == 5
+            and self.memory_operand_index not in {roles[r] for r in ('old', 'next', 'status', 'input')},
             'LRSC_SOURCE_ROLE_SET_INVALID')
 
     @property
@@ -271,7 +272,7 @@ def source_operands(model, shell, runtime_facts):
             access, record['widthBits'], SourceSignedness.SIGNED if typ.is_signed else SourceSignedness.UNSIGNED,
             reads, writes, memory, None, operand.is_early_clobber, None,
             expression, lvalue, location))
-    _require(len(result) == 6, 'LRSC_SOURCE_OPERAND_COVERAGE_INVALID')
+    _require(len(result) == len(set(roles.values()) | {model.memory_operand_index}), 'LRSC_SOURCE_OPERAND_COVERAGE_INVALID')
     return SourceOperandModel(tuple(result), True)
 
 

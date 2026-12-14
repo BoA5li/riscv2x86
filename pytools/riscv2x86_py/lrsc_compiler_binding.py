@@ -6,9 +6,10 @@ RMW effect, ordering refinement, output projection or progress proof.
 from .atomic_authority import (validated_compiler_fragment_authority,
                                validated_compiler_memory_object)
 from .compiler_operand_type import compiler_operand_type_from_dict
-from .memory_address_projection import project_memory_address
+from .memory_address_projection import project_memory_address, project_declared_local
 from .runtime_facts import canonicalize_riscv_register_name
 from .route_authority import content_identity
+from .compiler_fragment_closure import _operand_access
 from .lrsc_sequence import replay, SequenceError
 
 
@@ -21,9 +22,9 @@ def bind(sequence, authority, *, fragment_id, source_digest, begin_offset,
          end_offset, runtime_facts, frontend_fragment):
     """Join independently replayed compiler closure and assembler register map.
 
-    The finite domain requires explicit pointer and value inputs, three XLEN
-    early-clobber outputs and one exact read/write memory expression. Slots may
-    be permuted. No fixed register allocation or source identifier is used.
+    The domain requires a value input, three XLEN early-clobber outputs and
+    a read/write memory object. The address is an explicit pointer input or
+    a projection of a compiler-proven local object in the read/write slot.
     """
     seq = replay(sequence)
     _require(seq['inputRegister'] != 0, 'LRSC_CONSTANT_INPUT_REQUIRES_CONSTANT_SLOT_CONTRACT')
@@ -31,14 +32,16 @@ def bind(sequence, authority, *, fragment_id, source_digest, begin_offset,
         authority, fragment_id=fragment_id, source_digest=source_digest,
         begin_offset=begin_offset, end_offset=end_offset,
         frontend_fragment=frontend_fragment)
-    raw = candidate.get('expressionClosureInputs', {}).get('fragment', {})
+    raw = candidate.get('expressionClosureInputs', {}).get('fragment')
     def partition(fragment, name):
         return [{k: op.get(k, {} if k != 'constraint' else None)
                  for k in ('constraint', 'compilerType', 'compilerAddressType')}
                 for op in fragment.get(name, [])]
-    _require(all(partition(raw, name) == partition(frontend_fragment, name)
-                 for name in ('outputs', 'inputs')), 'LRSC_FRONTEND_PARTITION_MISMATCH')
-    slots = raw['outputs'] + raw['inputs']
+    if raw is not None:
+        _require(all(partition(raw, name) == partition(frontend_fragment, name)
+                     for name in ('outputs', 'inputs')), 'LRSC_FRONTEND_PARTITION_MISMATCH')
+    outputs = frontend_fragment['outputs']
+    slots = outputs + frontend_fragment['inputs']
     bindings = {x['operandIndex']: x for x in candidate['operandBindings']}
     carriers = {x['operandIndex']: x for x in candidate['operandCarriers']}
     expected = set(range(len(slots)))
@@ -46,6 +49,9 @@ def bind(sequence, authority, *, fragment_id, source_digest, begin_offset,
              and len(bindings) == len(candidate['operandBindings'])
              and len(carriers) == len(candidate['operandCarriers']),
              'LRSC_COMPILER_OPERAND_SET_MISMATCH')
+    for i, slot in enumerate(slots):
+        _require(bindings[i]['access'] == _operand_access(slot, output=i < len(outputs)),
+                 'LRSC_FRONTEND_PARTITION_MISMATCH')
     widths = dict(getattr(runtime_facts, 'operand_width_bits', {}))
     _require(set(widths) == expected and all(type(i) is int for i in widths),
              'LRSC_ASSEMBLER_OPERAND_SET_MISMATCH')
@@ -61,6 +67,7 @@ def bind(sequence, authority, *, fragment_id, source_digest, begin_offset,
                  'LRSC_REGISTER_BINDING_AMBIGUOUS')
         register_map[canonical] = index
     role_indexes = {}
+    local_address = False
     for role in ('old', 'next', 'status', 'address', 'input'):
         register = canonicalize_riscv_register_name('x' + str(seq[role + 'Register']))
         index = register_map.get(register)
@@ -69,41 +76,57 @@ def bind(sequence, authority, *, fragment_id, source_digest, begin_offset,
                  'LRSC_OPERAND_REGISTER_AMBIGUOUS')
         item, carrier = bindings[index], carriers[index]
         output = role in ('old', 'next', 'status')
-        _require(item['access'] == ('output' if output else 'input')
-                 and carrier['carrierKind'] == ('pointer' if role == 'address' else 'integer')
-                 and widths[index] == 64, 'LRSC_ROLE_CARRIER_MISMATCH')
+        if role == 'address' and slots[index]['constraint'] == '+A':
+            local_address = True
+            _require(item['access'] == 'read_write' and carrier['carrierKind'] == 'integer'
+                     and widths[index] == seq['memoryWidthBits'],
+                     'LRSC_LOCAL_ADDRESS_CARRIER_MISMATCH')
+        else:
+            _require(item['access'] == ('output' if output else 'input')
+                     and carrier['carrierKind'] == ('pointer' if role == 'address' else 'integer')
+                     and widths[index] == 64, 'LRSC_ROLE_CARRIER_MISMATCH')
         if output:
             _require(slots[index]['constraint'].startswith('=&'),
                      'LRSC_EARLY_CLOBBER_REQUIRED')
         role_indexes[role] = index
     _require(len(set(role_indexes.values())) == 5, 'LRSC_ROLE_SLOT_ALIAS')
-    memory_indexes = [i for i in expected if carriers[i]['carrierKind'] == 'memory_lvalue']
-    _require(len(memory_indexes) == 1 and expected == set(role_indexes.values()) | set(memory_indexes),
-             'LRSC_UNACCOUNTED_OPERANDS')
-    memory_index = memory_indexes[0]
-    _require(bindings[memory_index]['access'] == 'read_write'
-             and widths[memory_index] == seq['memoryWidthBits'],
-             'LRSC_MEMORY_SLOT_MISMATCH')
-    projection = project_memory_address(candidate, memory_index)
     address_index = role_indexes['address']
-    declaration = carriers[address_index]['declarationIdentity']
-    _require(projection['baseDeclarationIdentity'] == declaration,
-             'LRSC_MEMORY_ADDRESS_MISMATCH')
-    type_binding = authority.get('compilerTypeBindings', {}).get(str(address_index), {})
-    _require(type_binding.get('operandIndex') == address_index
-             and type_binding.get('valueNodeIdentity') == bindings[address_index]['valueNodeIdentity'],
-             'LRSC_POINTER_TYPE_BINDING_MISMATCH')
-    pointer = compiler_operand_type_from_dict(type_binding.get('compilerType'))
-    projected = compiler_operand_type_from_dict(projection['compilerPointerType'])
-    _require(pointer.type_identity == projected.type_identity
-             and pointer.pointee_type_identity == projected.pointee_type_identity
-             and pointer.is_pointer and pointer.side_effect_free and pointer.expression_repeatable
-             and not pointer.qualifiers and not pointer.pointee_qualifiers
-             and pointer.width_bits == 64
-             and pointer.pointee_width_bits == seq['memoryWidthBits'],
-             'LRSC_POINTER_TYPE_MISMATCH')
-    obj = validated_compiler_memory_object(objects, declaration=declaration,
-        source_digest=source_digest, width_bits=seq['memoryWidthBits'])
+    if local_address:
+        memory_index = address_index
+        _require(expected == set(role_indexes.values()), 'LRSC_UNACCOUNTED_OPERANDS')
+        declaration = bindings[memory_index]['declarationIdentity']
+        obj = validated_compiler_memory_object(objects, declaration=declaration,
+            source_digest=source_digest, width_bits=seq['memoryWidthBits'],
+            allow_declared_local=True)
+        projection = project_declared_local(candidate, bindings[memory_index],
+            authority['compilerTypeBindings'][str(memory_index)], obj, source_digest)
+    else:
+        memory_indexes = [i for i in expected if carriers[i]['carrierKind'] == 'memory_lvalue']
+        _require(len(memory_indexes) == 1 and expected == set(role_indexes.values()) | set(memory_indexes),
+                 'LRSC_UNACCOUNTED_OPERANDS')
+        memory_index = memory_indexes[0]
+        _require(bindings[memory_index]['access'] == 'read_write'
+                 and widths[memory_index] == seq['memoryWidthBits'],
+                 'LRSC_MEMORY_SLOT_MISMATCH')
+        projection = project_memory_address(candidate, memory_index)
+        declaration = carriers[address_index]['declarationIdentity']
+        _require(projection['baseDeclarationIdentity'] == declaration,
+                 'LRSC_MEMORY_ADDRESS_MISMATCH')
+        type_binding = authority.get('compilerTypeBindings', {}).get(str(address_index), {})
+        _require(type_binding.get('operandIndex') == address_index
+                 and type_binding.get('valueNodeIdentity') == bindings[address_index]['valueNodeIdentity'],
+                 'LRSC_POINTER_TYPE_BINDING_MISMATCH')
+        pointer = compiler_operand_type_from_dict(type_binding.get('compilerType'))
+        projected = compiler_operand_type_from_dict(projection['compilerPointerType'])
+        _require(pointer.type_identity == projected.type_identity
+                 and pointer.pointee_type_identity == projected.pointee_type_identity
+                 and pointer.is_pointer and pointer.side_effect_free and pointer.expression_repeatable
+                 and not pointer.qualifiers and not pointer.pointee_qualifiers
+                 and pointer.width_bits == 64
+                 and pointer.pointee_width_bits == seq['memoryWidthBits'],
+                 'LRSC_POINTER_TYPE_MISMATCH')
+        obj = validated_compiler_memory_object(objects, declaration=declaration,
+            source_digest=source_digest, width_bits=seq['memoryWidthBits'])
     _require(obj['volatile'] is False, 'LRSC_VOLATILE_OBJECT_CONTRACT_REQUIRED')
     payload = {
         'schemaVersion': 'riscv2x86.lrsc-compiler-binding.v1',
