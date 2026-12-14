@@ -160,3 +160,93 @@ def first_indirect_call(raw, context, start, end, slots):
                 return None
         pc = next_pc
     return None
+
+
+def constant_callback_return(raw, context, target, return_address):
+    """Verify a bounded, memory-free path from a conditional file target."""
+    from operator import add, lshift, or_, rshift, sub
+
+    arithmetic = {"INT_ADD": add, "INT_SUB": sub, "INT_LEFT": lshift,
+                  "INT_RIGHT": rshift, "INT_OR": or_}
+    registers = {"ra": return_address}
+    instructions = []
+    branches = []
+    visited = set()
+    pc = target
+    for _ in range(64):
+        if pc in visited or pc == return_address:
+            return None
+        visited.add(pc)
+        decoded = _instruction(raw, pc, context)
+        if decoded is None:
+            return None
+        instruction, ops = decoded
+        instructions.append(instruction)
+        next_pc = pc + instruction["size"]
+        temporary = {}
+
+        def read(var):
+            space = var.space.name
+            if space == "const" and 0 < var.size <= 8:
+                return var.offset & ((1 << (8 * var.size)) - 1)
+            if space == "unique":
+                return temporary.get((var.offset, var.size))
+            if space == "register" and var.size == 8:
+                return registers.get(var.getRegisterName())
+            return None
+
+        for index, op in enumerate(ops):
+            code = op.opcode.name
+            args = op.inputs
+            values = [read(var) for var in args]
+            if code == "RETURN":
+                if (len(ops) != 1 or len(args) != 1 or args[0].space.name != "register"
+                        or args[0].getRegisterName() != "ra" or values != [return_address]):
+                    return None
+                return {"status": "conditional-constant-callback-return",
+                        "entryAddress": target, "returnAddress": return_address,
+                        "registerWrites": {key: value for key, value in registers.items() if key != "ra"},
+                        "accessesMemory": False, "performsExternalTransfer": False,
+                        "instructions": instructions, "branches": branches,
+                        "runtimeInvocationProved": False}
+            if code in {"BRANCH", "CBRANCH"}:
+                count = 1 if code == "BRANCH" else 2
+                if (index != len(ops) - 1 or len(args) != count
+                        or args[0].space.name != "ram"
+                        or (count == 2 and values[1] not in (0, 1))):
+                    return None
+                taken = count == 1 or values[1] == 1
+                if taken:
+                    next_pc = args[0].offset
+                branches.append({"instructionAddress": pc, "taken": taken,
+                                 "nextAddress": next_pc})
+                continue
+
+            out = op.output
+            if out is None or not 0 < out.size <= 8 or None in values:
+                return None
+            if code == "COPY" and len(values) == 1:
+                value = values[0]
+            elif code in arithmetic and len(values) == 2:
+                if code in {"INT_LEFT", "INT_RIGHT"} and values[1] >= out.size * 8:
+                    return None
+                value = arithmetic[code](*values)
+            elif code == "INT_SRIGHT" and len(values) == 2 and args[0].size == out.size:
+                bits = out.size * 8
+                if values[1] >= bits:
+                    return None
+                signed = values[0] if values[0] < (1 << (bits - 1)) else values[0] - (1 << bits)
+                value = signed >> values[1]
+            elif code == "INT_EQUAL" and len(values) == 2:
+                value = int(values[0] == values[1])
+            else:
+                return None
+            value &= (1 << (8 * out.size)) - 1
+            if out.space.name == "unique":
+                temporary[(out.offset, out.size)] = value
+            elif out.space.name == "register" and out.size == 8 and out.getRegisterName() not in {"", "zero", "pc", "sp", "ra"}:
+                registers[out.getRegisterName()] = value
+            else:
+                return None
+        pc = next_pc
+    return None

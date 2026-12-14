@@ -154,7 +154,9 @@ def collect(report, raw):
     startup_arguments = associate_startup(raw, elf, entry, entry_region, observation)
     application = startup_arguments.get("callbackCarriers", {}).get("applicationEntry", {})
     startup_arguments["matchesProposedSourceEntry"] = application.get("definedFunctionSymbols") == [proposed]
-    from riscv2x86_py.rv64_callback_tables import first_indirect_call, inventory as callback_inventory
+    from riscv2x86_py.rv64_callback_tables import (
+        constant_callback_return, first_indirect_call, inventory as callback_inventory,
+    )
     callback_tables = callback_inventory(raw, elf)
     initialization = startup_arguments.get("callbackCarriers", {}).get("initialize", {})
     callback_address = initialization.get("address")
@@ -162,13 +164,18 @@ def collect(report, raw):
                    if row["defined"] and row["type"] == 2 and row["value"] == callback_address
                    and row["size"] > 0}
     initialization_call = None
+    initialization_return = None
     if len(definitions) == 1 and entry_region.get("language"):
         import pypcode
         slots = {row["slotAddress"]: row["fileTargetAddress"]
                  for row in callback_tables["init"]["slots"] if row["usableFileTarget"]}
+        context = pypcode.Context(entry_region["language"])
         initialization_call = first_indirect_call(
-            raw, pypcode.Context(entry_region["language"]), callback_address,
-            callback_address + next(iter(definitions)), slots)
+            raw, context, callback_address, callback_address + next(iter(definitions)), slots)
+        if initialization_call is not None:
+            call = initialization_call["instructions"][-1]
+            initialization_return = constant_callback_return(
+                raw, context, initialization_call["fileTargetAddress"], call["address"] + call["size"])
     calls = []
     for call in report["externalCallEvidence"]:
         target = call.get("target") or {}
@@ -189,6 +196,7 @@ def collect(report, raw):
             "startupArguments": startup_arguments,
             "callbackTables": callback_tables,
             "initializationFirstCall": initialization_call,
+            "initializationCallbackReturn": initialization_return,
             "calls": calls, "externalCallGroups": call_groups(calls, regions, proposed),
             "remainingObligations": report["remainingObligations"],
             "semanticApproval": False}
@@ -205,6 +213,8 @@ def main():
         "callbackSlotCounts": {role: len(table["slots"]) for role, table in result["callbackTables"].items()},
         "initializationFirstCall": {key: (result["initializationFirstCall"] or {}).get(key)
                                     for key in ("status", "instructionAddress", "slotAddress", "fileTargetAddress")},
+        "initializationCallbackReturn": {key: (result["initializationCallbackReturn"] or {}).get(key)
+                                         for key in ("status", "entryAddress", "returnAddress", "runtimeInvocationProved")},
         "formatStatuses": Counter(row["formatArgumentAudit"]["status"] for row in result["calls"]),
         "regions": [{k: v for k, v in row.items() if k in
                      {"functionSymbol", "linearDecodeComplete", "inspectionFailure"}}
