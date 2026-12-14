@@ -149,7 +149,7 @@ def _derive_atomic_contract(source_model, candidate_plan):
             pointer=compiler_operand_type_from_dict(projection['compilerPointerType'])
             valid=(projection.get('projectionIdentity')==identity({k:v for k,v in projection.items() if k!='projectionIdentity'})
                 and projection.get('operandIndex')==atom.address_operand_index
-                and projection.get('projectionKind')=='address_of_exact_dereference'
+                and projection.get('projectionKind') in {'address_of_exact_dereference', 'address_of_declared_local'}
                 and projection.get('offsetBytes')==0 and projection.get('evaluationCount')==1
                 and pointer.type_identity==address.expression.c_type_id
                 and pointer.pointee_type_identity==address.address.pointee_type_id

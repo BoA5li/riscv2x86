@@ -162,6 +162,22 @@ def compiler_authority_report(report, source, functions, *, source_bytes=None):
                 typed[str(index)] = {"operandIndex": index,
                     "valueNodeIdentity": closed["operandBindings"][index]["valueNodeIdentity"],
                     "compilerType": raw_type}
+        from .memory_address_projection import declared_local_object_binding
+        objects = dict(payload["memoryObjectBindings"])
+        local_ids = function["l2OperandBoundary"].get("plainLocalDeclarationIds", ())
+        for index, operand in enumerate(fragment.get("outputs", [])):
+            if operand.get("constraint") != "+A" or str(index) not in typed:
+                continue
+            binding = closed["operandBindings"][index]
+            declaration = binding["declarationIdentity"]
+            if declaration not in local_ids or declaration in objects:
+                continue
+            try:
+                objects[declaration] = declared_local_object_binding(
+                    closed, binding, typed[str(index)], payload["sourceDigest"])
+            except ValueError:
+                continue
+        payload["memoryObjectBindings"] = objects
         if typed:
             payload["schemaVersion"] = "riscv2x86.compiler-fragment-authority.v2"
             payload["compilerTypeBindings"] = typed

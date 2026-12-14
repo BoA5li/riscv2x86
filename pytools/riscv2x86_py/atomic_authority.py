@@ -75,6 +75,25 @@ def atomic_runtime_object_from_compiler_authority(
     binding = binding_by_index.get(address_index)
     carrier = carrier_by_index.get(address_index)
     projection = None
+    local_projection = False
+    from .memory_address_projection import LOCAL_OBJECT_ORIGIN, project_declared_local
+    obj = objects.get(binding.get("declarationIdentity")) if binding else None
+    if (isinstance(obj, Mapping) and obj.get("bindingOrigin") == LOCAL_OBJECT_ORIGIN
+            and carrier and carrier.get("carrierKind") == "integer"):
+        try:
+            gnu = (frontend_fragment["outputs"] + frontend_fragment["inputs"])[address_index]
+            if gnu["constraint"] != "+A":
+                raise ValueError("ATOMIC_DECLARED_LOCAL_REQUIRES_READ_WRITE_ADDRESS")
+            projection = project_declared_local(
+                candidate, binding, raw_authority["compilerTypeBindings"][str(address_index)],
+                obj, source_digest)
+        except (KeyError, IndexError, ValueError, TypeError) as exc:
+            raise AtomicAuthorityError("ATOMIC_ADDRESS_PROJECTION_UNPROVEN", str(exc)) from exc
+        local_projection = True
+        binding = {**binding, "widthBits": 64, "access": "input",
+                   "valueNodeIdentity": projection["addressValueNodeIdentity"]}
+        carrier = {**carrier, "carrierKind": "pointer", "widthBits": 64,
+                   "valueNodeIdentity": projection["addressValueNodeIdentity"]}
     if isinstance(carrier, Mapping) and carrier.get('carrierKind')=='memory_lvalue':
         from .memory_address_projection import project_memory_address
         try:projection=project_memory_address(candidate,address_index)
@@ -149,7 +168,7 @@ def atomic_runtime_object_from_compiler_authority(
     expression_memory_bindings = []
     expression_memory_indexes = []
     expression_access_bindings = []
-    if candidate.get('schemaVersion') == 'riscv2x86.closed-compiler-fragment.v2':
+    if not local_projection and candidate.get('schemaVersion') == 'riscv2x86.closed-compiler-fragment.v2':
         evaluation = candidate['expressionEvaluation']
         from .compiler_expression import direct_declaration_carrier
         if binding.get('access') != 'input':
@@ -204,7 +223,8 @@ def atomic_runtime_object_from_compiler_authority(
     if pointer_type.pointee_qualifiers:
         raise AtomicAuthorityError("ATOMIC_POINTEE_QUALIFIER_CONTRACT_REQUIRED", "Qualified atomic objects require a dedicated qualifier/shell contract")
     memory_object = validated_compiler_memory_object(
-        objects, declaration=declaration, source_digest=source_digest, width_bits=width_bits)
+        objects, declaration=declaration, source_digest=source_digest, width_bits=width_bits,
+        allow_declared_local=local_projection)
     alignment = memory_object["provenAlignmentBytes"]
     operation_kind = getattr(atomic_operation, "operation_kind", "")
     from .atomic_extrema import EXTREMA_RELATIONS
@@ -268,6 +288,8 @@ def atomic_runtime_object_from_compiler_authority(
         write_effect_identity=join_identity + ":write",
         address_space_relation_identity=join_identity + ":address-space",
     )
+    if local_projection:
+        address_fact = replace(address_fact, operand_role="memory_lvalue")
     objects={address_index:address_fact}
     from .atomic_memory_binding import validate_binding
     for association in expression_access_bindings:
@@ -389,7 +411,8 @@ def validated_compiler_fragment_authority(raw_authority, *, fragment_id, source_
     return candidate, objects
 
 
-def validated_compiler_memory_object(objects, *, declaration, source_digest, width_bits):
+def validated_compiler_memory_object(objects, *, declaration, source_digest, width_bits,
+                                     allow_declared_local=False):
     """Validate the existing bounded harness object contract; no instruction claim."""
     memory_object = objects.get(declaration)
     if not isinstance(memory_object, Mapping):
@@ -420,6 +443,10 @@ def validated_compiler_memory_object(objects, *, declaration, source_digest, wid
         raise AtomicAuthorityError("ATOMIC_MEMORY_OBJECT_BOUNDS_UNPROVEN", "atomic access is not covered by the bound object")
     if memory_object["addressSpaceIdentity"] != "c.default":
         raise AtomicAuthorityError("ATOMIC_ADDRESS_SPACE_UNSUPPORTED", "Only explicitly bound default C memory is supported")
+    from .memory_address_projection import LOCAL_OBJECT_ORIGIN
+    if (allow_declared_local and memory_object["bindingOrigin"] == LOCAL_OBJECT_ORIGIN
+            and memory_object["producerIdentity"] == LOCAL_OBJECT_ORIGIN):
+        return memory_object
     # v1 describes a harness-owned object at offset zero. It is not a static
     # proof of arbitrary caller memory; do not silently turn it into one.
     if (memory_object["bindingOrigin"] != "automatic-aligned-memory-object-harness-v1"

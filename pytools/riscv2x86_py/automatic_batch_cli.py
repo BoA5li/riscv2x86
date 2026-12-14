@@ -653,6 +653,14 @@ def _l2_operand_boundary_facts(
         "declarationReferenceCounts": reference_counts,
         "asmStatementEndOffset": asm_statement_end,
         "memoryObjectBindings": memory_bindings,
+        "plainLocalDeclarationIds": [
+            stable_declaration(str(item.get("id") or ""))
+            for item in declaration_nodes
+            if item.get("kind") == "VarDecl" and not item.get("storageClass")
+            and not item.get("tls") and not item.get("isNRVOVariable")
+            and not any(child.get("kind", "").endswith("Attr") for child in item.get("inner", ()))
+            and stable_declaration(str(item.get("id") or ""))
+        ],
         "fragmentCandidates": fragment_candidates,
     }
 
