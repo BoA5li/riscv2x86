@@ -7,6 +7,7 @@ import subprocess
 
 from audit_fence_context import audit
 from observe_fence_loader import observe
+from riscv2x86_py.compiler_local_object_uses import associate_external_bindings
 from riscv2x86_py.project_build_contract import digest
 from riscv2x86_py.requirement_staging import atomic_json
 
@@ -65,6 +66,9 @@ def replay(args):
     if digest(source) != source_digest or digest(compiler) != compiler_digest:
         raise ValueError("source or compiler changed during replay")
 
+    object_uses = record.get("localObjectUses") or {}
+    call_evidence = associate_external_bindings(
+        object_uses.get("externalOrUnresolvedCalls", []), current)
     report = output / "fence-context-replay.json"
     atomic_json(report, {
         "schemaVersion": "riscv2x86.fence-context-replay.v1",
@@ -73,6 +77,7 @@ def replay(args):
                   "sourceDigest": source_digest, "rebuiltExecutable": str(rebuilt),
                   "executableDigest": replay_digest},
         "loaderObservation": current,
+        "externalCallEvidence": call_evidence,
         "loaderReplayMatched": True,
         "executableRebuildByteMatched": True,
         "remainingObligations": [

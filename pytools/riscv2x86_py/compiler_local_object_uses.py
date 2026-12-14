@@ -49,6 +49,44 @@ def _discarded_parameter_value(ref, parent, parents):
                for name in (spelling, canonical))
 
 
+def _argument_facts(argument, index):
+    """Describe the argument and its references without inferring callee effects."""
+    expression = argument
+    while expression.get("kind") in {"ParenExpr", "ImplicitCastExpr"}:
+        children = expression.get("inner", [])
+        if len(children) != 1:
+            break
+        expression = children[0]
+    references = []
+    for node, _ in _with_parents(argument):
+        if node.get("kind") == "DeclRefExpr":
+            declaration = node.get("referencedDecl", {})
+            references.append({"name": declaration.get("name"),
+                               "kind": declaration.get("kind"), "range": extent(node)})
+    return {"argumentIndex": index, "sourceRange": extent(argument),
+            "compilerType": argument.get("type", {}),
+            "expressionKind": expression.get("kind"),
+            "stringLiteral": expression.get("value") if expression.get("kind") == "StringLiteral" else None,
+            "references": references}
+
+
+def associate_external_bindings(calls, observation):
+    """Candidates by observed executable import name, not per-call execution proof."""
+    by_symbol = defaultdict(list)
+    if observation.get("status") == "observed" and observation.get("returnCode") == 0:
+        for binding in observation.get("observedExecutableBindings", []):
+            if binding.get("providerPath") and binding.get("providerDigest"):
+                by_symbol[binding["symbol"]].append(binding)
+    return [
+        {**call, "observedProviderCandidates": matches,
+         "callSiteBindingProved": False, "effectProofComplete": False,
+         "reasonCode": ("EXTERNAL_CALL_EFFECT_CONTRACT_REQUIRED" if len(matches) == 1 else
+                        "EXTERNAL_CALL_PROVIDER_UNRESOLVED_OR_AMBIGUOUS")}
+        for call in calls
+        for matches in [by_symbol[(call.get("target") or {}).get("name")]]
+    ]
+
+
 def audit_local_object_uses(ast, inventory, call_closure):
     """Classify a finite syntactic domain without asserting runtime isolation."""
     reachable = set(call_closure["reachableFunctions"])
@@ -76,6 +114,7 @@ def audit_local_object_uses(ast, inventory, call_closure):
         edges[edge["caller"]].append(edge)
 
     records = []
+    external_calls = []
     unresolved = []
     for fid in sorted(reachable):
         pairs = bodies.get(fid, [])
@@ -96,7 +135,16 @@ def audit_local_object_uses(ast, inventory, call_closure):
                 references[_reference(node)].append(node)
 
         for call, edge in zip(calls, recorded):
-            for index, expression in enumerate(call.get("inner", [])[1:]):
+            arguments = call.get("inner", [])[1:]
+            if edge["callee"] is None:
+                site = edge["callSite"]
+                external_calls.append({
+                    "caller": fid, "callOrdinal": site["ordinal"],
+                    "callRange": extent(call), "target": site["target"],
+                    "arguments": [_argument_facts(arg, index)
+                                  for index, arg in enumerate(arguments)],
+                })
+            for index, expression in enumerate(arguments):
                 argument = _unparen(expression)
                 children = argument.get("inner", [])
                 if argument.get("kind") != "UnaryOperator" or argument.get("opcode") != "&" or len(children) != 1:
@@ -151,4 +199,5 @@ def audit_local_object_uses(ast, inventory, call_closure):
             "callClosureIdentity": call_closure["closureIdentity"],
             "unmatchedFunctionIdentities": unresolved,
             "directLocalAddressArguments": records,
+            "externalOrUnresolvedCalls": external_calls,
             "semanticApproval": False}
