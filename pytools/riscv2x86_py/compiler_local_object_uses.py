@@ -1,5 +1,6 @@
 """Report direct local-address arguments and their observed AST uses."""
 from collections import defaultdict
+import re
 
 from .compiler_call_inventory import extent, symbol
 
@@ -28,6 +29,24 @@ def _parent_outside_parens(node, parents):
     while parent and parent.get("kind") == "ParenExpr":
         parent = parents[id(parent)]
     return parent or {}
+
+
+def _discarded_parameter_value(ref, parent, parents):
+    """Recognize only a direct, nonvolatile parameter value discarded to void."""
+    conversion = parent
+    if (parent.get("kind") == "ImplicitCastExpr"
+            and parent.get("castKind") == "LValueToRValue"):
+        conversion = _parent_outside_parens(parent, parents)
+    if (conversion.get("kind") != "CStyleCastExpr"
+            or conversion.get("castKind") != "ToVoid"
+            or conversion.get("type", {}).get("qualType") != "void"):
+        return False
+    typ = ref.get("referencedDecl", {}).get("type", {})
+    spelling = typ.get("qualType")
+    canonical = typ.get("desugaredQualType", spelling)
+    return all(isinstance(name, str) and name
+               and not re.search(r"\b(?:volatile|__volatile__?|_Atomic)\b", name)
+               for name in (spelling, canonical))
 
 
 def audit_local_object_uses(ast, inventory, call_closure):
@@ -107,7 +126,12 @@ def audit_local_object_uses(ast, inventory, call_closure):
                         read = (load.get("castKind") == "LValueToRValue"
                                 and deref.get("kind") == "UnaryOperator" and deref.get("opcode") == "*"
                                 and use.get("castKind") == "LValueToRValue")
-                        parameter_uses.append({"range": extent(ref), "directDereferenceRead": read})
+                        parameter_uses.append({
+                            "range": extent(ref),
+                            "directDereferenceRead": read,
+                            "discardedParameterValue": _discarded_parameter_value(
+                                ref, load, callee_parents),
+                        })
                 records.append({
                     "caller": fid, "callee": callee,
                     "callOrdinal": edge["callSite"]["ordinal"], "callRange": extent(call),
@@ -116,9 +140,10 @@ def audit_local_object_uses(ast, inventory, call_closure):
                     "matchesDirectReadPattern": (
                         parameter_id is not None and extent(call) is not None
                         and extent(locals_by_id[local_id]) is not None and not other_uses
-                        and bool(parameter_uses)
-                        and all(use["directDereferenceRead"] and use["range"] is not None
-                                for use in parameter_uses)
+                        and any(use["directDereferenceRead"] for use in parameter_uses)
+                        and all(use["range"] is not None and (
+                            use["directDereferenceRead"] or use["discardedParameterValue"]
+                        ) for use in parameter_uses)
                     ),
                 })
     return {"schemaVersion": "riscv2x86.compiler-local-object-uses.v1",
