@@ -86,7 +86,7 @@ def machine_region(raw, symbol):
                                    "opcode": op["opcode"], "target": target})
             else:
                 local_calls.append(local)
-    return {"functionSymbol": symbol, "address": facts["virtualAddress"],
+    return {"functionSymbol": symbol, "address": facts["virtualAddress"], "language": facts["language"],
             "codeDigest": facts["codeDigest"], "linearDecodeComplete": facts["linearByteDecodeComplete"],
             "directExternalTransfers": direct, "unresolvedCallOrIndirectTransfers": unresolved,
             "boundedLocalCallEffects": local_calls,
@@ -149,6 +149,11 @@ def collect(report, raw):
             regions.append(machine_region(raw, symbol))
         except (ValueError, ImportError) as exc:
             regions.append({"functionSymbol": symbol, "inspectionFailure": str(exc)})
+    from riscv2x86_py.rv64_startup_arguments import associate as associate_startup
+    entry_region = next((region for region in regions if region.get("address") == entry), {})
+    startup_arguments = associate_startup(raw, elf, entry, entry_region, observation)
+    application = startup_arguments.get("callbackCarriers", {}).get("applicationEntry", {})
+    startup_arguments["matchesProposedSourceEntry"] = application.get("definedFunctionSymbols") == [proposed]
     calls = []
     for call in report["externalCallEvidence"]:
         target = call.get("target") or {}
@@ -166,6 +171,7 @@ def collect(report, raw):
     return {"schemaVersion": "riscv2x86.fence-call-evidence-audit.v1",
             "executableDigest": image_digest, "elfEntry": entry,
             "entrySymbolCandidates": sorted(entry_symbols), "machineRegions": regions,
+            "startupArguments": startup_arguments,
             "calls": calls, "externalCallGroups": call_groups(calls, regions, proposed),
             "remainingObligations": report["remainingObligations"],
             "semanticApproval": False}
@@ -183,6 +189,8 @@ def main():
         "regions": [{k: v for k, v in row.items() if k in
                      {"functionSymbol", "linearDecodeComplete", "inspectionFailure"}}
                     for row in result["machineRegions"]],
+        "startupArguments": {key: result["startupArguments"].get(key) for key in
+                             ("status", "callbackCarriers", "matchesProposedSourceEntry")},
         "externalCallGroups": [
             {key: row[key] for key in ("symbol", "sourceCallCount", "rootRegionTransferCount",
                                       "rootRegionCountMatchesSourceGroup", "individualCallSiteBindingProved")}
