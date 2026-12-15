@@ -6,6 +6,7 @@ from pathlib import Path
 
 from riscv2x86_py.program_machine_inventory import derive, effective_region
 from riscv2x86_py.requirement_staging import atomic_json
+from riscv2x86_py.rv64_fence_access_provenance import trace
 
 
 def memory_rows(region, roles, before=None, after=None):
@@ -40,6 +41,7 @@ def collect(raw, previous, translated, caller, subject):
     if len(fences) != 1:
         raise ValueError("source fence bytes do not identify a unique subject instruction")
     fence = fences[0]["address"]
+    access_provenance = trace(body, fence)
     calls = sorted({row["instructionAddress"] for row in root["controlOperations"]
                     if row["opcode"] == "CALL" and len(row["inputs"]) == 1
                     and row["inputs"][0].get("space") == "ram"
@@ -54,6 +56,7 @@ def collect(raw, previous, translated, caller, subject):
         "callerSuccessorKindAccesses": memory_rows(root, after_ops),
         "callerControlTransfers": root["controlOperations"],
         "scope": "decoded-instruction-inventory",
+        "subjectAffineAccessProvenance": access_provenance,
         "accessObjectIdentityProved": False, "observerIsolationProved": False,
         "semanticApproval": False,
     }
@@ -74,6 +77,8 @@ def main():
         "directCallerCount": len(result["directCallerSites"]),
         "localPredecessorAccessCount": len(result["subjectInstructionOrderPredecessorAccesses"]),
         "localSuccessorAccessCount": len(result["subjectInstructionOrderSuccessorAccesses"]),
+        "localSuccessorReadProvenance": [row for row in (result["subjectAffineAccessProvenance"] or [])
+                                         if row["address"] > result["fenceAddress"] and row["opcode"] == "LOAD"],
         "semanticApproval": result["semanticApproval"],
     }))
     print(f"FENCE_ACCESS_INVENTORY={args.output}")
