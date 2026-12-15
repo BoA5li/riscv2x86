@@ -12,6 +12,67 @@ def require(condition, message):
         raise ValueError(message)
 
 
+def unique_index(rows, key):
+    indexed = {row[key]: row for row in rows}
+    require(len(indexed) == len(rows), f"duplicate {key}")
+    return indexed
+
+
+def bind_source_lines(lines, calls, identity):
+    require(lines.get("schemaVersion") == "riscv2x86.fence-source-lines.v1"
+            and lines.get("normalizedElfsMatch") is True
+            and lines.get("originalNormalizedDigest")
+            and lines["originalNormalizedDigest"] == lines.get("auxiliaryNormalizedDigest"),
+            "source-line ELF normalization evidence missing")
+    require(lines["sourceDigest"] == identity["source"]
+            and lines["sourceExecutableDigest"] == identity["source_elf"],
+            "source-line artifact identity mismatch")
+    locations = unique_index(lines["calls"], "instructionAddress")
+    machine = unique_index(calls["calls"], "instructionAddress")
+    pairs = unique_index(calls["conditionalMachineCallPairs"], "consumerCallAddress")
+    require(bool(machine) and locations.keys() == machine.keys() == pairs.keys(),
+            "source lines, machine calls and subject pairs must cover the same sites")
+    unique_index(calls["conditionalMachineCallPairs"], "subjectCallAddress")
+    effects = unique_index(
+        [row for row in calls["callEffectObligations"] if row["instructionAddress"] in machine],
+        "instructionAddress")
+    require(effects.keys() == machine.keys(), "missing per-call effect obligation")
+
+    used = set()
+    result = []
+    for address, location in locations.items():
+        call, pair, effect = machine[address], pairs[address], effects[address]
+        candidates = location["sourceOrdinalsOnLine"]
+        require(location["uniqueSourceLineAssociation"] is True and len(candidates) == 1
+                and candidates[0] in call["compatibleSourceCallOrdinals"]
+                and candidates[0] not in used, "ambiguous or incompatible source call ordinal")
+        used.add(candidates[0])
+        require(pair["subjectReturnValueProved"] is True
+                and "a1" in pair["subjectReturnDependentArguments"]
+                and bool(call["argumentReadEvidence"].get("a1"))
+                and any(item["argumentRegister"] == "a2"
+                        and any(read["readEventId"] == item["readEventId"]
+                                for read in call["argumentReadEvidence"].get("a2", []))
+                        for item in pair["matchingObjectReads"]),
+                "incomplete return or object argument evidence")
+        require(call["machineFormat"] is not None and effect["symbol"] == call["symbol"]
+                and any(provider.get("providerDigest") == effect["providerDigest"]
+                        and effect["providerDigest"]
+                        for provider in call["observedProviderBindings"]),
+                "missing format or observed provider identity")
+        result.append({"instructionAddress": address, "sourceCallOrdinal": candidates[0],
+                       "debugLocation": location["debugLocation"],
+                       "subjectCallAddress": pair["subjectCallAddress"],
+                       "symbol": call["symbol"], "machineFormat": call["machineFormat"],
+                       "argumentReadEvidence": call["argumentReadEvidence"],
+                       "matchingObjectReads": pair["matchingObjectReads"],
+                       "providerDigest": effect["providerDigest"],
+                       "remainingEffectObligations": effect["remaining"],
+                       "sourceLineEvidenceDigest": identity["source_lines"],
+                       "machineEvidenceDigest": identity["calls"]})
+    return result
+
+
 def bind(files):
     identity = {key: digest(data) for key, data in files.items()}
     prepared, validated, calls, loader = (
@@ -48,8 +109,11 @@ def bind(files):
             and source[:start] + replacement + source[end:] == files["target_source"],
             "target source does not replay the candidate edit")
 
+    source_bindings = (bind_source_lines(json.loads(files["source_lines"]), calls, identity)
+                       if "source_lines" in files else None)
     return {
         "schemaVersion": "riscv2x86.fence-proof-input-bindings.v1",
+        **({"sourceCallSiteBindings": source_bindings} if source_bindings is not None else {}),
         "artifactDigests": identity, "edit": edit,
         "candidatePreparationIdentity": prepared["candidatePreparationIdentity"],
         "sourceBuild": validated["sourceBuildReplay"],
@@ -57,7 +121,7 @@ def bind(files):
         "observedEnvironment": {"argv": loader["argv"], "environment": loader["environment"],
                                 "bindings": loader["observedExecutableBindings"]},
         "unproved": {
-            "sourceCallSites": [row["consumerCallAddress"] for row in calls["conditionalMachineCallPairs"]
+            "sourceCallSites": [] if source_bindings is not None else [row["consumerCallAddress"] for row in calls["conditionalMachineCallPairs"]
                                 if row["sourceCallSiteBindingProved"] is not True],
             "callEffects": calls["callEffectObligations"],
             "context": calls["remainingObligations"],
@@ -83,11 +147,15 @@ def main():
              "preparation", "validation", "calls", "loader")
     for name in names:
         parser.add_argument("--" + name.replace("_", "-"), type=Path, required=True)
+    parser.add_argument("--source-lines", type=Path)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--output", type=Path)
     mode.add_argument("--verify", type=Path)
     args = parser.parse_args()
-    result = bind({name: getattr(args, name).read_bytes() for name in names})
+    files = {name: getattr(args, name).read_bytes() for name in names}
+    if args.source_lines:
+        files["source_lines"] = args.source_lines.read_bytes()
+    result = bind(files)
     if args.verify:
         require(json.loads(args.verify.read_bytes()) == result, "bound evidence changed")
         print("FENCE_PROOF_INPUT_REPLAY=matched")
