@@ -7,6 +7,7 @@ from pathlib import Path
 from riscv2x86_py.program_machine_inventory import derive, effective_region
 from riscv2x86_py.requirement_staging import atomic_json
 from riscv2x86_py.rv64_fence_access_provenance import trace
+from riscv2x86_py.rv64_fence_caller_binding import bind_prefix
 
 
 def memory_rows(region, roles, before=None, after=None):
@@ -19,7 +20,7 @@ def memory_rows(region, roles, before=None, after=None):
             and (after is None or row["instructionAddress"] > after)]
 
 
-def collect(raw, previous, translated, caller, subject):
+def collect(raw, previous, translated, caller, subject, binding_limit=0):
     image = "sha256:" + sha256(raw).hexdigest()
     if previous.get("executableDigest") != image or previous.get("semanticApproval") is not False:
         raise ValueError("ELF does not match the observer audit")
@@ -46,6 +47,11 @@ def collect(raw, previous, translated, caller, subject):
                     if row["opcode"] == "CALL" and len(row["inputs"]) == 1
                     and row["inputs"][0].get("space") == "ram"
                     and row["inputs"][0]["offset"] == body["virtualAddress"]})
+    selected = calls[:binding_limit]
+    parameter_accesses = [row for row in (access_provenance or [])
+                          if row["address"] > fence and row["baseKind"] == "entry-argument"
+                          and row["opcode"] in after_ops]
+    bindings = bind_prefix(root, selected, parameter_accesses)
     return {
         "schemaVersion": "riscv2x86.fence-access-inventory.v1",
         "executableDigest": image, "fenceAddress": fence, "sourceOrdering": order,
@@ -56,6 +62,8 @@ def collect(raw, previous, translated, caller, subject):
         "callerSuccessorKindAccesses": memory_rows(root, after_ops),
         "callerControlTransfers": root["controlOperations"],
         "scope": "decoded-instruction-inventory",
+        "selectedCallerBindingSites": selected,
+        "conditionalCallerObjectBindings": bindings,
         "subjectAffineAccessProvenance": access_provenance,
         "accessObjectIdentityProved": False, "observerIsolationProved": False,
         "semanticApproval": False,
@@ -68,9 +76,12 @@ def main():
         parser.add_argument(f"--{name}", type=Path, required=True)
     parser.add_argument("--caller", required=True)
     parser.add_argument("--subject", required=True)
+    parser.add_argument("--bind-first", type=int, default=0)
     args = parser.parse_args()
+    if args.bind_first < 0:
+        parser.error("--bind-first must be nonnegative")
     result = collect(args.elf.read_bytes(), json.loads(args.observer_audit.read_text()),
-                     json.loads(args.translation_report.read_text()), args.caller, args.subject)
+                     json.loads(args.translation_report.read_text()), args.caller, args.subject, args.bind_first)
     atomic_json(args.output, result)
     print(json.dumps({
         "fenceAddress": result["fenceAddress"],
@@ -79,6 +90,8 @@ def main():
         "localSuccessorAccessCount": len(result["subjectInstructionOrderSuccessorAccesses"]),
         "localSuccessorReadProvenance": [row for row in (result["subjectAffineAccessProvenance"] or [])
                                          if row["address"] > result["fenceAddress"] and row["opcode"] == "LOAD"],
+        "selectedCallerBindingSites": result["selectedCallerBindingSites"],
+        "conditionalCallerObjectBindings": result["conditionalCallerObjectBindings"],
         "semanticApproval": result["semanticApproval"],
     }))
     print(f"FENCE_ACCESS_INVENTORY={args.output}")
