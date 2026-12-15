@@ -55,7 +55,7 @@ def inspect_compiler_barrier(raw, source, edit, candidate):
         r'\(asm_operands/v \(""\) \(""\) 0 \[\]\s*\[\]\s*\[\] '
         r'(?:[^\s()"]*/)?candidate\.c:(?P<line>[0-9]+)(?::[0-9]+)?\)\s*'
         r'\(clobber \(mem:BLK \(scratch\) \[[^\]\n]*\]\)\)\s*'
-        r'(?:\(clobber \(reg:CC [0-9]+ flags\)\)\s*)?'
+        r'(?:\(clobber \(reg:CCFP [0-9]+ fpsr\)\)\s*)?(?:\(clobber \(reg:CC [0-9]+ flags\)\)\s*)?'
         r'\]\)', re.MULTILINE
     )
     matches = [m for m in pattern.finditer(raw.decode("utf-8")) if int(m["line"]) == line]
