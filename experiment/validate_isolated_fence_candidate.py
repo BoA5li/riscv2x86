@@ -83,7 +83,9 @@ def main():
     directory = args.output.resolve()
     directory.mkdir(parents=True, exist_ok=False)
     (directory / "candidate.c").write_bytes(target)
-    (directory / "source.elf").write_bytes(elf)
+    source_copy = directory / "source.elf"
+    source_copy.write_bytes(elf)
+    source_copy.chmod(0o700)
     build = run([cc, "-m64", "-O0", "-std=gnu11", "candidate.c", "-o", "target.elf"],
                 directory, "build", args.timeout)
     report = {
