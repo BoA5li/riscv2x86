@@ -12,11 +12,12 @@ from riscv2x86_py.project_build_contract import digest
 from riscv2x86_py.requirement_staging import atomic_json
 
 
-def source_build_commands(compiler, source, obj, executable):
+def source_build_commands(compiler, source, obj, executable, *, link_map=None):
     flags = ["-march=rv64gc", "-mabi=lp64d", "-std=gnu11", "-O0"]
+    map_flags = [f"-Wl,-Map,{link_map}"] if link_map is not None else []
     return [
         [str(compiler), *flags, "-c", str(source), "-o", str(obj)],
-        [str(compiler), *flags, str(obj), "-o", str(executable)],
+        [str(compiler), *flags, str(obj), *map_flags, "-o", str(executable)],
     ]
 
 

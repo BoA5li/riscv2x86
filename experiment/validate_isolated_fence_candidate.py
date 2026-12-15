@@ -83,21 +83,24 @@ def tool_path(name):
     return str(Path(path).absolute())
 
 
-def verify_source_build(compiler, source, expected_elf, directory, timeout):
-    source_path = directory / "source.c"
-    source_path.write_bytes(source)
-    obj = directory / "source.o"
+def verify_source_build(compiler, source_path, source, expected_elf, directory, timeout):
+    source_path = source_path.absolute()
+    if source_path.read_bytes() != source:
+        raise ValueError("source changed before build replay")
+    obj = directory / source_path.with_suffix(".o").name
     rebuilt = directory / "source.rebuilt.elf"
     compiler_path = Path(compiler)
     compiler_digest = digest(compiler_path.read_bytes())
-    commands = source_build_commands(compiler, source_path, obj, rebuilt)
+    commands = source_build_commands(compiler, source_path, obj, rebuilt,
+                                     link_map=directory / "source.rebuilt.map")
     compile_result = run(commands[0], directory, "source-compile", timeout)
     evidence = {"compilerDigest": compiler_digest, "compile": compile_result,
+                "sourcePath": str(source_path),
                 "status": "compile-failed"}
     if compile_result["returnCode"] != 0:
         return evidence
     link_result = run(commands[1], directory, "source-link", timeout)
-    evidence.update(link=link_result, status="link-failed")
+    evidence.update(link=link_result, objectDigest=digest(obj.read_bytes()), status="link-failed")
     if link_result["returnCode"] != 0:
         return evidence
     built = rebuilt.read_bytes()
@@ -153,7 +156,8 @@ def main():
         "semanticApproval": False, "publicationAllowed": False,
     }
     if args.source_cc:
-        evidence = verify_source_build(tool_path(args.source_cc), source, elf, directory, args.timeout)
+        evidence = verify_source_build(
+            tool_path(args.source_cc), args.source, source, elf, directory, args.timeout)
         report["sourceBuildReplay"] = evidence
         report["sourceToExecutableBuildBindingVerified"] = evidence["status"] == "byte-matched"
     passed = False
