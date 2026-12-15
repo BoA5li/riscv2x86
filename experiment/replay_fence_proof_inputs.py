@@ -128,6 +128,7 @@ def bind(files):
             "providerSuccessorControlFrontiers": [
                 {"symbol": row["symbol"], "providerDigest": row["providerDigest"],
                  "status": row["status"],
+                 "decodedControlFrontier": row.get("controlFrontier"),
                  "indirectTransfers": [op for op in row.get("controlOperations", [])
                                        if op["opcode"] in {"CALLIND", "BRANCHIND"}],
                  "effectsProved": False}

@@ -157,7 +157,8 @@ def provider_entry_edges(providers, symbols):
             raw = Path(row["providerPath"]).read_bytes()
             if digest(raw) != row["actualDigest"]:
                 raise ValueError("provider changed before entry decode")
-            region = effective_region(derive(raw, name))
+            facts = derive(raw, name)
+            region = effective_region(facts)
             if not region["linearByteDecodeComplete"]:
                 raise ValueError("provider region incomplete")
             definitions = {(item["value"], item["size"]) for item in row["dynamicDefinitions"]}
@@ -176,7 +177,21 @@ def provider_entry_edges(providers, symbols):
                                        "effectStatus": "unproved",
                                        "extentStatus": "dynamic-definition" if definitions
                                                        else "internal-target-extent-unresolved"})
+            control = facts["machineControlPrerequisites"]
+            reachable = set(control["reachableInstructionAddresses"])
+            indirect = [op for op in region["controlOperations"]
+                        if op["opcode"] in {"CALLIND", "BRANCHIND"}]
             result.update(status="decoded-entry-transfers",
+                          controlFrontier={
+                              "scope": "decoded-entry-normal-flow-with-unresolved-edges",
+                              "normalControlFlowClosed": control["normalControlFlowClosed"],
+                              "reasonCodes": control["reasonCodes"],
+                              "reachedIndirectTransfers": [
+                                  op for op in indirect if op["instructionAddress"] in reachable],
+                              "indirectTransfersBeyondReplayedGraph": [
+                                  op for op in indirect if op["instructionAddress"] not in reachable],
+                              "branchEscapes": control["branchEscapes"],
+                          },
                           directCallTargets=target_entries,
                           entryAddress=region["virtualAddress"],
                           controlOperations=region["controlOperations"])
