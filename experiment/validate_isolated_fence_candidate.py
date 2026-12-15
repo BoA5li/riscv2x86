@@ -2,12 +2,14 @@
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
 
 from audit_fence_access_scope import collect
 from prepare_fence_context_candidate import digest, prepare
+from riscv2x86_py.native_compiler_elimination import rtl_facts
 from riscv2x86_py.requirement_staging import atomic_json
 
 
@@ -37,6 +39,31 @@ def isolated_edit(source, translation, preparation):
     target = source[:start] + replacement + source[end:]
     return target, {"beginOffset": start, "endOffset": end,
                     "sourceSliceDigest": digest(expected), "replacementDigest": digest(replacement)}
+
+
+def inspect_compiler_barrier(raw, source, edit, candidate):
+    """Verify the scoped empty GNU asm contract in GCC final RTL."""
+    facts = rtl_facts(raw)
+    if (candidate["volatile"] is not True or candidate["compilerMemoryClobber"] is not True
+            or candidate["hardwareFencePairsEmitted"]):
+        raise ValueError("unsupported compiler-barrier candidate contract")
+    line = source.count(b"\n", 0, edit["beginOffset"]) + 1
+    # Match a complete RTL instruction pattern, never a clobber from an
+    # adjacent instruction or a string containing RTL-like text.
+    pattern = re.compile(
+        r'^\(insn [^\n]* \(parallel \[\s*'
+        r'\(asm_operands/v \(""\) \(""\) 0 \[\]\s*\[\]\s*\[\] '
+        r'(?:[^\s()"]*/)?candidate\.c:(?P<line>[0-9]+)(?::[0-9]+)?\)\s*'
+        r'\(clobber \(mem:BLK \(scratch\) \[[^\]\n]*\]\)\)\s*'
+        r'(?:\(clobber \(reg:CC [0-9]+ flags\)\)\s*)?'
+        r'\]\)', re.MULTILINE
+    )
+    matches = [m for m in pattern.finditer(raw.decode("utf-8")) if int(m["line"]) == line]
+    if facts["asmNodeCount"] != 1 or len(matches) != 1:
+        raise ValueError("expected one volatile operand-free memory barrier at the edited source line")
+    return {"rtlDigest": digest(raw), "sourceLine": line, "asmNodeCount": facts["asmNodeCount"],
+            "volatile": True, "memoryClobber": True, "inputCount": 0, "outputCount": 0,
+            "gotoLabelCount": 0, "scope": "gcc-final-rtl-of-isolated-target-build"}
 
 
 def run(argv, cwd, label, timeout):
@@ -86,7 +113,8 @@ def main():
     source_copy = directory / "source.elf"
     source_copy.write_bytes(elf)
     source_copy.chmod(0o700)
-    build = run([cc, "-m64", "-O0", "-std=gnu11", "candidate.c", "-o", "target.elf"],
+    build = run([cc, "-m64", "-O0", "-std=gnu11", "-fdump-rtl-final=target.final.rtl",
+                 "candidate.c", "-o", "target.elf"],
                 directory, "build", args.timeout)
     report = {
         "schemaVersion": "riscv2x86.fence-isolated-validation.v1",
@@ -113,10 +141,18 @@ def main():
         "targetShellBoundToPreparation": True,
         "compiledInterfaceVerified": False,
     }
+    if build["returnCode"] == 0:
+        try:
+            evidence = inspect_compiler_barrier(
+                (directory / "target.final.rtl").read_bytes(), target, edit, preparation["candidate"])
+        except (OSError, ValueError) as exc:
+            report["compilerInterface"]["reason"] = str(exc)
+        else:
+            report["compilerInterface"].update(compiledInterfaceVerified=True, evidence=evidence)
     path = directory / "isolated-validation.json"
     atomic_json(path, report)
     print(f"FENCE_ISOLATED_VALIDATION={path}")
-    return 0 if passed else 1
+    return 0 if passed and report["compilerInterface"]["compiledInterfaceVerified"] else 1
 
 
 if __name__ == "__main__":
