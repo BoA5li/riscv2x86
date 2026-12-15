@@ -31,6 +31,45 @@ def format_bytes(raw, elf, address):
         return None
 
 
+def provider_readback(bindings, sysroot):
+    """Read only observed guest paths within the declared sysroot."""
+    root = sysroot.resolve(strict=True)
+    images = {}
+    results = []
+    for binding in bindings:
+        guest = binding.get("reportedProvider")
+        row = {"symbol": binding["symbol"], "observedProvider": guest,
+               "expectedDigest": binding.get("providerDigest")}
+        if not guest or not Path(guest).is_absolute():
+            results.append(dict(row, status="unsupported-provider-path"))
+            continue
+        try:
+            path = (root / guest.lstrip("/")).resolve(strict=True)
+            if not path.is_relative_to(root) or not path.is_file():
+                results.append(dict(row, status="provider-outside-sysroot"))
+                continue
+            if path not in images:
+                raw = path.read_bytes()
+                images[path] = digest(raw), raw
+            actual, raw = images[path]
+            if actual != row["expectedDigest"]:
+                results.append(dict(row, status="provider-digest-mismatch", actualDigest=actual))
+                continue
+            if str(path) != binding.get("providerPath"):
+                results.append(dict(row, status="provider-path-mismatch", actualPath=str(path)))
+                continue
+            elf = parse(raw)
+        except (OSError, ValueError) as exc:
+            results.append(dict(row, status="provider-unavailable", detail=str(exc)))
+            continue
+        symbols = [item for item in elf["dynamicSymbols"]
+                   if item["name"] == row["symbol"] and item["defined"]]
+        status = "observed-provider-bytes-verified" if elf["machine"] == 243 and symbols else "provider-symbol-unresolved"
+        results.append(dict(row, status=status, providerPath=str(path),
+                            actualDigest=actual, dynamicDefinitions=symbols))
+    return results
+
+
 def join(raw, inventory, audit, loader):
     image = digest(raw)
     if (inventory.get("executableDigest") != image or audit.get("executableDigest") != image
@@ -100,12 +139,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("elf", "inventory", "call-audit", "loader-observation", "output"):
         parser.add_argument(f"--{name}", type=Path, required=True)
+    parser.add_argument("--sysroot", type=Path)
     args = parser.parse_args()
     paths = (args.inventory, args.call_audit, args.loader_observation)
     inputs = [path.read_bytes() for path in paths]
     report = join(args.elf.read_bytes(), *(json.loads(data) for data in inputs))
     report["inputDigests"] = dict(zip(("inventory", "callAudit", "loaderObservation"),
                                       map(digest, inputs)))
+    if args.sysroot is not None:
+        loader = json.loads(inputs[2])
+        report["providerReadback"] = provider_readback(loader["observedExecutableBindings"], args.sysroot)
     atomic_json(args.output, report)
     print(f"FENCE_CALLSITE_JOIN={args.output}")
 
