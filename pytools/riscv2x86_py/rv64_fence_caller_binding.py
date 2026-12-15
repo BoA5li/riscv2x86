@@ -1,6 +1,8 @@
 """Conditional affine stack bindings at selected straight-line RV64 call sites."""
 from .program_machine_cfg import _key, _signed, _transfer, _value
 
+from .rv64_fence_read_flow import ReadFlow
+
 PRESERVED = {"sp", *(f"s{i}" for i in range(12))}
 ARGUMENTS = tuple(f"a{i}" for i in range(8))
 MASK = (1 << 64) - 1
@@ -35,8 +37,11 @@ def _transfer_with_constants(op, state):
 def bind_prefix(region, call_sites, parameter_accesses, *, audit=None):
     """Use normal-return ABI preservation and require a fresh covering store."""
     wanted = set(call_sites)
+    flow = ReadFlow() if audit is not None else None
     if audit is not None:
-        audit.update(memory=[], calls=[], stackAddressStores=[], stop=None)
+        audit.update(memory=[], calls=[], stackAddressStores=[], stop=None,
+                     readFlowAssumptions=["prior-normal-ABI-returns",
+                                          "cross-call-stack-bytes-preserved"])
     if (not wanted or not parameter_accesses) and audit is None:
         return []
     instructions = region["instructions"]
@@ -59,11 +64,15 @@ def bind_prefix(region, call_sites, parameter_accesses, *, audit=None):
     for row in instructions:
         pc = row["address"]
         state = {key: value for key, value in state.items() if key[0] != "unique"}
-        for op in row["structuredPcode"]:
+        if flow is not None:
+            flow.start_instruction()
+        for index, op in enumerate(row["structuredPcode"]):
             code = op["opcode"]
+            access = None
             if code in {"BRANCH", "CBRANCH", "BRANCHIND", "RETURN", "CALLIND", "CALLOTHER"}:
                 if audit is not None:
-                    audit["stop"] = {"instructionAddress": pc, "reason": code}
+                    audit["stop"] = {"instructionAddress": pc, "reason": code,
+                                     "inputReadDependencies": [flow.dependencies(arg) for arg in op["inputs"]]}
                 return results
             if code == "CALL":
                 if audit is not None:
@@ -71,6 +80,8 @@ def bind_prefix(region, call_sites, parameter_accesses, *, audit=None):
                     audit["calls"].append({
                         "instructionAddress": pc,
                         "directTarget": target.get("offset") if target.get("space") == "ram" else None,
+                        "argumentReadDependencies": {reg: sorted(flow.values.get(register_keys.get(reg), ()))
+                                                     for reg in ARGUMENTS},
                         "registerValues": {reg: _classify(state.get(register_keys.get(reg)))
                                            for reg in ARGUMENTS},
                     })
@@ -109,6 +120,8 @@ def bind_prefix(region, call_sites, parameter_accesses, *, audit=None):
                 crossed_calls.append(pc)
                 state = {key: value for key, value in state.items() if key in preserved_keys}
                 stores.clear()
+                if flow is not None:
+                    flow.after_call(preserved_keys)
                 continue
             if audit is not None and code in {"LOAD", "STORE"}:
                 args = op["inputs"]
@@ -117,10 +130,13 @@ def bind_prefix(region, call_sites, parameter_accesses, *, audit=None):
                     audit["stop"] = {"instructionAddress": pc, "reason": "unsupported-memory-space"}
                     return results
                 address = _classify(_value(args[1], state))
-                audit["memory"].append({
+                access = {
                     "instructionAddress": pc, "opcode": code, "address": address,
                     "widthBytes": (op["output"] if code == "LOAD" else args[2])["size"],
-                })
+                }
+                if code == "LOAD":
+                    access["readEventId"] = f"{pc:#x}:{index}"
+                audit["memory"].append(access)
                 if code == "STORE":
                     value = _classify(_value(args[2], state))
                     if value["kind"] == "caller-stack":
@@ -140,6 +156,8 @@ def bind_prefix(region, call_sites, parameter_accesses, *, audit=None):
                     stores.append({"instructionAddress": pc, "entryStackOffset": start, "widthBytes": width})
                 else:
                     stores.clear()
+            if flow is not None:
+                flow.transfer(op, access)
             state = _transfer_with_constants(op, state) if audit is not None else _transfer(op, state)
     if audit is not None:
         audit["stop"] = {"reason": "end-of-inventory"}

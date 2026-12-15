@@ -47,7 +47,17 @@ def frontier_evidence(audit, root):
     edges = [op for op in root["controlOperations"] if op["instructionAddress"] == address]
     fallthrough = address + len(bytes.fromhex(row["bytes"]))
     return {"instruction": row, "controlOperations": edges,
+            "inputReadDependencies": stop.get("inputReadDependencies", []),
             "decodedFallthrough": by_address.get(fallthrough),
+            "directTargets": [by_address.get(op["inputs"][0]["offset"]) for op in edges
+                              if op["inputs"] and op["inputs"][0]["space"] == "ram"],
+            "fallthroughExternalTransfers": [
+                transfer for transfer in root["externalTransferIdentities"]
+                if any(op["instructionAddress"] == fallthrough and op["inputs"]
+                       and op["opcode"] == "CALL" and op["inputs"][0]["space"] == "ram"
+                       and op["inputs"][0]["offset"] == transfer["entryAddress"]
+                       for op in root["controlOperations"])
+            ],
             "requiresControlFlowProof": True}
 
 
