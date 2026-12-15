@@ -243,7 +243,11 @@ def join(raw, inventory, audit, loader):
                      "argumentCallReturnDependencies": call.get("argumentCallReturnDependencies", {}),
                      "compatibleSourceCallOrdinals": sorted(row["callOrdinal"] for row in source_candidates),
                      "observedProviderBindings": bindings, "remainingObligations": gaps})
+    candidates = [{"instructionAddress": row["instructionAddress"],
+                   "sourceOrdinals": row["compatibleSourceCallOrdinals"]}
+                  for row in rows]
     return {"schemaVersion": "riscv2x86.fence-callsite-evidence-join.v1",
+            "sourceCallSiteAmbiguities": [row for row in candidates if len(row["sourceOrdinals"]) != 1],
             "executableDigest": image, "calls": rows,
             "conditionalMachineCallPairs": machine_pairs(rows, inventory),
             "controlFlowFrontier": observer["frontierEvidence"],
@@ -274,6 +278,19 @@ def main():
     if args.decode_provider_entries:
         report["providerEntryEdges"] = provider_entry_edges(
             report["providerReadback"], {row["symbol"] for row in report["callEffectObligations"]})
+        successors = {}
+        for entry in report["providerEntryEdges"]:
+            provider = next(row for row in report["providerReadback"]
+                            if row["symbol"] == entry["symbol"]
+                            and row.get("actualDigest") == entry["providerDigest"])
+            for call in entry.get("directCallTargets", []):
+                definitions = call["dynamicDefinitions"]
+                if definitions:
+                    key = (entry["providerDigest"], call["targetAddress"])
+                    successors[key] = dict(provider, symbol=definitions[0]["name"],
+                                           dynamicDefinitions=definitions)
+        report["providerSuccessorEdges"] = provider_entry_edges(
+            list(successors.values()), {row["symbol"] for row in successors.values()})
     atomic_json(args.output, report)
     print(f"FENCE_CALLSITE_JOIN={args.output}")
 
