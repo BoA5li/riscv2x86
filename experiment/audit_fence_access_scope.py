@@ -4,6 +4,7 @@ from hashlib import sha256
 import json
 from pathlib import Path
 
+from riscv2x86_py.native_elf_runtime import parse
 from riscv2x86_py.program_machine_inventory import derive, effective_region
 from riscv2x86_py.requirement_staging import atomic_json
 from riscv2x86_py.rv64_fence_access_provenance import trace
@@ -18,6 +19,31 @@ def memory_rows(region, roles, before=None, after=None):
             if row["opcode"] in roles
             and (before is None or row["instructionAddress"] < before)
             and (after is None or row["instructionAddress"] > after)]
+
+
+def observer_candidates(audit, elf, root, subject_address):
+    """Attach ELF provenance to fixed reads without asserting effects or isolation."""
+    symbols = elf["staticSymbols"] + elf["dynamicSymbols"]
+    for row in audit["memory"]:
+        address = row["address"]
+        if address["kind"] != "constant":
+            continue
+        start, width = address["value"], row["widthBytes"]
+        row["coveringElfSymbols"] = sorted({s["name"] for s in symbols
+            if s["defined"] and s["size"] > 0 and s["value"] <= start
+            and start + width <= s["value"] + s["size"]})
+        row["overlappingRelocations"] = [r for r in elf["relocations"]
+                                         if start <= r["offset"] < start + width]
+    transfers = {row["entryAddress"]: row for row in root["externalTransferIdentities"]}
+    for call in audit["calls"]:
+        address = call["directTarget"]
+        target = transfers.get(address) or {}
+        call["targetsFenceSubject"] = address == subject_address
+        call["staticTargetDisposition"] = target.get("disposition")
+        call["dynamicSymbol"] = (target.get("symbol") or {}).get("name")
+        call["callerStackAddressRegisters"] = [reg for reg, value in call["registerValues"].items()
+                                                if value["kind"] == "caller-stack"]
+    return audit
 
 
 def collect(raw, previous, translated, caller, subject, binding_limit=0):
@@ -51,7 +77,9 @@ def collect(raw, previous, translated, caller, subject, binding_limit=0):
     parameter_accesses = [row for row in (access_provenance or [])
                           if row["address"] > fence and row["baseKind"] == "entry-argument"
                           and row["opcode"] in after_ops]
-    bindings = bind_prefix(root, selected, parameter_accesses)
+    prefix_audit = {}
+    bindings = bind_prefix(root, selected, parameter_accesses, audit=prefix_audit)
+    observer_evidence = observer_candidates(prefix_audit, parse(raw), root, body["virtualAddress"])
     return {
         "schemaVersion": "riscv2x86.fence-access-inventory.v1",
         "executableDigest": image, "fenceAddress": fence, "sourceOrdering": order,
@@ -64,6 +92,9 @@ def collect(raw, previous, translated, caller, subject, binding_limit=0):
         "scope": "decoded-instruction-inventory",
         "selectedCallerBindingSites": selected,
         "conditionalCallerObjectBindings": bindings,
+        "callerObserverCandidates": observer_evidence,
+        "callerObserverScope": "straight-line-prefix-conditional-on-prior-normal-ABI-returns",
+        "externalEffectsProved": False,
         "subjectAffineAccessProvenance": access_provenance,
         "accessObjectIdentityProved": False, "observerIsolationProved": False,
         "semanticApproval": False,
@@ -92,6 +123,14 @@ def main():
                                          if row["address"] > result["fenceAddress"] and row["opcode"] == "LOAD"],
         "selectedCallerBindingSites": result["selectedCallerBindingSites"],
         "conditionalCallerObjectBindings": result["conditionalCallerObjectBindings"],
+        "callerObserverStop": result["callerObserverCandidates"]["stop"],
+        "constantAddressReads": [row for row in result["callerObserverCandidates"]["memory"]
+                                 if row["opcode"] == "LOAD" and row["address"]["kind"] == "constant"],
+        "externalCallsWithKnownStackAddressRegisters": [
+            {"instructionAddress": row["instructionAddress"], "dynamicSymbol": row["dynamicSymbol"],
+             "registers": row["callerStackAddressRegisters"]}
+            for row in result["callerObserverCandidates"]["calls"]
+            if not row["targetsFenceSubject"] and row["callerStackAddressRegisters"]],
         "semanticApproval": result["semanticApproval"],
     }))
     print(f"FENCE_ACCESS_INVENTORY={args.output}")

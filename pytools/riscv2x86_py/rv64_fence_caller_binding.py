@@ -2,12 +2,42 @@
 from .program_machine_cfg import _key, _signed, _transfer, _value
 
 PRESERVED = {"sp", *(f"s{i}" for i in range(12))}
+ARGUMENTS = tuple(f"a{i}" for i in range(8))
+MASK = (1 << 64) - 1
 
 
-def bind_prefix(region, call_sites, parameter_accesses):
+def _classify(value):
+    if not value:
+        return {"kind": "unresolved"}
+    if value[0] == 1:
+        return {"kind": "caller-stack", "entryStackOffset": _signed(value[1], 64)}
+    if value[0] == 0:
+        return {"kind": "constant", "value": value[1]}
+    return {"kind": "unresolved"}
+
+
+def _transfer_with_constants(op, state):
+    result = _transfer(op, state)
+    code = op["opcode"]
+    output = op["output"]
+    if code not in {"INT_OR", "INT_LEFT"} or not output or output["size"] != 8:
+        return result
+    values = [_value(var, state) for var in op["inputs"]]
+    if len(values) != 2 or any(value is None or value[0] != 0 for value in values):
+        return result
+    left, right = (value[1] for value in values)
+    if code == "INT_LEFT" and right >= 64:
+        return result
+    result[_key(output)] = (0, ((left | right) if code == "INT_OR" else (left << right)) & MASK, 8)
+    return result
+
+
+def bind_prefix(region, call_sites, parameter_accesses, *, audit=None):
     """Use normal-return ABI preservation and require a fresh covering store."""
     wanted = set(call_sites)
-    if not wanted or not parameter_accesses:
+    if audit is not None:
+        audit.update(memory=[], calls=[], stackAddressStores=[], stop=None)
+    if (not wanted or not parameter_accesses) and audit is None:
         return []
     instructions = region["instructions"]
     register_keys = {}
@@ -17,6 +47,8 @@ def bind_prefix(region, call_sites, parameter_accesses):
                 if var and var.get("space") == "register" and var.get("size") == 8:
                     register_keys[var.get("registerName")] = _key(var)
     if "sp" not in register_keys:
+        if audit is not None:
+            audit["stop"] = {"reason": "entry-stack-register-unavailable"}
         return []
     sp = register_keys["sp"]
     preserved_keys = {register_keys[name] for name in PRESERVED & register_keys.keys()}
@@ -30,8 +62,18 @@ def bind_prefix(region, call_sites, parameter_accesses):
         for op in row["structuredPcode"]:
             code = op["opcode"]
             if code in {"BRANCH", "CBRANCH", "BRANCHIND", "RETURN", "CALLIND", "CALLOTHER"}:
+                if audit is not None:
+                    audit["stop"] = {"instructionAddress": pc, "reason": code}
                 return results
             if code == "CALL":
+                if audit is not None:
+                    target = op["inputs"][0] if len(op["inputs"]) == 1 else {}
+                    audit["calls"].append({
+                        "instructionAddress": pc,
+                        "directTarget": target.get("offset") if target.get("space") == "ram" else None,
+                        "registerValues": {reg: _classify(state.get(register_keys.get(reg)))
+                                           for reg in ARGUMENTS},
+                    })
                 if pc in wanted:
                     bindings = []
                     stack_pointer = state.get(sp)
@@ -60,7 +102,7 @@ def bind_prefix(region, call_sites, parameter_accesses):
                         "priorNormalReturnCalls": list(crossed_calls),
                         "sourceDeclarationProved": False,
                     })
-                    if len(results) == len(wanted):
+                    if len(results) == len(wanted) and audit is None:
                         return results
                 # A prior call may change memory and caller-saved registers.
                 # Only ABI-preserved register values survive this conditional replay.
@@ -68,6 +110,23 @@ def bind_prefix(region, call_sites, parameter_accesses):
                 state = {key: value for key, value in state.items() if key in preserved_keys}
                 stores.clear()
                 continue
+            if audit is not None and code in {"LOAD", "STORE"}:
+                args = op["inputs"]
+                if (len(args) != (2 if code == "LOAD" else 3)
+                        or args[0].get("addressSpace") != "ram"):
+                    audit["stop"] = {"instructionAddress": pc, "reason": "unsupported-memory-space"}
+                    return results
+                address = _classify(_value(args[1], state))
+                audit["memory"].append({
+                    "instructionAddress": pc, "opcode": code, "address": address,
+                    "widthBytes": (op["output"] if code == "LOAD" else args[2])["size"],
+                })
+                if code == "STORE":
+                    value = _classify(_value(args[2], state))
+                    if value["kind"] == "caller-stack":
+                        audit["stackAddressStores"].append({
+                            "instructionAddress": pc, "destination": address, "storedAddress": value,
+                        })
             if code == "STORE":
                 args = op["inputs"]
                 if len(args) != 3 or args[0].get("addressSpace") != "ram":
@@ -81,5 +140,7 @@ def bind_prefix(region, call_sites, parameter_accesses):
                     stores.append({"instructionAddress": pc, "entryStackOffset": start, "widthBytes": width})
                 else:
                     stores.clear()
-            state = _transfer(op, state)
+            state = _transfer_with_constants(op, state) if audit is not None else _transfer(op, state)
+    if audit is not None:
+        audit["stop"] = {"reason": "end-of-inventory"}
     return results
