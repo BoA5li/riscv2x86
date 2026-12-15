@@ -12,12 +12,12 @@ def _add(left, right):
         return (left + right) & MASK
     if isinstance(left, int):
         left, right = right, left
-    if isinstance(left, tuple) and isinstance(right, int):
+    if isinstance(left, tuple) and left[0] != "loaded" and isinstance(right, int):
         return left[0], left[1], left[2] + _signed(right)
     return None
 
 
-def trace(region, fence):
+def trace(region, fence, *, return_evidence=None):
     """Track stack spills and entry arguments, leaving object authority open."""
     registers = {f"a{i}": ("entry-argument", f"a{i}", 0) for i in range(8)}
     registers.update(sp=("entry-stack", "sp", 0), ra=("entry-return", "ra", 0))
@@ -54,6 +54,15 @@ def trace(region, fence):
                         or registers["sp"] != ("entry-stack", "sp", 0)
                         or values != [("entry-return", "ra", 0)]):
                     return None
+                value = registers.get("a0")
+                if return_evidence is not None and isinstance(value, tuple) and value[0] == "loaded":
+                    _, load_pc, load_index = value
+                    load = next(item for item in accesses
+                                if item["address"] == load_pc and item["pcodeIndex"] == load_index)
+                    if load["address"] > fence and load["widthBytes"] == 8:
+                        return_evidence.update(returnAddress=pc, returnRegister="a0",
+                                               returnedLoad=load,
+                                               scope="straight-line-normal-return")
                 return accesses
             if code in {"LOAD", "STORE"}:
                 if (len(inputs) != (2 if code == "LOAD" else 3)
@@ -81,7 +90,9 @@ def trace(region, fence):
                              if start + size <= offset or offset + width <= start}
                     stack[offset, width] = values[2]
                     continue
-                value = stack.get((offset, width)) if kind == "entry-stack" else None
+                value = stack.get((offset, width)) if kind == "entry-stack" else (
+                    ("loaded", pc, index) if width == 8 else None
+                )
             elif code == "COPY" and len(values) == 1 and output is not None and inputs[0]["size"] == output["size"]:
                 value = values[0]
             elif code == "INT_ADD" and len(values) == 2 and output is not None and all(

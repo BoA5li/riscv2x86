@@ -77,6 +77,7 @@ def machine_pairs(rows, inventory):
     bindings = {row["callAddress"]: row for row in inventory["conditionalCallerObjectBindings"]}
     output_sites = {row["instructionAddress"]: row for row in rows}
     pairs = []
+    returned = (inventory.get("subjectReturnEvidence") or {}).get("returnedLoad") or {}
     for subject, consumer in zip(calls, calls[1:]):
         site = subject["instructionAddress"]
         output = output_sites.get(consumer["instructionAddress"])
@@ -104,7 +105,12 @@ def machine_pairs(rows, inventory):
                           "matchingObjectReads": matches,
                           "scope": "conditional-machine-prefix",
                           "sourceCallSiteBindingProved": False,
-                          "subjectReturnValueProved": False,
+                          "subjectReturnValueProved": any(
+                              slot["calleeAccessAddress"] == returned.get("address")
+                              and slot["argumentRegister"] == returned.get("baseRegister")
+                              and slot["widthBytes"] == returned.get("widthBytes")
+                              for slot in binding["stackBindings"]),
+                          "subjectReturnEvidence": inventory.get("subjectReturnEvidence"),
                           "subjectReturnDependentArguments": [
                               reg for reg, sites in output.get("argumentCallReturnDependencies", {}).items()
                               if site in sites and reg in output["argumentReadEvidence"]]})
@@ -157,7 +163,21 @@ def provider_entry_edges(providers, symbols):
             definitions = {(item["value"], item["size"]) for item in row["dynamicDefinitions"]}
             if (region["virtualAddress"], region["byteSize"]) not in definitions:
                 raise ValueError("decoder region does not match observed dynamic symbol extent")
+            dynamic = parse(raw)["dynamicSymbols"]
+            calls = [op for op in region["controlOperations"]
+                     if op["opcode"] == "CALL" and op["inputs"] and op["inputs"][0]["space"] == "ram"]
+            target_entries = []
+            for call in calls:
+                address = call["inputs"][0]["offset"]
+                definitions = [item for item in dynamic if item["defined"] and item["type"] == 2
+                               and item["value"] == address and item["size"] > 0]
+                target_entries.append({"callAddress": call["instructionAddress"], "targetAddress": address,
+                                       "dynamicDefinitions": definitions,
+                                       "effectStatus": "unproved",
+                                       "extentStatus": "dynamic-definition" if definitions
+                                                       else "internal-target-extent-unresolved"})
             result.update(status="decoded-entry-transfers",
+                          directCallTargets=target_entries,
                           entryAddress=region["virtualAddress"],
                           controlOperations=region["controlOperations"])
         except (OSError, ValueError, KeyError) as exc:

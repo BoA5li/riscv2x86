@@ -137,7 +137,8 @@ def collect(raw, previous, translated, caller, subject, binding_limit=0):
     if len(fences) != 1:
         raise ValueError("source fence bytes do not identify a unique subject instruction")
     fence = fences[0]["address"]
-    access_provenance = trace(body, fence)
+    return_evidence = {}
+    access_provenance = trace(body, fence, return_evidence=return_evidence)
     calls = sorted({row["instructionAddress"] for row in root["controlOperations"]
                     if row["opcode"] == "CALL" and len(row["inputs"]) == 1
                     and row["inputs"][0].get("space") == "ram"
@@ -167,6 +168,7 @@ def collect(raw, previous, translated, caller, subject, binding_limit=0):
             observer_evidence, selected, memory_rows(body, after_ops, after=fence), before_ops),
         "externalEffectsProved": False,
         "subjectAffineAccessProvenance": access_provenance,
+        "subjectReturnEvidence": return_evidence or None,
         "accessObjectIdentityProved": False, "observerIsolationProved": False,
         "semanticApproval": False,
     }
