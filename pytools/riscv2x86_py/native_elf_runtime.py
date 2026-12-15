@@ -18,19 +18,19 @@ def version_hash(name):
     return value
 
 
-def parse(raw, *, readonly=False):
+def parse(raw, *, readonly=False, include_mappings=False):
     """Reuse only metadata derived from the exact current bytes.
 
     Public callers receive an owned result. Internal readers may request an
     immutable view; files, bindings, approvals and tool decisions are NOT cached.
     """
     content = raw if type(raw) is ContentBytes else ContentBytes(bytes(raw))
-    return pure('native-elf-runtime-metadata.v1', (content,),
-                lambda: _parse(content.raw), readonly=readonly)
+    return pure('native-elf-runtime-metadata.v1', (content, include_mappings),
+                lambda: _parse(content.raw, include_mappings=include_mappings), readonly=readonly)
 
 
 @measured('native-elf.metadata-derive')
-def _parse(raw):
+def _parse(raw, *, include_mappings=False):
     def take(offset, size):
         if offset < 0 or size < 0 or offset + size > len(raw):
             raise ValueError('RUNTIME_ELF_RANGE_INVALID')
@@ -44,6 +44,7 @@ def _parse(raw):
     if unpack('<I',20)[0]!=1 or unpack('<H',52)[0]!=64:
         raise ValueError('RUNTIME_ELF_HEADER_INVALID')
     interpreter=None
+    load_segments=[]
     phoff=unpack('<Q',32)[0];phsize,phcount=unpack('<HH',54)
     if phcount and (phsize!=56 or phcount==0xffff):
         raise ValueError('RUNTIME_ELF_PROGRAM_HEADERS_UNSUPPORTED')
@@ -51,6 +52,9 @@ def _parse(raw):
         typ,flags,offset,vaddr,paddr,filesz,memsz,align=unpack('<IIQQQQQQ',phoff+n*56)
         payload=take(offset,filesz)
         if typ==1 and filesz>memsz:raise ValueError('RUNTIME_ELF_SEGMENT_SIZE_INVALID')
+        if typ==1:
+            load_segments.append({'index':n,'flags':flags,'address':vaddr,
+                                  'fileOffset':offset,'fileSize':filesz,'memorySize':memsz})
         if typ==3:
             if interpreter is not None or not payload.endswith(b'\0') or b'\0' in payload[:-1]:
                 raise ValueError('RUNTIME_ELF_INTERPRETER_INVALID')
@@ -209,6 +213,10 @@ def _parse(raw):
     return {'policy':POLICY,'machine':machine,'elfType':kind,'classBits':64,'byteOrder':'little',
             'abiFlags':unpack('<I',48)[0], 'dynamicSymbols':dynamic,'staticSymbols':static,
             'needed':needed,'soname':soname,'interpreter':interpreter,'searchPaths':search,'relocations':relocations,
+            **({'loadSegments':load_segments,
+            'allocatedSections':[{'index':i,'name':section_names[i],'type':s[1],
+                                  'flags':s[2],'address':s[3],'fileOffset':s[4],'size':s[5]}
+                                 for i,s in enumerate(sections) if s[2]&2]} if include_mappings else {}),
             'relocationSemanticsVerified':False,'abiContractVerified':False}
 
 

@@ -21,6 +21,63 @@ def memory_rows(region, roles, before=None, after=None):
             and (after is None or row["instructionAddress"] > after)]
 
 
+def mapped_read_evidence(elf, start, width):
+    end = start + width
+    sections = [item for item in elf["allocatedSections"]
+                if item["address"] <= start and end <= item["address"] + item["size"]]
+    segments = [item for item in elf["loadSegments"]
+                if item["address"] <= start and end <= item["address"] + item["memorySize"]]
+    evidence = {"sections": sections, "loadSegments": segments, "fileOffset": None}
+    if len(segments) == 1:
+        segment = segments[0]
+        displacement = start - segment["address"]
+        if displacement + width <= segment["fileSize"]:
+            evidence["fileOffset"] = segment["fileOffset"] + displacement
+    return evidence
+
+
+def frontier_evidence(audit, root):
+    stop = audit["stop"]
+    if stop is None or "instructionAddress" not in stop:
+        return None
+    address = stop["instructionAddress"]
+    instructions = root["instructions"]
+    by_address = {row["address"]: row for row in instructions}
+    row = by_address[address]
+    edges = [op for op in root["controlOperations"] if op["instructionAddress"] == address]
+    fallthrough = address + len(bytes.fromhex(row["bytes"]))
+    return {"instruction": row, "controlOperations": edges,
+            "decodedFallthrough": by_address.get(fallthrough),
+            "requiresControlFlowProof": True}
+
+
+def ordering_obligations(audit, sites, successors, before_ops):
+    # Instruction order on the replayed prefix is evidence of candidate events.
+    # Callee effects and path feasibility require separate evidence.
+    pending_accesses = []
+    pending_calls = []
+    memory = sorted(audit["memory"], key=lambda row: row["instructionAddress"])
+    cursor = 0
+    selected = set(sites)
+    obligations = []
+    for call in audit["calls"]:
+        address = call["instructionAddress"]
+        while cursor < len(memory) and memory[cursor]["instructionAddress"] < address:
+            row = memory[cursor]
+            if row["opcode"] in before_ops:
+                pending_accesses.append(row)
+            cursor += 1
+        if address in selected:
+            obligations.append({"callAddress": address,
+                                "callerPredecessorCandidatesSincePreviousSite": pending_accesses,
+                                "precedingCallsSincePreviousSite": pending_calls,
+                                "subjectSuccessorAccesses": successors})
+            pending_accesses = []
+            pending_calls = []
+        pending_calls.append(address)
+    return obligations
+
+
 def observer_candidates(audit, elf, root, subject_address):
     """Attach ELF provenance to fixed reads without asserting effects or isolation."""
     symbols = elf["staticSymbols"] + elf["dynamicSymbols"]
@@ -29,6 +86,7 @@ def observer_candidates(audit, elf, root, subject_address):
         if address["kind"] != "constant":
             continue
         start, width = address["value"], row["widthBytes"]
+        row["elfMapping"] = mapped_read_evidence(elf, start, width)
         row["coveringElfSymbols"] = sorted({s["name"] for s in symbols
             if s["defined"] and s["size"] > 0 and s["value"] <= start
             and start + width <= s["value"] + s["size"]})
@@ -43,6 +101,7 @@ def observer_candidates(audit, elf, root, subject_address):
         call["dynamicSymbol"] = (target.get("symbol") or {}).get("name")
         call["callerStackAddressRegisters"] = [reg for reg, value in call["registerValues"].items()
                                                 if value["kind"] == "caller-stack"]
+    audit["frontierEvidence"] = frontier_evidence(audit, root)
     return audit
 
 
@@ -79,7 +138,7 @@ def collect(raw, previous, translated, caller, subject, binding_limit=0):
                           and row["opcode"] in after_ops]
     prefix_audit = {}
     bindings = bind_prefix(root, selected, parameter_accesses, audit=prefix_audit)
-    observer_evidence = observer_candidates(prefix_audit, parse(raw), root, body["virtualAddress"])
+    observer_evidence = observer_candidates(prefix_audit, parse(raw, include_mappings=True), root, body["virtualAddress"])
     return {
         "schemaVersion": "riscv2x86.fence-access-inventory.v1",
         "executableDigest": image, "fenceAddress": fence, "sourceOrdering": order,
@@ -94,6 +153,8 @@ def collect(raw, previous, translated, caller, subject, binding_limit=0):
         "conditionalCallerObjectBindings": bindings,
         "callerObserverCandidates": observer_evidence,
         "callerObserverScope": "straight-line-prefix-conditional-on-prior-normal-ABI-returns",
+        "callerOrderingObligations": ordering_obligations(
+            observer_evidence, selected, memory_rows(body, after_ops, after=fence), before_ops),
         "externalEffectsProved": False,
         "subjectAffineAccessProvenance": access_provenance,
         "accessObjectIdentityProved": False, "observerIsolationProved": False,
