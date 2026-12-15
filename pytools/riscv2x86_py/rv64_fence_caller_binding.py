@@ -72,7 +72,9 @@ def bind_prefix(region, call_sites, parameter_accesses, *, audit=None):
             if code in {"BRANCH", "CBRANCH", "BRANCHIND", "RETURN", "CALLIND", "CALLOTHER"}:
                 if audit is not None:
                     audit["stop"] = {"instructionAddress": pc, "reason": code,
-                                     "inputReadDependencies": [flow.dependencies(arg) for arg in op["inputs"]]}
+                                     "inputReadDependencies": [[event for event in flow.dependencies(arg)
+                                                                if not event.startswith("return@")]
+                                                               for arg in op["inputs"]]}
                 return results
             if code == "CALL":
                 if audit is not None:
@@ -80,8 +82,14 @@ def bind_prefix(region, call_sites, parameter_accesses, *, audit=None):
                     audit["calls"].append({
                         "instructionAddress": pc,
                         "directTarget": target.get("offset") if target.get("space") == "ram" else None,
-                        "argumentReadDependencies": {reg: sorted(flow.values.get(register_keys.get(reg), ()))
+                        "argumentReadDependencies": {reg: sorted(event for event in flow.values.get(register_keys.get(reg), ())
+                                                                if not event.startswith("return@"))
                                                      for reg in ARGUMENTS},
+                        "argumentCallReturnDependencies": {
+                            reg: sorted(int(event.removeprefix("return@"))
+                                        for event in flow.values.get(register_keys.get(reg), ())
+                                        if event.startswith("return@"))
+                            for reg in ARGUMENTS},
                         "registerValues": {reg: _classify(state.get(register_keys.get(reg)))
                                            for reg in ARGUMENTS},
                     })
@@ -122,6 +130,8 @@ def bind_prefix(region, call_sites, parameter_accesses, *, audit=None):
                 stores.clear()
                 if flow is not None:
                     flow.after_call(preserved_keys)
+                    if "a0" in register_keys:
+                        flow.values[register_keys["a0"]] = {f"return@{pc}"}
                 continue
             if audit is not None and code in {"LOAD", "STORE"}:
                 args = op["inputs"]

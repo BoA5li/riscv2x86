@@ -8,6 +8,7 @@ from audit_fence_call_evidence import integer_format
 from prepare_fence_context_candidate import digest
 from riscv2x86_py.native_elf_runtime import parse
 from riscv2x86_py.requirement_staging import atomic_json
+from riscv2x86_py.program_machine_inventory import derive, effective_region
 
 
 def format_bytes(raw, elf, address):
@@ -103,7 +104,10 @@ def machine_pairs(rows, inventory):
                           "matchingObjectReads": matches,
                           "scope": "conditional-machine-prefix",
                           "sourceCallSiteBindingProved": False,
-                          "subjectReturnValueProved": False})
+                          "subjectReturnValueProved": False,
+                          "subjectReturnDependentArguments": [
+                              reg for reg, sites in output.get("argumentCallReturnDependencies", {}).items()
+                              if site in sites and reg in output["argumentReadEvidence"]]})
     return pairs
 
 
@@ -133,6 +137,33 @@ def effect_obligations(report):
             "remaining": ["prove-normal-path-guard-preservation-or-verify-failure-path-effects"],
         })
     return obligations
+
+
+def provider_entry_edges(providers, symbols):
+    """Decode bounded symbol regions from the exact provider bytes."""
+    results = []
+    for row in providers:
+        if row["status"] != "observed-provider-bytes-verified" or row["symbol"] not in symbols:
+            continue
+        name = row["symbol"]
+        result = {"symbol": name, "providerDigest": row["actualDigest"], "effectsProved": False}
+        try:
+            raw = Path(row["providerPath"]).read_bytes()
+            if digest(raw) != row["actualDigest"]:
+                raise ValueError("provider changed before entry decode")
+            region = effective_region(derive(raw, name))
+            if not region["linearByteDecodeComplete"]:
+                raise ValueError("provider region incomplete")
+            definitions = {(item["value"], item["size"]) for item in row["dynamicDefinitions"]}
+            if (region["virtualAddress"], region["byteSize"]) not in definitions:
+                raise ValueError("decoder region does not match observed dynamic symbol extent")
+            result.update(status="decoded-entry-transfers",
+                          entryAddress=region["virtualAddress"],
+                          controlOperations=region["controlOperations"])
+        except (OSError, ValueError, KeyError) as exc:
+            result.update(status="entry-decode-unresolved", detail=str(exc))
+        results.append(result)
+    return results
 
 
 def join(raw, inventory, audit, loader):
@@ -189,6 +220,7 @@ def join(raw, inventory, audit, loader):
         rows.append({"instructionAddress": address, "symbol": symbol,
                      "formatAddress": carrier.get("value") if fmt is not None else None,
                      "machineFormat": fmt, "argumentReadEvidence": dependencies,
+                     "argumentCallReturnDependencies": call.get("argumentCallReturnDependencies", {}),
                      "compatibleSourceCallOrdinals": sorted(row["callOrdinal"] for row in source_candidates),
                      "observedProviderBindings": bindings, "remainingObligations": gaps})
     return {"schemaVersion": "riscv2x86.fence-callsite-evidence-join.v1",
@@ -206,7 +238,10 @@ def main():
     for name in ("elf", "inventory", "call-audit", "loader-observation", "output"):
         parser.add_argument(f"--{name}", type=Path, required=True)
     parser.add_argument("--sysroot", type=Path)
+    parser.add_argument("--decode-provider-entries", action="store_true")
     args = parser.parse_args()
+    if args.decode_provider_entries and args.sysroot is None:
+        parser.error("--decode-provider-entries requires --sysroot")
     paths = (args.inventory, args.call_audit, args.loader_observation)
     inputs = [path.read_bytes() for path in paths]
     report = join(args.elf.read_bytes(), *(json.loads(data) for data in inputs))
@@ -216,6 +251,9 @@ def main():
         loader = json.loads(inputs[2])
         report["providerReadback"] = provider_readback(loader["observedExecutableBindings"], args.sysroot)
     report["callEffectObligations"] = effect_obligations(report)
+    if args.decode_provider_entries:
+        report["providerEntryEdges"] = provider_entry_edges(
+            report["providerReadback"], {row["symbol"] for row in report["callEffectObligations"]})
     atomic_json(args.output, report)
     print(f"FENCE_CALLSITE_JOIN={args.output}")
 
