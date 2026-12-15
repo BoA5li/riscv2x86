@@ -61,6 +61,14 @@ def bind(files):
                                 if row["sourceCallSiteBindingProved"] is not True],
             "callEffects": calls["callEffectObligations"],
             "context": calls["remainingObligations"],
+            "providerSuccessorControlFrontiers": [
+                {"symbol": row["symbol"], "providerDigest": row["providerDigest"],
+                 "status": row["status"],
+                 "indirectTransfers": [op for op in row.get("controlOperations", [])
+                                       if op["opcode"] in {"CALLIND", "BRANCHIND"}],
+                 "effectsProved": False}
+                for row in calls.get("providerSuccessorEdges", [])
+            ],
             "executionScope": "all admitted paths and observers require a verified contract",
             "equivalence": "read-order equivalence verifier required",
         },
