@@ -70,6 +70,71 @@ def provider_readback(bindings, sysroot):
     return results
 
 
+def machine_pairs(rows, inventory):
+    """Pair adjacent calls on the audited prefix using a bound object read."""
+    calls = inventory["callerObserverCandidates"]["calls"]
+    bindings = {row["callAddress"]: row for row in inventory["conditionalCallerObjectBindings"]}
+    output_sites = {row["instructionAddress"]: row for row in rows}
+    pairs = []
+    for subject, consumer in zip(calls, calls[1:]):
+        site = subject["instructionAddress"]
+        output = output_sites.get(consumer["instructionAddress"])
+        binding = bindings.get(site)
+        if (not subject["targetsFenceSubject"] or output is None or binding is None
+                or binding["status"] != "conditional-caller-stack-binding"):
+            continue
+        matches = []
+        for slot in binding["stackBindings"]:
+            start = slot["callerEntryStackOffset"]
+            for register, events in output["argumentReadEvidence"].items():
+                for event in events:
+                    location = event["address"]
+                    if (site < event["instructionAddress"] < output["instructionAddress"]
+                            and location["kind"] == "caller-stack"
+                            and location["entryStackOffset"] == start
+                            and event["widthBytes"] == slot["widthBytes"]):
+                        matches.append({"argumentRegister": register,
+                                        "readEventId": event["readEventId"],
+                                        "callerEntryStackOffset": start,
+                                        "widthBytes": slot["widthBytes"]})
+        if matches:
+            pairs.append({"subjectCallAddress": site,
+                          "consumerCallAddress": output["instructionAddress"],
+                          "matchingObjectReads": matches,
+                          "scope": "conditional-machine-prefix",
+                          "sourceCallSiteBindingProved": False,
+                          "subjectReturnValueProved": False})
+    return pairs
+
+
+def effect_obligations(report):
+    providers = {row["symbol"]: row for row in report.get("providerReadback", [])
+                 if row["status"] == "observed-provider-bytes-verified"}
+    obligations = []
+    for call in report["calls"]:
+        provider = providers.get(call["symbol"])
+        obligations.append({
+            "instructionAddress": call["instructionAddress"], "symbol": call["symbol"],
+            "providerDigest": provider["actualDigest"] if provider else None,
+            "providerDefinition": provider["dynamicDefinitions"] if provider else [],
+            "observedArgumentRegisters": sorted(call["argumentReadEvidence"]),
+            "remaining": ["verify-output-and-other-observable-effects",
+                          "verify-no-write-to-relevant-caller-stack-bytes"],
+        })
+    frontier = report["controlFlowFrontier"] or {}
+    for transfer in frontier.get("fallthroughExternalTransfers", []):
+        symbol = transfer.get("symbol", {}).get("name")
+        provider = providers.get(symbol)
+        obligations.append({
+            "instructionAddress": (frontier.get("decodedFallthrough") or {}).get("address"),
+            "symbol": symbol,
+            "providerDigest": provider["actualDigest"] if provider else None,
+            "providerDefinition": provider["dynamicDefinitions"] if provider else [],
+            "remaining": ["prove-normal-path-guard-preservation-or-verify-failure-path-effects"],
+        })
+    return obligations
+
+
 def join(raw, inventory, audit, loader):
     image = digest(raw)
     if (inventory.get("executableDigest") != image or audit.get("executableDigest") != image
@@ -128,6 +193,7 @@ def join(raw, inventory, audit, loader):
                      "observedProviderBindings": bindings, "remainingObligations": gaps})
     return {"schemaVersion": "riscv2x86.fence-callsite-evidence-join.v1",
             "executableDigest": image, "calls": rows,
+            "conditionalMachineCallPairs": machine_pairs(rows, inventory),
             "controlFlowFrontier": observer["frontierEvidence"],
             "readFlowAssumptions": observer["readFlowAssumptions"],
             "remainingObligations": ["reachable-path-and-stack-guard-effects",
@@ -149,6 +215,7 @@ def main():
     if args.sysroot is not None:
         loader = json.loads(inputs[2])
         report["providerReadback"] = provider_readback(loader["observedExecutableBindings"], args.sysroot)
+    report["callEffectObligations"] = effect_obligations(report)
     atomic_json(args.output, report)
     print(f"FENCE_CALLSITE_JOIN={args.output}")
 
