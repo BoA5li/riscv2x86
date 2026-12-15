@@ -12,6 +12,14 @@ from riscv2x86_py.project_build_contract import digest
 from riscv2x86_py.requirement_staging import atomic_json
 
 
+def source_build_commands(compiler, source, obj, executable):
+    flags = ["-march=rv64gc", "-mabi=lp64d", "-std=gnu11", "-O0"]
+    return [
+        [str(compiler), *flags, "-c", str(source), "-o", str(obj)],
+        [str(compiler), *flags, str(obj), "-o", str(executable)],
+    ]
+
+
 def replay(args):
     run = args.run.resolve(strict=True)
     output = args.output.resolve()
@@ -45,11 +53,7 @@ def replay(args):
     output.mkdir(parents=True, exist_ok=False)
     obj = output / "replay.o"
     rebuilt = output / "replay.elf"
-    flags = ["-march=rv64gc", "-mabi=lp64d", "-std=gnu11", "-O0"]
-    commands = [
-        [str(compiler), *flags, "-c", str(source), "-o", str(obj)],
-        [str(compiler), *flags, str(obj), "-o", str(rebuilt)],
-    ]
+    commands = source_build_commands(compiler, source, obj, rebuilt)
     for name, command in zip(("compile", "link"), commands):
         with (output / f"{name}.log").open("wb") as log:
             subprocess.run(command, stdout=log, stderr=subprocess.STDOUT,
