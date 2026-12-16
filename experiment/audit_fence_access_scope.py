@@ -204,6 +204,31 @@ def verify_write_read_subject(source, finding, subject):
         raise ValueError("expected matching ordinary-memory write-read fence masks")
 
 
+
+def local_write_read_relations(stores, loads, provenance):
+    """Describe actual byte-range relations in the callee entry stack frame."""
+    known = {(row["address"], row["pcodeIndex"], row["opcode"]): row
+             for row in provenance or ()}
+    pairs = []
+    for store in stores:
+        for load in loads:
+            before, after = (
+                known.get((row["address"], row["pcodeIndex"], row["opcode"]))
+                for row in (store, load)
+            )
+            relation = "unresolved-base-relation"
+            if all(row and row["baseKind"] == "entry-stack" for row in (before, after)):
+                a, b = before["offsetBytes"], after["offsetBytes"]
+                aw, bw = before["widthBytes"], after["widthBytes"]
+                if (a, aw) == (b, bw):
+                    relation = "same-frame-exact-range"
+                elif a + aw <= b or b + bw <= a:
+                    relation = "same-frame-disjoint-ranges"
+                else:
+                    relation = "same-frame-overlapping-ranges"
+            pairs.append({"store": store, "load": load, "rangeRelation": relation})
+    return pairs
+
 def write_read_audit(sites, bindings, observer, provenance, stores, loads):
     """Separate exact-range evidence from still-open write-read obligations."""
     indexed = {row["callAddress"]: row for row in bindings}
@@ -223,8 +248,21 @@ def write_read_audit(sites, bindings, observer, provenance, stores, loads):
     } for site in sites]
     # Local spill/reload pairs remain separate from caller-frame candidates.
     # Distinct offsets alone do not establish observer isolation.
+    external_calls = [row for row in observer["calls"] if not row["targetsFenceSubject"]]
     return {
         "directCallSites": rows,
+        "subjectWriteReadRangeRelations": local_write_read_relations(stores, loads, provenance),
+        "callerStackAddressStores": observer.get("stackAddressStores", []),
+        "externalCallBoundaries": [{
+            "instructionAddress": row["instructionAddress"],
+            "symbol": row["dynamicSymbol"],
+            "knownStackAddressRegisters": row["callerStackAddressRegisters"],
+            "unresolvedArgumentRegisters": [
+                register for register, value in row["registerValues"].items()
+                if value["kind"] == "unresolved"
+            ],
+            "effectsVerified": False,
+        } for row in external_calls],
         "exactRangeCandidateSiteCount": sum(bool(row["exactRangeInitializationCandidates"])
                                             for row in rows),
         "subjectWriteCandidates": stores,
@@ -239,6 +277,33 @@ def write_read_audit(sites, bindings, observer, provenance, stores, loads):
         "writeReadOrderingProved": False,
     }
 
+
+def replay_write_read_build(compiler, source, expected):
+    """Replay the RV64 evidence build without touching the supplied artifact."""
+    import shutil
+    import subprocess
+    from tempfile import TemporaryDirectory
+    from replay_fence_context import source_build_commands
+
+    executable = shutil.which(compiler)
+    if executable is None:
+        raise ValueError("RV64 build replay compiler unavailable: " + compiler)
+    executable = str(Path(executable).resolve())
+    with TemporaryDirectory(prefix="rv2x86-wr-build-") as tmp:
+        directory = Path(tmp)
+        obj = directory / source.with_suffix(".o").name
+        rebuilt = directory / source.with_suffix(".elf").name
+        commands = source_build_commands(executable, source.resolve(), obj, rebuilt)
+        for command in commands:
+            subprocess.run(command, check=True, timeout=120)
+        rebuilt_bytes = rebuilt.read_bytes()
+    return {
+        "commands": [list(map(str, command)) for command in commands],
+        "compilerDigest": "sha256:" + sha256(Path(executable).read_bytes()).hexdigest(),
+        "rebuiltElfDigest": "sha256:" + sha256(rebuilt_bytes).hexdigest(),
+        "byteMatched": rebuilt_bytes == expected,
+    }
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("elf", "translation-report", "output"):
@@ -249,19 +314,32 @@ def main():
     parser.add_argument("--caller", required=True)
     parser.add_argument("--subject", required=True)
     parser.add_argument("--bind-first", type=int, default=0)
+    parser.add_argument("--replay-source-cc", help="Replay the original RV64 GCC build and compare ELF bytes")
     args = parser.parse_args()
     if args.bind_first < 0:
         parser.error("--bind-first must be nonnegative")
     previous = json.loads(args.observer_audit.read_text()) if args.observer_audit else None
     source = args.write_read_source.read_bytes() if args.write_read_source else None
-    result = collect(args.elf.read_bytes(), previous, json.loads(args.translation_report.read_text()),
+    if args.replay_source_cc and source is None:
+        parser.error("--replay-source-cc requires --write-read-source")
+    raw = args.elf.read_bytes()
+    result = collect(raw, previous, json.loads(args.translation_report.read_text()),
                      args.caller, args.subject, args.bind_first, source=source)
+    if args.replay_source_cc:
+        build = replay_write_read_build(args.replay_source_cc, args.write_read_source, raw)
+        if args.write_read_source.read_bytes() != source:
+            raise ValueError("source changed during build replay")
+        result["sourceBuildReplay"] = build
+        result["sourceBuildBindingVerified"] = build["byteMatched"]
+        if build["byteMatched"]:
+            result["writeReadAudit"]["remainingProofObligations"].remove("source-build-binding")
     atomic_json(args.output, result)
     if source is not None:
         audit = result["writeReadAudit"]
         print(json.dumps({
             "directCallerCount": len(audit["directCallSites"]),
             "exactRangeCandidateSiteCount": audit["exactRangeCandidateSiteCount"],
+            "sourceBuildBindingVerified": result["sourceBuildBindingVerified"],
             "remainingProofObligations": audit["remainingProofObligations"],
             "semanticApproval": result["semanticApproval"],
         }))
