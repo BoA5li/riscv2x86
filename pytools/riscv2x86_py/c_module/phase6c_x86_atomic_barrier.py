@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING
 
-from ..fence_semantics import READ_FENCE_CONTRACT, READ_FENCE_DOMAIN, RW_PAIRS
+from ..fence_semantics import BASE_ORDER_FENCE_CONTRACTS, RW_PAIRS, access_pairs, base_order_covers
 from ..plan_types import TargetLoweringKind, TargetLoweringPlan
 from ..source_model import (
     SourceAtomicKind,
@@ -252,17 +252,23 @@ def derive_x86_barrier_constraints(source_model: SourceSemanticModel, candidate_
     if not target_environment.supports_gnu_inline_asm:
         return _failure(candidate_plan, "X86_BARRIER_FEATURE_UNAVAILABLE", {"feature": "gnu_inline_asm"})
 
-    if candidate_plan.metadata.get("renderer_semantic_contract_id") == READ_FENCE_CONTRACT:
-        if (barrier.ordering is not SourceFenceOrdering.R_R
-                or barrier.scope is not SourceBarrierScope.SYSTEM
+    semantic_id = candidate_plan.metadata.get("renderer_semantic_contract_id")
+    if semantic_id in BASE_ORDER_FENCE_CONTRACTS:
+        domain, guaranteed_pairs = BASE_ORDER_FENCE_CONTRACTS[semantic_id]
+        if (not base_order_covers(semantic_id, barrier.ordering, barrier.scope, target_environment)
+                or source_model.memory.reads_memory or source_model.memory.writes_memory
                 or not barrier.hardware_memory_barrier or barrier.instruction_serializing
-                or not source_model.shell.is_volatile or source_model.shell.clobbers != ("memory",)
-                or READ_FENCE_DOMAIN not in target_environment.available_features
-                or target_environment.compiler_family != "gnu"):
-            return _failure(candidate_plan, "X86_BARRIER_SEMANTICS_UNSUPPORTED",
-                            {"reason": "ordinary-wb-read-order-contract-required"})
+                or not source_model.shell.is_volatile or source_model.shell.clobbers != ("memory",)):
+            required_pairs = (access_pairs(barrier.ordering)
+                              if isinstance(barrier.ordering, SourceFenceOrdering) else ())
+            return _failure(candidate_plan, "X86_BARRIER_SEMANTICS_UNSUPPORTED", {
+                "reason": "ordinary-wb-fence-contract-unproved",
+                "requiredDeployment": domain,
+                "deploymentDeclared": domain in target_environment.available_features,
+                "uncoveredPairs": json.dumps([pair for pair in required_pairs if pair not in guaranteed_pairs]),
+            })
         contract = X86BarrierContract(True, False, barrier.ordering, barrier.scope,
-            False, False, READ_FENCE_DOMAIN, READ_FENCE_CONTRACT, "ordinary_read_order")
+            False, False, domain, semantic_id, "ordinary_read_order")
         memory = TargetMemoryConstraint(requires_memory_clobber=True,
             requires_compiler_barrier=True, barrier_scope=barrier.scope)
     elif barrier.instruction_serializing:

@@ -65,3 +65,27 @@ def describe(compiler, hardware, ordering, scope):
 # The contract covers accesses across the compiler barrier, including callers.
 READ_FENCE_CONTRACT = "x86.gnu-att.compiler-barrier.ordinary-read-order.v1"
 READ_FENCE_DOMAIN = "deployment:ordinary-wb-load-order-refinement.v1"
+
+
+WB_FENCE_CONTRACT = "x86.gnu-att.compiler-barrier.ordinary-wb-order.v1"
+WB_FENCE_DOMAIN = "deployment:ordinary-wb-scalar-order-refinement.v1"
+BASE_ORDER_FENCE_CONTRACTS = {
+    READ_FENCE_CONTRACT: (READ_FENCE_DOMAIN, (("R", "R"),)),
+    WB_FENCE_CONTRACT: (WB_FENCE_DOMAIN, (("R", "R"), ("R", "W"), ("W", "W"))),
+}
+
+
+def access_pairs(ordering):
+    predecessors, successors = ordering.access_sets
+    return tuple((before, after) for before in predecessors for after in successors)
+
+
+def base_order_covers(contract_id, ordering, scope, environment):
+    """Check the explicitly declared domain and all source ordering pairs."""
+    if contract_id not in BASE_ORDER_FENCE_CONTRACTS or not hasattr(ordering, "access_sets"):
+        return False
+    domain, guaranteed_pairs = BASE_ORDER_FENCE_CONTRACTS[contract_id]
+    return (domain in environment.available_features
+            and environment.compiler_family == "gnu"
+            and getattr(scope, "value", None) == "system"
+            and set(access_pairs(ordering)) <= set(guaranteed_pairs))

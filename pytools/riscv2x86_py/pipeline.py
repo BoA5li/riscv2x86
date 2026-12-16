@@ -1317,6 +1317,7 @@ def run(
     allow_functional_fallbacks: bool = False,
     validation_runner: PipelineValidationRunner | None = None,
     assume_ordinary_wb_read_order: bool = False,
+    assume_ordinary_wb_scalar_order: bool = False,
 ) -> dict:
     findings: List[Finding] = load_report(in_json)
     architecture_profiles={}
@@ -1383,6 +1384,7 @@ def run(
     from .production_target_environment import production_target_environment
     public_environment = target_environment or production_target_environment(
         assume_ordinary_wb_read_order=assume_ordinary_wb_read_order,
+        assume_ordinary_wb_scalar_order=assume_ordinary_wb_scalar_order,
         allow_functional_fallbacks=allow_functional_fallbacks,
         runtime_registry=privileged_runtime_registry,
         functional_registry=privileged_functional_registry,

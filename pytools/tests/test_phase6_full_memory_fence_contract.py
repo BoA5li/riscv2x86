@@ -11,7 +11,9 @@ import pytest
 
 from riscv2x86_py.candidate_plans import generate_candidate_plans
 from riscv2x86_py.cfg import CFGResult
-from riscv2x86_py.fence_semantics import READ_FENCE_CONTRACT, READ_FENCE_DOMAIN
+from riscv2x86_py.fence_semantics import (
+    READ_FENCE_CONTRACT, READ_FENCE_DOMAIN, WB_FENCE_CONTRACT, WB_FENCE_DOMAIN,
+)
 from riscv2x86_py.pcode_ir import BarrierInfo, BarrierKind, Block, FenceSet, IRSummary
 from riscv2x86_py.phase6c_constraints import TargetEnvironment, derive_target_constraints
 from riscv2x86_py.phase6d_common import (
@@ -181,25 +183,43 @@ def test_full_rw_fence_has_proven_mfence_contract_and_compiles() -> None:
     assert completed.returncode == 0, completed.stderr
 
 
-def test_scoped_read_fence_requires_domain_and_compiles() -> None:
-    model = _model(pred=FenceSet.R, succ=FenceSet.R)
+@pytest.mark.parametrize(("pred", "succ", "contract_id", "domain", "edges"), [
+    (FenceSet.R, FenceSet.R, READ_FENCE_CONTRACT, READ_FENCE_DOMAIN,
+     (("before:read", "after:read"),)),
+    (FenceSet.W, FenceSet.W, WB_FENCE_CONTRACT, WB_FENCE_DOMAIN,
+     (("before:write", "after:write"),)),
+    (FenceSet.R, FenceSet.W, WB_FENCE_CONTRACT, WB_FENCE_DOMAIN,
+     (("before:read", "after:write"),)),
+    (FenceSet.R, FenceSet.R | FenceSet.W, WB_FENCE_CONTRACT, WB_FENCE_DOMAIN,
+     (("before:read", "after:read"), ("before:read", "after:write"))),
+    (FenceSet.R | FenceSet.W, FenceSet.W, WB_FENCE_CONTRACT, WB_FENCE_DOMAIN,
+     (("before:read", "after:write"), ("before:write", "after:write"))),
+])
+def test_scoped_fence_requires_domain_and_compiles(pred, succ, contract_id, domain, edges) -> None:
+    model = _model(pred=pred, succ=succ)
     assert model.barrier.complete
     assert model.barrier.hardware_memory_barrier
     assert model.barrier.compiler_barrier
     assert model.barrier.ordering is not None
-    assert model.barrier.ordering.value == "r_r"
     assert model.barrier.scope is not None and model.barrier.scope.value == "system"
 
     plan = next(
         candidate for candidate in generate_candidate_plans(model)
-        if candidate.metadata.get("renderer_semantic_contract_id") == READ_FENCE_CONTRACT
+        if candidate.metadata.get("renderer_semantic_contract_id") == contract_id
     )
     assert not derive_target_constraints(source_model=model, candidate_plan=plan,
                                          target_environment=_environment()).success
-    environment = TargetEnvironment.fixed_sysv_amd64_gnu_att(available_features={READ_FENCE_DOMAIN})
-    write_read = _model(pred=FenceSet.W, succ=FenceSet.R)
-    assert not derive_target_constraints(source_model=write_read, candidate_plan=plan,
-                                         target_environment=environment).success
+    environment = TargetEnvironment.fixed_sysv_amd64_gnu_att(available_features={domain})
+    for before, after in ((FenceSet.W, FenceSet.R),
+                          (FenceSet.R | FenceSet.W, FenceSet.R),
+                          (FenceSet.W, FenceSet.R | FenceSet.W)):
+        write_read = _model(pred=before, succ=after)
+        assert not derive_target_constraints(source_model=write_read, candidate_plan=plan,
+                                             target_environment=environment).success
+    if contract_id == WB_FENCE_CONTRACT:
+        read_only = TargetEnvironment.fixed_sysv_amd64_gnu_att(available_features={READ_FENCE_DOMAIN})
+        assert not derive_target_constraints(source_model=model, candidate_plan=plan,
+                                             target_environment=read_only).success
     derived = derive_target_constraints(
         source_model=model,
         candidate_plan=plan,
@@ -218,7 +238,7 @@ def test_scoped_read_fence_requires_domain_and_compiles() -> None:
         target_environment=environment,
         target_semantic_catalog=TargetSemanticCatalog(
             supported_plan_kinds=frozenset({plan.kind}),
-            semantic_contract_ids=frozenset({READ_FENCE_CONTRACT}),
+            semantic_contract_ids=frozenset({contract_id}),
             version="rv64-full-fence-test-v1",
         ),
         compiler_capabilities=CompilerCapabilityModel(
@@ -237,7 +257,7 @@ def test_scoped_read_fence_requires_domain_and_compiles() -> None:
         item for item in effect_facts.relations
         if item.source_effect_id == "fence:0"
     )
-    assert fence_relation.ordering_requirements == (("before:read", "after:read"),)
+    assert fence_relation.ordering_requirements == edges
 
     approved = ApprovedTargetLoweringPlan(
         plan=plan,

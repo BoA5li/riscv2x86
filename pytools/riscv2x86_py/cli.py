@@ -104,6 +104,8 @@ def main() -> int:
         default=None,
         help="Versioned frontend whole-function facts and registered renderer contracts.",
     )
+    ap.add_argument("--assume-ordinary-wb-scalar-order", action="store_true",
+                    help="Declare ordinary coherent WB scalar accesses across fences, excluding streaming and special accesses")
     ap.add_argument("--assume-ordinary-wb-read-order", action="store_true",
                     help="Admit scoped read-fence lowering for ordinary write-back coherent loads, "
                          "including across caller boundaries, under ordering refinement.")
@@ -255,6 +257,7 @@ def main() -> int:
             allow_functional_fallbacks=args.allow_functional_fallbacks,
             validation_runner=validation_runner,
             assume_ordinary_wb_read_order=args.assume_ordinary_wb_read_order,
+            assume_ordinary_wb_scalar_order=args.assume_ordinary_wb_scalar_order,
         )
     except Exception as exc:
         # Diagnostic failure must never replace the original pipeline exception.

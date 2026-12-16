@@ -3815,6 +3815,7 @@ def _translate_phase6_proof_pipeline(
             "x86.gnu-att.atomic.lock-xadd.u32-u64.seq-cst.v1",
             "x86.gnu-att.atomic.xchg.u32-u64.seq-cst.v1",
             "x86.gnu-att.compiler-barrier.ordinary-read-order.v1",
+            "x86.gnu-att.compiler-barrier.ordinary-wb-order.v1",
             "x86.gnu-att.mfence.ordinary-rw.v2",
             "x86.gnu-att.serialize.instruction-serialization.v1",
             *LOAD_ROLES,
@@ -4005,12 +4006,15 @@ def _translate_phase6_proof_pipeline(
         "requiredHeaders": list(rendered.required_headers),
         "requiredLibraries": list(rendered.required_libraries),
     }
-    from .fence_semantics import READ_FENCE_CONTRACT, READ_FENCE_DOMAIN
-    if renderer_semantic_contract_id == READ_FENCE_CONTRACT:
+    from .fence_semantics import BASE_ORDER_FENCE_CONTRACTS, READ_FENCE_CONTRACT, access_pairs
+    if renderer_semantic_contract_id in BASE_ORDER_FENCE_CONTRACTS:
+        domain, _ = BASE_ORDER_FENCE_CONTRACTS[renderer_semantic_contract_id]
         artifact["orderingProofScope"] = {
-            "deploymentContract": READ_FENCE_DOMAIN,
-            "relation": "source-read-order-refinement",
-            "requiredPairs": [["R", "R"]],
+            "deploymentContract": domain,
+            "relation": ("source-read-order-refinement"
+                         if renderer_semantic_contract_id == READ_FENCE_CONTRACT
+                         else "source-access-order-refinement"),
+            "requiredPairs": [list(pair) for pair in access_pairs(source_model.barrier.ordering)],
         }
     # Preservation conclusions are Phase-6D proof outputs and apply to every
     # approved lowering, not only privileged runtime adapters.  L2 authority

@@ -329,14 +329,20 @@ def build_effect_proof_facts(request, evidence, fragment_id: str) -> L2EffectPro
                     ("branch_condition", "branch_continuation", "branch_outcome",
                      "kind", "target", "value"))]
     elif is_barrier_operation and source.barrier.present:
-        after_kind = ("read" if getattr(source.barrier.ordering, "value", None) == "r_r"
-                      else "write")
-        effects = [
-            ("before:read", "ReadMemory", "ordering:before", ("kind", "subject", "value")),
-            ("fence:0", "Fence", "ordering:fence",
-             ("kind", "subject", "compiler_ordering", "hardware_ordering")),
-            (f"after:{after_kind}", "ReadMemory" if after_kind == "read" else "WriteMemory", "ordering:after", ("kind", "subject", "value")),
-        ]
+        from .fence_semantics import BASE_ORDER_FENCE_CONTRACTS, access_pairs
+        barrier_contract = constraints.x86_barrier_contract
+        pairs = (access_pairs(source.barrier.ordering)
+                 if getattr(barrier_contract, "semantic_contract_id", None) in BASE_ORDER_FENCE_CONTRACTS
+                 else (("R", "W"),))
+        access_names = {"R": "read", "W": "write"}
+        fence_edges = tuple((f"before:{access_names[before]}", f"after:{access_names[after]}")
+                            for before, after in pairs)
+        effects = [("fence:0", "Fence", "ordering:fence",
+                    ("kind", "subject", "compiler_ordering", "hardware_ordering"))]
+        for event_id in sorted({endpoint for pair in fence_edges for endpoint in pair}):
+            position, access = event_id.split(":")
+            kind = "ReadMemory" if access == "read" else "WriteMemory"
+            effects.append((event_id, kind, f"ordering:{position}", ("kind", "subject", "value")))
     elif source.memory.reads_memory or source.memory.writes_memory:
         effects = [("memory:access", ("ReadMemory" if source.memory.reads_memory
                                       and not source.memory.writes_memory else "WriteMemory"),
@@ -361,7 +367,7 @@ def build_effect_proof_facts(request, evidence, fragment_id: str) -> L2EffectPro
          and "microarchitecture_strengthened" in evidence.dimensions else relation_kind),
         tuple(sorted(properties)), tuple(sorted(not_claimed)), runtime_contract_id,
         runtime_identity, True,
-        (("before:read", f"after:{after_kind}"),) if effect_id == "fence:0" else ())
+        fence_edges if effect_id == "fence:0" else ())
         for effect_id, _kind, _subject, properties in effects)
     target_by_index = {x.source_operand_index: x for x in constraints.operand_constraints}
     operand_modes = tuple(sorted(
