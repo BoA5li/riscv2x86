@@ -80,6 +80,20 @@ def prove_barrier(r):
                 contract.ordering.value != "rw_rw" or
                 contract.scope.value != "system"):
             return reject(r, SemanticProofReasonCode.BARRIER_UNPRESERVED)
+    elif contract.route == "ordinary_read_order":
+        from .fence_semantics import READ_FENCE_CONTRACT, READ_FENCE_DOMAIN
+        if (semantic_id != READ_FENCE_CONTRACT
+                or contract.required_target_feature != READ_FENCE_DOMAIN
+                or READ_FENCE_DOMAIN not in c.environment.available_features
+                or c.environment.compiler_family != "gnu"
+                or getattr(contract.ordering, "value", None) != "r_r"
+                or getattr(contract.scope, "value", None) != "system"
+                or s.shell.clobbers != ("memory",) or not s.shell.is_volatile
+                or not s.barrier.hardware_memory_barrier or s.barrier.instruction_serializing
+                or contract.hardware_memory_fence or contract.instruction_serializing
+                or c.memory_constraint.requires_hardware_barrier
+                or c.memory_constraint.requires_instruction_serialization):
+            return reject(r, SemanticProofReasonCode.BARRIER_UNPRESERVED)
     elif contract.route == "instruction_serialization":
         if (not s.barrier.instruction_serializing or
                 not c.memory_constraint.requires_instruction_serialization or

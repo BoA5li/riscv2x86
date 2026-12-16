@@ -849,7 +849,10 @@ def _generate_barrier_candidates(
     ]
 
     if facts.target_is_x86:
+        from .fence_semantics import READ_FENCE_CONTRACT, READ_FENCE_DOMAIN
+
         routes = (
+            ("read-order", READ_FENCE_CONTRACT, READ_FENCE_DOMAIN, 29),
             ("mfence", "x86.gnu-att.mfence.ordinary-rw.v2", "x86:hardware_fence", 30),
             ("serialize", "x86.gnu-att.serialize.instruction-serialization.v1", "x86:serialize", 31),
         )

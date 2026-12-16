@@ -1135,12 +1135,16 @@ def _x86_lock_atomic_recipe(approved: ApprovedTargetLoweringPlan):
     )
 
 
+from .fence_semantics import READ_FENCE_CONTRACT, READ_FENCE_DOMAIN
+
+
 def _x86_barrier_recipe(approved: ApprovedTargetLoweringPlan):
-    """Encode only the concrete approved full-fence/serialize route."""
+    """Encode the registered barrier contract."""
     semantic_id = approved.plan.metadata.get("renderer_semantic_contract_id")
     contract = approved.constraints.x86_barrier_contract
     memory = approved.constraints.memory_constraint
     routes = {
+        READ_FENCE_CONTRACT: ("", "ordinary_read_order", READ_FENCE_DOMAIN),
         "x86.gnu-att.mfence.ordinary-rw.v2": ("mfence", "full_hardware_fence", "x86:hardware_fence"),
         "x86.gnu-att.serialize.instruction-serialization.v1": ("serialize", "instruction_serialization", "x86:serialize"),
     }
@@ -1159,6 +1163,14 @@ def _x86_barrier_recipe(approved: ApprovedTargetLoweringPlan):
                 getattr(contract.ordering, "value", None) != "rw_rw" or
                 contract.scope is None or contract.scope.value != "system" or
                 contract.instruction_serializing or memory.requires_instruction_serialization):
+            return None
+    elif route == "ordinary_read_order":
+        if (contract.hardware_memory_fence or memory.requires_hardware_barrier
+                or contract.instruction_serializing or memory.requires_instruction_serialization
+                or getattr(contract.ordering, "value", None) != "r_r"
+                or getattr(contract.scope, "value", None) != "system"
+                or READ_FENCE_DOMAIN not in approved.constraints.environment.available_features
+                or not approved.constraints.preserve_volatile):
             return None
     else:
         if (contract.hardware_memory_fence or memory.requires_hardware_barrier or
@@ -1499,6 +1511,11 @@ GPR_INTEGER_RENDERER_CONTRACT_REGISTRY = RendererContractRegistry(
             _x86_lock_atomic_recipe,
             "x86_atomic_contract",
             frozenset({"x86:atomic"}),
+        ),
+        RegisteredRendererContract(
+            READ_FENCE_CONTRACT, TargetLoweringKind.X86_BARRIER,
+            "x86.gnu-att.compiler-barrier.ordinary-read-order",
+            _x86_barrier_recipe, "x86_barrier_contract", frozenset({READ_FENCE_DOMAIN}),
         ),
         RegisteredRendererContract(
             "x86.gnu-att.mfence.ordinary-rw.v2",

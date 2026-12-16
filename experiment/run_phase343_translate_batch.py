@@ -84,6 +84,7 @@ def main():
     parser.add_argument("--clang", default="clang-10", help="RV64 AST inspection compiler")
     parser.add_argument("--retry-from", type=Path, help="Prior batch directory; select translation_failed cases")
     parser.add_argument("--case", action="append", default=[], help="Select a corpus case by name. May be repeated.")
+    parser.add_argument("--assume-ordinary-wb-read-order", action="store_true")
     parser.add_argument("--jobs", type=int, default=1)
     parser.add_argument("--timeout", type=int, default=600, help="Seconds per stage")
     parser.add_argument("--suite", choices=["all", *SUITES], default="all")
@@ -145,6 +146,7 @@ def main():
         "inspectionCompilerSha256": digest(Path(clang)),
         "suite": args.suite, "selectedCases": sorted(set(args.case)), "retryFrom": str(args.retry_from.resolve()) if args.retry_from else None,
         "validationExecuted": False,
+        "assumeOrdinaryWbReadOrder": args.assume_ordinary_wb_read_order,
         "environmentCases": "translation under common frontend configuration; no environment sidecar or harness",
     })
     print(f"TRANSLATION_RUN={run}", flush=True)
@@ -168,7 +170,9 @@ def main():
                                    "--clang", clang, "--", *flags]),
             ("translation", [sys.executable, "-m", "riscv2x86_py.cli", "--in", enriched, "--out", translated,
                              "--xlen", "64", "--ghidra-install-dir", ghidra, "--skip-verify",
-                             "--require-frontend-analysis"]),
+                             "--require-frontend-analysis",
+                             *(["--assume-ordinary-wb-read-order"]
+                               if args.assume_ordinary_wb_read_order else [])]),
             ("materialization", [sys.executable, "-m", "riscv2x86_py.candidate_apply_cli",
                                  "--source-root", source_dir, "--staging-root", directory / "candidate-staging",
                                  "--translated-report", translated, "--attempt-archive",

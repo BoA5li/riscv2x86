@@ -104,6 +104,9 @@ def main() -> int:
         default=None,
         help="Versioned frontend whole-function facts and registered renderer contracts.",
     )
+    ap.add_argument("--assume-ordinary-wb-read-order", action="store_true",
+                    help="Admit scoped read-fence lowering for ordinary write-back coherent loads, "
+                         "including across caller boundaries, under ordering refinement.")
     ap.add_argument("--system-instruction-authority")
     ap.add_argument("--privileged-deployment")
     ap.add_argument(
@@ -251,6 +254,7 @@ def main() -> int:
                                    else csr_environment_contract.renderer_registry),
             allow_functional_fallbacks=args.allow_functional_fallbacks,
             validation_runner=validation_runner,
+            assume_ordinary_wb_read_order=args.assume_ordinary_wb_read_order,
         )
     except Exception as exc:
         # Diagnostic failure must never replace the original pipeline exception.

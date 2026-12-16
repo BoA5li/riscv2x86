@@ -59,3 +59,9 @@ def describe(compiler, hardware, ordering, scope):
             'orderedPairs': [list(p) for p in RW_PAIRS] if ordering == 'rw_rw' else [],
             'globalSequentialConsistencyClaimed': False}
     return dict(body, domainIdentity=identity(body))
+
+
+# Explicit deployment contract for ordinary loads in write-back coherent memory.
+# The contract covers accesses across the compiler barrier, including callers.
+READ_FENCE_CONTRACT = "x86.gnu-att.compiler-barrier.ordinary-read-order.v1"
+READ_FENCE_DOMAIN = "deployment:ordinary-wb-load-order-refinement.v1"

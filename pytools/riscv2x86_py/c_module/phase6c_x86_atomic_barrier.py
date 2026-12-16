@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING
 
-from ..fence_semantics import RW_PAIRS
+from ..fence_semantics import READ_FENCE_CONTRACT, READ_FENCE_DOMAIN, RW_PAIRS
 from ..plan_types import TargetLoweringKind, TargetLoweringPlan
 from ..source_model import (
     SourceAtomicKind,
@@ -252,7 +252,20 @@ def derive_x86_barrier_constraints(source_model: SourceSemanticModel, candidate_
     if not target_environment.supports_gnu_inline_asm:
         return _failure(candidate_plan, "X86_BARRIER_FEATURE_UNAVAILABLE", {"feature": "gnu_inline_asm"})
 
-    if barrier.instruction_serializing:
+    if candidate_plan.metadata.get("renderer_semantic_contract_id") == READ_FENCE_CONTRACT:
+        if (barrier.ordering is not SourceFenceOrdering.R_R
+                or barrier.scope is not SourceBarrierScope.SYSTEM
+                or not barrier.hardware_memory_barrier or barrier.instruction_serializing
+                or not source_model.shell.is_volatile or source_model.shell.clobbers != ("memory",)
+                or READ_FENCE_DOMAIN not in target_environment.available_features
+                or target_environment.compiler_family != "gnu"):
+            return _failure(candidate_plan, "X86_BARRIER_SEMANTICS_UNSUPPORTED",
+                            {"reason": "ordinary-wb-read-order-contract-required"})
+        contract = X86BarrierContract(True, False, barrier.ordering, barrier.scope,
+            False, False, READ_FENCE_DOMAIN, READ_FENCE_CONTRACT, "ordinary_read_order")
+        memory = TargetMemoryConstraint(requires_memory_clobber=True,
+            requires_compiler_barrier=True, barrier_scope=barrier.scope)
+    elif barrier.instruction_serializing:
         semantic_id = "x86.gnu-att.serialize.instruction-serialization.v1"
         feature, route = "x86:serialize", "instruction_serialization"
         if (candidate_plan.metadata.get("renderer_semantic_contract_id") != semantic_id or

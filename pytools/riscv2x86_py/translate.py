@@ -3814,6 +3814,7 @@ def _translate_phase6_proof_pipeline(
             "x86.gnu-att.lrsc.locked-cas.multi-output.v1",
             "x86.gnu-att.atomic.lock-xadd.u32-u64.seq-cst.v1",
             "x86.gnu-att.atomic.xchg.u32-u64.seq-cst.v1",
+            "x86.gnu-att.compiler-barrier.ordinary-read-order.v1",
             "x86.gnu-att.mfence.ordinary-rw.v2",
             "x86.gnu-att.serialize.instruction-serialization.v1",
             *LOAD_ROLES,
@@ -4004,6 +4005,13 @@ def _translate_phase6_proof_pipeline(
         "requiredHeaders": list(rendered.required_headers),
         "requiredLibraries": list(rendered.required_libraries),
     }
+    from .fence_semantics import READ_FENCE_CONTRACT, READ_FENCE_DOMAIN
+    if renderer_semantic_contract_id == READ_FENCE_CONTRACT:
+        artifact["orderingProofScope"] = {
+            "deploymentContract": READ_FENCE_DOMAIN,
+            "relation": "source-read-order-refinement",
+            "requiredPairs": [["R", "R"]],
+        }
     # Preservation conclusions are Phase-6D proof outputs and apply to every
     # approved lowering, not only privileged runtime adapters.  L2 authority
     # must consume these explicit facts rather than infer approval from a

@@ -11,6 +11,7 @@ import pytest
 
 from riscv2x86_py.candidate_plans import generate_candidate_plans
 from riscv2x86_py.cfg import CFGResult
+from riscv2x86_py.fence_semantics import READ_FENCE_CONTRACT, READ_FENCE_DOMAIN
 from riscv2x86_py.pcode_ir import BarrierInfo, BarrierKind, Block, FenceSet, IRSummary
 from riscv2x86_py.phase6c_constraints import TargetEnvironment, derive_target_constraints
 from riscv2x86_py.phase6d_common import (
@@ -162,6 +163,105 @@ def test_full_rw_fence_has_proven_mfence_contract_and_compiles() -> None:
     ))
     assert rendered.kind is RenderedReplacementKind.GNU_INLINE_ASM
     assert rendered.emitted_text == '__asm__ volatile ("mfence" :  :  : "memory");'
+
+    compiler = shutil.which("cc")
+    if compiler is None:
+        return
+    source = "void f(void) { " + rendered.emitted_text + " }\n"
+    with tempfile.TemporaryDirectory(prefix="riscv2x86-rv64-fence-") as temp_dir:
+        path = Path(temp_dir) / "rv64_fence_lowered.c"
+        path.write_text(source, encoding="utf-8")
+        completed = subprocess.run(
+            [compiler, "-c", "-std=gnu11", str(path), "-o", str(path.with_suffix(".o"))],
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+    assert completed.returncode == 0, completed.stderr
+
+
+def test_scoped_read_fence_requires_domain_and_compiles() -> None:
+    model = _model(pred=FenceSet.R, succ=FenceSet.R)
+    assert model.barrier.complete
+    assert model.barrier.hardware_memory_barrier
+    assert model.barrier.compiler_barrier
+    assert model.barrier.ordering is not None
+    assert model.barrier.ordering.value == "r_r"
+    assert model.barrier.scope is not None and model.barrier.scope.value == "system"
+
+    plan = next(
+        candidate for candidate in generate_candidate_plans(model)
+        if candidate.metadata.get("renderer_semantic_contract_id") == READ_FENCE_CONTRACT
+    )
+    assert not derive_target_constraints(source_model=model, candidate_plan=plan,
+                                         target_environment=_environment()).success
+    environment = TargetEnvironment.fixed_sysv_amd64_gnu_att(available_features={READ_FENCE_DOMAIN})
+    write_read = _model(pred=FenceSet.W, succ=FenceSet.R)
+    assert not derive_target_constraints(source_model=write_read, candidate_plan=plan,
+                                         target_environment=environment).success
+    derived = derive_target_constraints(
+        source_model=model,
+        candidate_plan=plan,
+        target_environment=environment,
+    )
+    assert derived.success and derived.constraints is not None
+    assert derived.constraints.memory_constraint.requires_memory_clobber
+    assert derived.constraints.memory_constraint.requires_compiler_barrier
+    assert not derived.constraints.memory_constraint.requires_hardware_barrier
+
+    proof = run_semantic_proof_gate(
+        source_model=model,
+        preservation_decision=model.preservation,
+        candidate_plan=plan,
+        constraints=derived.constraints,
+        target_environment=environment,
+        target_semantic_catalog=TargetSemanticCatalog(
+            supported_plan_kinds=frozenset({plan.kind}),
+            semantic_contract_ids=frozenset({READ_FENCE_CONTRACT}),
+            version="rv64-full-fence-test-v1",
+        ),
+        compiler_capabilities=CompilerCapabilityModel(
+            supports_gnu_inline_asm=True,
+            supports_asm_goto=False,
+        ),
+        fragment_id="fragment:fence",
+    )
+    assert proof.approved and proof.evidence is not None
+    assert proof.l2_effect_proof_facts is not None
+    effect_facts = proof.l2_effect_proof_facts
+    assert effect_facts.shell_relation.memory_clobber_preserved
+    assert effect_facts.shell_relation.operand_modes == ()
+    assert effect_facts.shell_relation.constraints == ()
+    fence_relation = next(
+        item for item in effect_facts.relations
+        if item.source_effect_id == "fence:0"
+    )
+    assert fence_relation.ordering_requirements == (("before:read", "after:read"),)
+
+    approved = ApprovedTargetLoweringPlan(
+        plan=plan,
+        constraints=derived.constraints,
+        proof=proof,
+        source_model_id=proof.evidence.source_model_id,
+        preservation_decision_id=proof.evidence.preservation_decision_id,
+        target_environment_id=proof.evidence.target_environment_id,
+        selection_policy_id="phase6e.semantic-fidelity",
+        selection_policy_version="1",
+        selection_tier=SelectionTier.X86_INLINE_ASM,
+    )
+    renderer_contract = GPR_INTEGER_RENDERER_CONTRACT_REGISTRY.resolve(approved)
+    assert renderer_contract is not None
+    rendered = render_approved_target_lowering(Phase6FRenderRequest(
+        approved_plan=approved,
+        target_environment=environment,
+        renderer_context=RendererContext(
+            contracts_by_plan_id={plan.plan_id: renderer_contract},
+            operand_bindings={},
+        ),
+    ))
+    assert rendered.kind is RenderedReplacementKind.GNU_INLINE_ASM
+    assert rendered.emitted_text == '__asm__ volatile ("" :  :  : "memory");'
 
     compiler = shutil.which("cc")
     if compiler is None:

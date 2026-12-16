@@ -329,11 +329,13 @@ def build_effect_proof_facts(request, evidence, fragment_id: str) -> L2EffectPro
                     ("branch_condition", "branch_continuation", "branch_outcome",
                      "kind", "target", "value"))]
     elif is_barrier_operation and source.barrier.present:
+        after_kind = ("read" if getattr(source.barrier.ordering, "value", None) == "r_r"
+                      else "write")
         effects = [
             ("before:read", "ReadMemory", "ordering:before", ("kind", "subject", "value")),
             ("fence:0", "Fence", "ordering:fence",
              ("kind", "subject", "compiler_ordering", "hardware_ordering")),
-            ("after:write", "WriteMemory", "ordering:after", ("kind", "subject", "value")),
+            (f"after:{after_kind}", "ReadMemory" if after_kind == "read" else "WriteMemory", "ordering:after", ("kind", "subject", "value")),
         ]
     elif source.memory.reads_memory or source.memory.writes_memory:
         effects = [("memory:access", ("ReadMemory" if source.memory.reads_memory
@@ -359,7 +361,7 @@ def build_effect_proof_facts(request, evidence, fragment_id: str) -> L2EffectPro
          and "microarchitecture_strengthened" in evidence.dimensions else relation_kind),
         tuple(sorted(properties)), tuple(sorted(not_claimed)), runtime_contract_id,
         runtime_identity, True,
-        (("before:read", "after:write"),) if effect_id == "fence:0" else ())
+        (("before:read", f"after:{after_kind}"),) if effect_id == "fence:0" else ())
         for effect_id, _kind, _subject, properties in effects)
     target_by_index = {x.source_operand_index: x for x in constraints.operand_constraints}
     operand_modes = tuple(sorted(
