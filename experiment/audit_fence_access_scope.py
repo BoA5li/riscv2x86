@@ -115,9 +115,10 @@ def observer_candidates(audit, elf, root, subject_address):
     return audit
 
 
-def collect(raw, previous, translated, caller, subject, binding_limit=0):
+def collect(raw, previous, translated, caller, subject, binding_limit=0, *, source=None):
     image = "sha256:" + sha256(raw).hexdigest()
-    if previous.get("executableDigest") != image or previous.get("semanticApproval") is not False:
+    if source is None and (previous.get("executableDigest") != image
+                           or previous.get("semanticApproval") is not False):
         raise ValueError("ELF does not match the observer audit")
     findings = [row for row in translated["findings"]
                 if row.get("sourceModelDiagnostics", {}).get("sourceFenceOrdering")]
@@ -125,6 +126,8 @@ def collect(raw, previous, translated, caller, subject, binding_limit=0):
         raise ValueError("expected one structured source fence diagnostic")
     finding = findings[0]
     order = finding["sourceModelDiagnostics"]["sourceFenceOrdering"]
+    if source is not None:
+        verify_write_read_subject(source, finding, subject)
     roles = {"R": "LOAD", "W": "STORE"}
     before_ops = {roles[k] for k in order["predecessors"]}
     after_ops = {roles[k] for k in order["successors"]}
@@ -143,7 +146,7 @@ def collect(raw, previous, translated, caller, subject, binding_limit=0):
                     if row["opcode"] == "CALL" and len(row["inputs"]) == 1
                     and row["inputs"][0].get("space") == "ram"
                     and row["inputs"][0]["offset"] == body["virtualAddress"]})
-    selected = calls[:binding_limit]
+    selected = calls if source is not None else calls[:binding_limit]
     parameter_accesses = [row for row in (access_provenance or [])
                           if row["address"] > fence and row["baseKind"] == "entry-argument"
                           and row["opcode"] in after_ops]
@@ -171,22 +174,99 @@ def collect(raw, previous, translated, caller, subject, binding_limit=0):
         "subjectReturnEvidence": return_evidence or None,
         "accessObjectIdentityProved": False, "observerIsolationProved": False,
         "semanticApproval": False,
+        **({"writeReadAudit": write_read_audit(
+            calls, bindings, observer_evidence, access_provenance,
+            memory_rows(body, {"STORE"}, before=fence), memory_rows(body, {"LOAD"}, after=fence)),
+            "sourceDigest": finding["sourceDigest"],
+            "sourceBuildBindingVerified": False} if source is not None else {}),
     }
 
 
+
+def verify_write_read_subject(source, finding, subject):
+    from riscv2x86_py.l3_fence_machine import mechanism
+
+    fragment = finding["fragment"]
+    start, end = finding["rewriteBeginOffset"], finding["rewriteEndOffset"]
+    digest = "sha256:" + sha256(source).hexdigest()
+    if (finding["sourceDigest"] != digest or fragment["enclosingFunction"] != subject
+            or not 0 <= start < end <= len(source)
+            or source[start:end] != finding["rawSourceText"].encode()):
+        raise ValueError("source bytes do not match the translated fence finding")
+    decoded = mechanism(bytes.fromhex(finding["machineCodeHex"]), 243)
+    order = finding["sourceModelDiagnostics"]["sourceFenceOrdering"]
+    pairs = decoded["orderedPairs"]
+    if (["W", "R"] not in pairs or pairs != order["orderedPairs"]
+            or decoded["predecessors"] != order["predecessors"]
+            or decoded["successors"] != order["successors"]
+            or any(set(pair) - {"R", "W"} for pair in pairs)
+            or order["memoryDomain"] != "ordinary-coherent-memory"):
+        raise ValueError("expected matching ordinary-memory write-read fence masks")
+
+
+def write_read_audit(sites, bindings, observer, provenance, stores, loads):
+    """Separate exact-range evidence from still-open write-read obligations."""
+    indexed = {row["callAddress"]: row for row in bindings}
+
+    def same_range(binding):
+        store = binding["initializationStore"]
+        return (store["entryStackOffset"] == binding["callerEntryStackOffset"]
+                and store["widthBytes"] == binding["widthBytes"])
+
+    rows = [{
+        "callAddress": site,
+        "bindingStatus": indexed.get(site, {}).get("status", "unresolved"),
+        "exactRangeInitializationCandidates": [
+            binding for binding in indexed.get(site, {}).get("stackBindings", [])
+            if same_range(binding)
+        ],
+    } for site in sites]
+    # Local spill/reload pairs remain separate from caller-frame candidates.
+    # Distinct offsets alone do not establish observer isolation.
+    return {
+        "directCallSites": rows,
+        "exactRangeCandidateSiteCount": sum(bool(row["exactRangeInitializationCandidates"])
+                                            for row in rows),
+        "subjectWriteCandidates": stores,
+        "subjectReadCandidates": loads,
+        "subjectAffineAccessProvenance": provenance,
+        "callerWriteCandidates": [row for row in observer["memory"] if row["opcode"] == "STORE"],
+        "externalOrUnclosedCalls": [row["instructionAddress"] for row in observer["calls"]
+                                    if not row["targetsFenceSubject"]],
+        "controlFlowFrontier": observer["stop"],
+        "remainingProofObligations": ["source-build-binding", "call-scope-closure",
+                                      "external-effects", "write-read-observer-isolation"],
+        "writeReadOrderingProved": False,
+    }
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("elf", "observer-audit", "translation-report", "output"):
+    for name in ("elf", "translation-report", "output"):
         parser.add_argument(f"--{name}", type=Path, required=True)
+    evidence = parser.add_mutually_exclusive_group(required=True)
+    evidence.add_argument("--observer-audit", type=Path)
+    evidence.add_argument("--write-read-source", type=Path)
     parser.add_argument("--caller", required=True)
     parser.add_argument("--subject", required=True)
     parser.add_argument("--bind-first", type=int, default=0)
     args = parser.parse_args()
     if args.bind_first < 0:
         parser.error("--bind-first must be nonnegative")
-    result = collect(args.elf.read_bytes(), json.loads(args.observer_audit.read_text()),
-                     json.loads(args.translation_report.read_text()), args.caller, args.subject, args.bind_first)
+    previous = json.loads(args.observer_audit.read_text()) if args.observer_audit else None
+    source = args.write_read_source.read_bytes() if args.write_read_source else None
+    result = collect(args.elf.read_bytes(), previous, json.loads(args.translation_report.read_text()),
+                     args.caller, args.subject, args.bind_first, source=source)
     atomic_json(args.output, result)
+    if source is not None:
+        audit = result["writeReadAudit"]
+        print(json.dumps({
+            "directCallerCount": len(audit["directCallSites"]),
+            "exactRangeCandidateSiteCount": audit["exactRangeCandidateSiteCount"],
+            "remainingProofObligations": audit["remainingProofObligations"],
+            "semanticApproval": result["semanticApproval"],
+        }))
+        print(f"FENCE_ACCESS_INVENTORY={args.output}")
+        return
     print(json.dumps({
         "fenceAddress": result["fenceAddress"],
         "directCallerCount": len(result["directCallerSites"]),
