@@ -34,7 +34,7 @@ def _transfer_with_constants(op, state):
     return result
 
 
-def bind_prefix(region, call_sites, parameter_accesses, *, audit=None):
+def bind_prefix(region, call_sites, parameter_accesses, *, audit=None, include_stack_coordinates=False):
     """Use normal-return ABI preservation and require a fresh covering store."""
     wanted = set(call_sites)
     flow = ReadFlow() if audit is not None else None
@@ -113,6 +113,8 @@ def bind_prefix(region, call_sites, parameter_accesses, *, audit=None):
                             "calleeAccessAddress": access["address"], "argumentRegister": register,
                             "callerEntryStackOffset": offset, "widthBytes": access["widthBytes"],
                             "initializationStore": covering[-1],
+                            **({"calleeAccessPcodeIndex": access["pcodeIndex"]}
+                               if include_stack_coordinates else {}),
                         })
                     results.append({
                         "callAddress": pc, "stackBindings": bindings,
@@ -120,6 +122,8 @@ def bind_prefix(region, call_sites, parameter_accesses, *, audit=None):
                                    if len(bindings) == len(parameter_accesses) else "unresolved"),
                         "priorNormalReturnCalls": list(crossed_calls),
                         "sourceDeclarationProved": False,
+                        **({"callStackPointer": _classify(stack_pointer)}
+                           if include_stack_coordinates else {}),
                     })
                     if len(results) == len(wanted) and audit is None:
                         return results

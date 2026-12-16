@@ -151,7 +151,8 @@ def collect(raw, previous, translated, caller, subject, binding_limit=0, *, sour
                           if row["address"] > fence and row["baseKind"] == "entry-argument"
                           and row["opcode"] in after_ops]
     prefix_audit = {}
-    bindings = bind_prefix(root, selected, parameter_accesses, audit=prefix_audit)
+    bindings = bind_prefix(root, selected, parameter_accesses, audit=prefix_audit,
+                           include_stack_coordinates=source is not None)
     observer_evidence = observer_candidates(prefix_audit, parse(raw, include_mappings=True), root, body["virtualAddress"])
     return {
         "schemaVersion": "riscv2x86.fence-access-inventory.v1",
@@ -229,6 +230,49 @@ def local_write_read_relations(stores, loads, provenance):
             pairs.append({"store": store, "load": load, "rangeRelation": relation})
     return pairs
 
+
+def project_callsite_ranges(local_pairs, bindings, provenance):
+    """Project affine callee stores and bound argument reads into caller coordinates."""
+    accesses = {(row["address"], row["pcodeIndex"], row["opcode"]): row
+                for row in provenance or ()}
+    projected = []
+    for site in bindings:
+        stack_pointer = site.get("callStackPointer", {})
+        if stack_pointer.get("kind") != "caller-stack":
+            continue
+        entry = stack_pointer["entryStackOffset"]
+        by_load = {(row["calleeAccessAddress"], row["calleeAccessPcodeIndex"]): row
+                   for row in site["stackBindings"]}
+        for pair in local_pairs:
+            if pair["rangeRelation"] != "unresolved-base-relation":
+                continue
+            store, load = pair["store"], pair["load"]
+            before = accesses.get((store["address"], store["pcodeIndex"], "STORE"))
+            after = accesses.get((load["address"], load["pcodeIndex"], "LOAD"))
+            binding = by_load.get((load["address"], load["pcodeIndex"]))
+            if (not before or before["baseKind"] != "entry-stack"
+                    or not after or after["baseKind"] != "entry-argument"
+                    or binding is None or binding["argumentRegister"] != after["baseRegister"]
+                    or binding["widthBytes"] != load["widthBytes"]
+                    or before["widthBytes"] != store["widthBytes"]):
+                continue
+            start = entry + before["offsetBytes"]
+            stop = start + store["widthBytes"]
+            read = binding["callerEntryStackOffset"]
+            read_stop = read + load["widthBytes"]
+            if not (start < stop <= entry <= read < read_stop <= 0):
+                continue
+            projected.append({
+                "callAddress": site["callAddress"],
+                "storeAddress": store["address"], "storePcodeIndex": store["pcodeIndex"],
+                "loadAddress": load["address"], "loadPcodeIndex": load["pcodeIndex"],
+                "calleeStoreRangeInCallerFrame": [start, stop],
+                "argumentReadRangeInCallerFrame": [read, read_stop],
+                "rangeRelation": "disjoint-at-callsite",
+                "conditionalOnPriorNormalReturnCalls": site["priorNormalReturnCalls"],
+            })
+    return projected
+
 def write_read_audit(sites, bindings, observer, provenance, stores, loads):
     """Separate exact-range evidence from still-open write-read obligations."""
     indexed = {row["callAddress"]: row for row in bindings}
@@ -249,9 +293,12 @@ def write_read_audit(sites, bindings, observer, provenance, stores, loads):
     # Local spill/reload pairs remain separate from caller-frame candidates.
     # Distinct offsets alone do not establish observer isolation.
     external_calls = [row for row in observer["calls"] if not row["targetsFenceSubject"]]
+    local_pairs = local_write_read_relations(stores, loads, provenance)
+    projected = project_callsite_ranges(local_pairs, bindings, provenance)
     return {
         "directCallSites": rows,
-        "subjectWriteReadRangeRelations": local_write_read_relations(stores, loads, provenance),
+        "subjectWriteReadRangeRelations": local_pairs,
+        "callsiteWriteReadRangeRelations": projected,
         "callerStackAddressStores": observer.get("stackAddressStores", []),
         "externalCallBoundaries": [{
             "instructionAddress": row["instructionAddress"],
@@ -340,6 +387,7 @@ def main():
             "directCallerCount": len(audit["directCallSites"]),
             "exactRangeCandidateSiteCount": audit["exactRangeCandidateSiteCount"],
             "sourceBuildBindingVerified": result["sourceBuildBindingVerified"],
+            "disjointCallsiteRelationCount": len(audit["callsiteWriteReadRangeRelations"]),
             "remainingProofObligations": audit["remainingProofObligations"],
             "semanticApproval": result["semanticApproval"],
         }))
