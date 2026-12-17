@@ -382,6 +382,68 @@ def replay_write_read_build(compiler, source, expected):
     }
 
 
+
+def guard_slot_evidence(observer):
+    """Locate a guard save/reload chain and its outstanding memory obligations."""
+    frontier = observer.get("frontierEvidence") or {}
+    failures = [edge for edge in frontier.get("fallthroughExternalTransfers", [])
+                if edge["symbol"]["name"] == "__stack_chk_fail"]
+    comparisons = [op for op in frontier.get("instruction", {}).get("structuredPcode", [])
+                   if op["opcode"] == "INT_EQUAL"]
+    branches = frontier.get("controlOperations", [])
+    if (len(failures) != 1 or len(comparisons) != 1 or len(branches) != 1
+            or branches[0]["opcode"] != "CBRANCH"
+            or comparisons[0]["output"] != branches[0]["inputs"][-1]):
+        return {"status": "guard-comparison-unresolved", "failureEdgeExcluded": False}
+
+    dependencies = {event for group in frontier["inputReadDependencies"] for event in group}
+    reads = [row for row in observer["memory"] if row.get("readEventId") in dependencies]
+    guard_reads = sorted((row for row in reads if any(
+        rel["symbol"] == "__stack_chk_guard" and rel["offset"] == row["address"].get("value")
+        for rel in row.get("overlappingRelocations", []))), key=lambda row: row["instructionAddress"])
+    slot_reads = [row for row in reads if row["address"]["kind"] == "caller-stack"]
+    if len(reads) != 3 or len(guard_reads) != 2 or len(slot_reads) != 1:
+        return {"status": "guard-read-chain-unresolved", "failureEdgeExcluded": False}
+    initial, recheck = guard_reads
+    reload = slot_reads[0]
+    width = reload["widthBytes"]
+    if (initial["address"] != recheck["address"]
+            or initial["widthBytes"] != width or recheck["widthBytes"] != width):
+        return {"status": "guard-location-mismatch", "failureEdgeExcluded": False}
+
+    stores = [row for row in observer["memory"] if row["opcode"] == "STORE"]
+    saves = [row for row in stores if initial["instructionAddress"] < row["instructionAddress"]
+             < reload["instructionAddress"] and row["address"] == reload["address"]
+             and row["widthBytes"] == width
+             and row.get("storedReadDependencies") == [initial["readEventId"]]]
+    if len(saves) != 1:
+        return {"status": "guard-save-unresolved", "failureEdgeExcluded": False}
+    save, = saves
+    offset = reload["address"]["entryStackOffset"]
+    intervening = []
+    for row in stores:
+        if not save["instructionAddress"] < row["instructionAddress"] < recheck["instructionAddress"]:
+            continue
+        address = row["address"]
+        if address["kind"] == "caller-stack":
+            start = address["entryStackOffset"]
+            if start + row["widthBytes"] <= offset or start >= offset + width:
+                continue
+        intervening.append(row["instructionAddress"])
+    return {
+        "status": "conditional-guard-save-reload-chain",
+        "initialGuardRead": initial,
+        "guardSave": save,
+        "guardReload": reload,
+        "guardRecheck": recheck,
+        "interveningPotentiallyRelevantStores": intervening,
+        "interveningCallAddresses": [row["instructionAddress"] for row in observer["calls"]
+                                    if save["instructionAddress"] < row["instructionAddress"]
+                                    < recheck["instructionAddress"]],
+        "guardValueStabilityProved": False,
+        "failureEdgeExcluded": False,
+    }
+
 def writeback_prerequisites(raw, current, build, ranges, loader):
     """Reconcile prior observations with this replay, without accepting approval flags."""
     from audit_fence_call_evidence import machine_region, startup_evidence
@@ -425,6 +487,7 @@ def writeback_prerequisites(raw, current, build, ranges, loader):
         "sourceDigest": current["sourceDigest"],
         "sourceAndStackEvidenceReplayed": True,
         "startupEvidence": startup,
+        "guardSlotEvidence": guard_slot_evidence(current["callerObserverCandidates"]),
         "providerEntryEdges": edges,
         "pendingCallEffects": [{
             "instructionAddress": row["instructionAddress"],

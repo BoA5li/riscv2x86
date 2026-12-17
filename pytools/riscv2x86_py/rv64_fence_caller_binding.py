@@ -152,6 +152,8 @@ def bind_prefix(region, call_sites, parameter_accesses, *, audit=None, include_s
                     access["readEventId"] = f"{pc:#x}:{index}"
                 audit["memory"].append(access)
                 if code == "STORE":
+                    if include_stack_coordinates:
+                        access["storedReadDependencies"] = sorted(flow.dependencies(args[2]))
                     value = _classify(_value(args[2], state))
                     if value["kind"] == "caller-stack":
                         audit["stackAddressStores"].append({
