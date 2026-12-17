@@ -61,6 +61,13 @@ def classify(row, directory):
                           fragmentId=fragment["id"], asm=fragment.get("rawAsmText"),
                           translationOutcome=attempt["translationOutcome"],
                           reasonCodes=attempt.get("reasonCodes", []))
+            if not staged and attempt["translationOutcome"] == "unsupported":
+                obligations = [
+                    plan for plan in finding.get("translationPlanAttempts", [])
+                    if (plan.get("details") or {}).get("fenceCandidateDisposition") == "proof-required"
+                ]
+                if obligations:
+                    record["fenceCandidateObligations"] = obligations
             if failed:
                 record["verificationDetail"] = finding.get("verificationDetail")
                 record["compilerFragmentJoin"] = fragment.get("compilerFragmentJoin")

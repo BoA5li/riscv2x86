@@ -214,8 +214,16 @@ def test_scoped_fence_requires_domain_and_compiles(pred, succ, contract_id, doma
                           (FenceSet.R | FenceSet.W, FenceSet.R),
                           (FenceSet.W, FenceSet.R | FenceSet.W)):
         write_read = _model(pred=before, succ=after)
-        assert not derive_target_constraints(source_model=write_read, candidate_plan=plan,
-                                             target_environment=environment).success
+        rejected = derive_target_constraints(source_model=write_read, candidate_plan=plan,
+                                             target_environment=environment)
+        assert not rejected.success
+        assert rejected.details["fenceCandidateDisposition"] == "proof-required"
+        assert ["W", "R"] in json.loads(rejected.details["uncoveredPairs"])
+        assert ["W", "R"] not in json.loads(rejected.details["pairsCoveredByTargetOrderUnderDeployment"])
+        without_deployment = derive_target_constraints(
+            source_model=write_read, candidate_plan=plan, target_environment=_environment(),
+        )
+        assert json.loads(without_deployment.details["pairsCoveredByTargetOrderUnderDeployment"]) == []
     if contract_id == WB_FENCE_CONTRACT:
         read_only = TargetEnvironment.fixed_sysv_amd64_gnu_att(available_features={READ_FENCE_DOMAIN})
         assert not derive_target_constraints(source_model=model, candidate_plan=plan,
@@ -334,6 +342,9 @@ def test_directional_fences_have_source_order_but_require_target_equivalence(
     )
     assert not derived.success
     assert derived.details["reason"] == "directional-fence-target-equivalence-unproven"
+    assert derived.details["fenceCandidateDisposition"] == "proof-required"
+    assert json.loads(derived.details["requiredPairs"]) == domain["orderedPairs"]
+    assert json.loads(derived.details["uncoveredPairs"]) == []
     assert {
         tuple(pair) for pair in json.loads(derived.details["additionalTargetFencePairs"])
     } == {(a, b) for a in "RW" for b in "RW"} - {
