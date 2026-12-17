@@ -392,6 +392,8 @@ def main():
     parser.add_argument("--subject", required=True)
     parser.add_argument("--bind-first", type=int, default=0)
     parser.add_argument("--replay-source-cc", help="Replay the original RV64 GCC build and compare ELF bytes")
+    parser.add_argument("--loader-observation", type=Path)
+    parser.add_argument("--sysroot", type=Path)
     args = parser.parse_args()
     if args.bind_first < 0:
         parser.error("--bind-first must be nonnegative")
@@ -399,6 +401,8 @@ def main():
     source = args.write_read_source.read_bytes() if args.write_read_source else None
     if args.replay_source_cc and source is None:
         parser.error("--replay-source-cc requires --write-read-source")
+    if bool(args.loader_observation) != bool(args.sysroot) or (args.loader_observation and source is None):
+        parser.error("--loader-observation and --sysroot require each other and --write-read-source")
     raw = args.elf.read_bytes()
     result = collect(raw, previous, json.loads(args.translation_report.read_text()),
                      args.caller, args.subject, args.bind_first, source=source)
@@ -410,10 +414,18 @@ def main():
         result["sourceBuildBindingVerified"] = build["byteMatched"]
         if build["byteMatched"]:
             result["writeReadAudit"]["remainingProofObligations"].remove("source-build-binding")
+    if args.loader_observation:
+        from join_fence_callsite_evidence import bind_write_read_providers
+        loader = json.loads(args.loader_observation.read_text())
+        result["writeReadAudit"]["providerEvidence"] = bind_write_read_providers(
+            raw, result, loader, args.sysroot)
     atomic_json(args.output, result)
     if source is not None:
         audit = result["writeReadAudit"]
+        provider_calls = audit.get("providerEvidence", {}).get("callEffectObligations", [])
         print(json.dumps({
+            "providerBoundCallCount": sum(row["providerBindingVerified"] for row in provider_calls),
+            "providerEffectObligationCount": len(provider_calls),
             "directCallerCount": len(audit["directCallSites"]),
             "exactRangeCandidateSiteCount": audit["exactRangeCandidateSiteCount"],
             "sourceBuildBindingVerified": result["sourceBuildBindingVerified"],

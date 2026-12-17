@@ -71,6 +71,91 @@ def provider_readback(bindings, sysroot):
     return results
 
 
+
+def bind_write_read_providers(raw, inventory, loader, sysroot):
+    """Attach provider evidence to decoded calls while retaining effect obligations."""
+    import re
+    from observe_fence_loader import BINDING
+
+    executable = loader.get("executable")
+    image = digest(raw)
+    if (inventory["executableDigest"] != image
+            or loader.get("schemaVersion") != "riscv2x86.fence-loader-observation.v1"
+            or loader.get("artifactDigests", {}).get(executable) != image
+            or loader.get("status") != "observed" or loader.get("returnCode") != 0
+            or loader.get("semanticApproval") is not False):
+        raise ValueError("loader observation and write-read inventory do not bind the same ELF")
+    logs = [(Path(path), expected) for path, expected in loader["logs"].items()
+            if Path(path).name == "loader.log"]
+    if len(logs) != 1:
+        raise ValueError("expected one loader binding log")
+    (log, expected), = logs
+    raw_log = log.read_bytes()
+    if digest(raw_log) != expected:
+        raise ValueError("loader binding log digest mismatch")
+    observed = {}
+    for line in raw_log.decode(errors="replace").splitlines():
+        match = BINDING.search(line)
+        if match and match[1] == executable:
+            version = re.fullmatch(r"\s*\[([^\]]+)\]\s*", line[match.end():])
+            observed.setdefault((match[3], match[2]), set()).add(version[1] if version else None)
+
+    elf = parse(raw, include_mappings=True)
+    bindings = loader["observedExecutableBindings"]
+    providers = provider_readback(bindings, sysroot)
+    verified = {}
+    for row in providers:
+        versions = observed.get((row["symbol"], row["observedProvider"]), set())
+        if row["status"] != "observed-provider-bytes-verified" or len(versions) != 1:
+            continue
+        version, = versions
+        definitions = [symbol for symbol in row["dynamicDefinitions"]
+                       if (symbol.get("version") or {}).get("name") == version]
+        if version is not None and len(definitions) == 1:
+            verified.setdefault((row["symbol"], version), []).append(
+                dict(row, observedVersion=version, dynamicDefinitions=definitions))
+
+    required = {}
+    for relocation in elf["relocations"]:
+        if relocation["section"] != ".rela.plt":
+            continue
+        for symbol in elf["dynamicSymbols"]:
+            if (symbol["tableIndex"], symbol["entryIndex"]) == (
+                    relocation["symbolTableIndex"], relocation["symbolIndex"]):
+                required.setdefault(symbol["name"], set()).add(
+                    (symbol.get("version") or {}).get("name"))
+    observer = inventory["callerObserverCandidates"]
+    frontier = observer["frontierEvidence"] or {}
+    calls = [(row["instructionAddress"], row["dynamicSymbol"], row)
+             for row in observer["calls"] if not row["targetsFenceSubject"]]
+    for edge in frontier.get("fallthroughExternalTransfers", []):
+        calls.append((frontier["decodedFallthrough"]["address"], edge["symbol"]["name"], None))
+
+    obligations = []
+    for address, symbol, call in calls:
+        versions = required.get(symbol, set())
+        version = next(iter(versions)) if len(versions) == 1 else None
+        matches = verified.get((symbol, version), [])
+        provider = matches[0] if len(matches) == 1 else {}
+        format_address = (call or {}).get("registerValues", {}).get("a0", {})
+        fmt = (format_bytes(raw, elf, format_address["value"])
+               if symbol == "printf" and format_address.get("kind") == "constant" else None)
+        obligations.append({
+            "instructionAddress": address, "symbol": symbol, "requiredVersion": version,
+            "providerDigest": provider.get("actualDigest"),
+            "providerPath": provider.get("providerPath"),
+            "providerBindingVerified": bool(provider),
+            "readOnlyFormat": fmt,
+            "argumentReadDependencies": (call or {}).get("argumentReadDependencies", {}),
+            "argumentCallReturnDependencies": (call or {}).get("argumentCallReturnDependencies", {}),
+            "effectsVerified": False,
+        })
+    return {
+        "executableDigest": image, "loaderLogDigest": expected,
+        "providerReadback": providers, "callEffectObligations": obligations,
+        "externalEffectsProved": False, "semanticApproval": False,
+    }
+
 def machine_pairs(rows, inventory):
     """Pair adjacent calls on the audited prefix using a bound object read."""
     calls = inventory["callerObserverCandidates"]["calls"]
