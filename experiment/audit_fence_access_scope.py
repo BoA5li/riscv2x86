@@ -534,6 +534,62 @@ def provider_effect_groups(calls, guard_effects, entries, successors):
         })
     return list(groups.values())
 
+def pre_guard_external_object_obligations(observer, audit, guard, guard_effects, bound_calls):
+    """Index relevant caller objects and unresolved effects on the decoded prefix."""
+    cell_ranges = sorted({
+        (binding["callerEntryStackOffset"],
+         binding["callerEntryStackOffset"] + binding["widthBytes"])
+        for site in audit["directCallSites"]
+        for binding in site["exactRangeInitializationCandidates"]
+    })
+    save = guard.get("guardSave")
+    guard_range = None
+    if save is not None:
+        start = save["address"]["entryStackOffset"]
+        guard_range = [start, start + save["widthBytes"]]
+    reads = {row["readEventId"]: row for row in observer["memory"]
+             if row.get("readEventId") and row["address"]["kind"] == "caller-stack"}
+    pending = {row["instructionAddress"] for row in guard_effects["pendingCalls"]}
+    providers = {row["instructionAddress"]: row for row in bound_calls
+                 if row["providerBindingVerified"]}
+    obligations = []
+    for call in observer["calls"]:
+        address = call["instructionAddress"]
+        if address not in pending or call["targetsFenceSubject"]:
+            continue
+        provider = providers.get(address, {})
+        argument_reads = []
+        for register, dependencies in sorted(call.get("argumentReadDependencies", {}).items()):
+            for event in dependencies:
+                read = reads.get(event)
+                if read is None:
+                    continue
+                start = read["address"]["entryStackOffset"]
+                argument_reads.append({
+                    "argumentRegister": register, "readEventId": event,
+                    "callerEntrySpRelativeRange": [start, start + read["widthBytes"]],
+                })
+        registers = call.get("registerValues", {})
+        obligations.append({
+            "instructionAddress": address, "symbol": call.get("dynamicSymbol"),
+            "providerDigest": provider.get("providerDigest"),
+            "knownCallerStackAddressRegisters": call.get("callerStackAddressRegisters", []),
+            "unresolvedArgumentRegisters": sorted(name for name, value in registers.items()
+                                                  if value.get("kind") == "unresolved"),
+            "argumentStackValueReads": argument_reads,
+            "missingEvidence": ["provider-binding"] if not provider else [
+                "protected-object-access-and-address-escape-effects",
+            ],
+            "effectsProved": False,
+        })
+    return {
+        "scope": "external-calls-on-decoded-prefix-between-guard-save-and-recheck",
+        "guardSaveRange": guard_range, "candidateCellRanges": [list(row) for row in cell_ranges],
+        "callerStackAddressStores": audit["callerStackAddressStores"],
+        "calls": obligations, "effectsProved": False,
+    }
+
+
 def writeback_prerequisites(raw, current, build, ranges, loader):
     """Reconcile prior observations with this replay, without accepting approval flags."""
     from audit_fence_call_evidence import machine_region, startup_evidence
@@ -582,6 +638,8 @@ def writeback_prerequisites(raw, current, build, ranges, loader):
         "startupEvidence": startup,
         "guardSlotEvidence": guard,
         "guardCallEffects": guard_effects,
+        "preGuardExternalObjectObligations": pre_guard_external_object_obligations(
+            current["callerObserverCandidates"], audit, guard, guard_effects, bound_calls),
         "guardProviderEffectGroups": provider_effect_groups(
             bound_calls, guard_effects, edges, successors),
         "providerEntryEdges": edges,
