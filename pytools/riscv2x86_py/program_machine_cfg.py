@@ -80,10 +80,12 @@ def _transfer(op, state, contract=None, stack_register=None):
 
 @measured('program_machine_cfg.analyze')
 def analyze(instructions, address, end, machine, *, decode_complete, other_entries=(), stack_register=None,
-            external_transfers=None, _contracts=None, _image=None):
+            external_transfers=None, _contracts=None, _image=None, _explore_ecall_returns=False):
     """Conservative normal-flow prerequisites, never a complete ABI certificate."""
     if machine not in (62, 243) or type(address) is not int or type(end) is not int or end <= address:
         raise ValueError('MACHINE_CFG_REGION_INVALID')
+    if _explore_ecall_returns and _contracts is not None:
+        raise ValueError('MACHINE_CFG_DIAGNOSTIC_RETURN_MODE_WITH_CONTRACTS')
     if _contracts is not None:
         from .program_machine_call_contracts import DerivedContracts
         if not isinstance(_contracts, DerivedContracts):
@@ -91,6 +93,7 @@ def analyze(instructions, address, end, machine, *, decode_complete, other_entri
     call_contracts = _contracts.calls if _contracts is not None else {}
     tail_contracts = _contracts.tails if _contracts is not None else {}
     nodes = {}; starts = {}; order = []; op_counts = {}; previous_end = address
+    ecall_sites = set()
     sp = _key(stack_register) if stack_register is not None else None
     if sp is not None and (sp[0] != 'register' or sp[2] != 8):
         raise ValueError('MACHINE_CFG_STACK_REGISTER_INVALID')
@@ -100,6 +103,10 @@ def analyze(instructions, address, end, machine, *, decode_complete, other_entri
             raise ValueError('MACHINE_CFG_INSTRUCTION_RANGE_INVALID')
         previous_end = pc + size
         ops = row['structuredPcode'] or [{'opcode': 'NOP', 'output': None, 'inputs': []}]
+        if (_explore_ecall_returns and machine == 243 and size == 4
+                and row.get('bytes') == '73000000'
+                and sum(op['opcode'] == 'CALLOTHER' for op in ops) == 1):
+            ecall_sites.add(pc)
         op_counts[pc] = len(ops)
         starts[pc] = (pc, 0); order.append(pc)
         for index, op in enumerate(ops):
@@ -160,6 +167,10 @@ def analyze(instructions, address, end, machine, *, decode_complete, other_entri
                 fallthrough(node)
         elif code in ('BRANCHIND', 'CALLOTHER'):
             issues[node].append('MACHINE_CFG_UNRESOLVED_CONTROL_EFFECT')
+            if code == 'CALLOTHER' and node[0] in ecall_sites:
+                issues[node].append('MACHINE_CFG_ECALL_RETURN_EFFECT_CONTRACT_REQUIRED')
+                fallthrough(node)
+                edges[node] = [(target, 'conditional-on-ecall-return') for target, _ in edges[node]]
         elif code in ('CALL', 'CALLIND'):
             contract = call_contracts.get(node, {})
             frame_verified = contract.get('normalFrameTransferVerified', False)

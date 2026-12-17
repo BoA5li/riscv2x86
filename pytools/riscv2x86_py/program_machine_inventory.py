@@ -163,6 +163,24 @@ def _decode_region(code, address, machine):
     return ctx, rows, cursor, gaps, counts, memory, control, var(stack) if stack is not None else None
 
 
+def conditional_ecall_return_diagnostics(raw, machine, instructions, address, end, complete,
+                                        memory, control, *, stack_register=None, other_entries=()):
+    """Explore post-ecall paths while retaining unresolved effects and clobbers."""
+    from .program_machine_cfg import analyze
+
+    cfg = analyze(instructions, address, end, machine, decode_complete=complete,
+                  stack_register=stack_register, other_entries=other_entries,
+                  _image=raw, _explore_ecall_returns=True)
+    reached = {tuple(row['node']) for row in cfg['nodes'] if row['reachable']}
+    return {'controlFlow': cfg,
+            'reachableMemoryOperations': [op for op in memory
+                                          if (op['instructionAddress'], op['pcodeIndex']) in reached],
+            'reachableControlOperations': [op for op in control
+                                           if (op['instructionAddress'], op['pcodeIndex']) in reached],
+            'effectsProved': False,
+            'scope': 'conditional-return-exploration-without-syscall-effects'}
+
+
 def mapped_entry_diagnostics(raw, address):
     """Analyze a mapped interval capped at the next symbol entry."""
     from .program_machine_image import produce
@@ -193,6 +211,9 @@ def mapped_entry_diagnostics(raw, address):
             'candidateEndBasis': 'next-declared-entry-in-executable-section',
             'codeDigest': d.identity(code.hex()), 'linearByteDecodeComplete': complete,
             'gaps': gaps, 'instructions': rows, 'controlFlow': cfg,
+            'conditionalEcallReturnDiagnostics': conditional_ecall_return_diagnostics(
+                image.raw, elf['machine'], rows, address, end, complete, memory, control,
+                stack_register=stack),
             'reachableMemoryOperations': [op for op in memory if op['instructionAddress'] in reachable],
             'reachableControlOperations': [op for op in control if op['instructionAddress'] in reachable],
             'functionExtentVerified': False, 'effectsProved': False}

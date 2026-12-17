@@ -8,7 +8,11 @@ from audit_fence_call_evidence import integer_format
 from prepare_fence_context_candidate import digest
 from riscv2x86_py.native_elf_runtime import parse
 from riscv2x86_py.requirement_staging import atomic_json
-from riscv2x86_py.program_machine_inventory import derive, effective_region
+from riscv2x86_py.program_machine_inventory import (
+    conditional_ecall_return_diagnostics,
+    derive,
+    effective_region,
+)
 
 
 def format_bytes(raw, elf, address):
@@ -333,6 +337,12 @@ def provider_entry_edges(providers, symbols):
             reachable = set(control["reachableInstructionAddresses"])
             indirect = [op for op in region["controlOperations"]
                         if op["opcode"] in {"CALLIND", "BRANCHIND"}]
+            if any(op["opcode"] == "CALLOTHER" for op in region["controlOperations"]):
+                result["conditionalEcallReturnDiagnostics"] = conditional_ecall_return_diagnostics(
+                    raw, region["machine"], region["instructions"], selected[0], sum(selected),
+                    region["linearByteDecodeComplete"], region["memoryOperations"],
+                    region["controlOperations"], other_entries=region["otherFunctionEntriesInRegion"],
+                )
             result.update(status=("decoded-expanded-entry-transfers" if expanded
                                   else "decoded-entry-transfers"),
                           reachableMemoryOperations=[
