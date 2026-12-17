@@ -53,6 +53,40 @@ def decimal_ranges(samples):
     return results
 
 
+def runtime_buffer(sample, bias):
+    # Phase408 records can still be replayed without the new runtime coordinates.
+    if "dataAddress" not in sample:
+        return None
+    start, length = sample["dataAddress"], sample["length"]
+    if not 0 <= start < 2**64 or not 0 <= length <= 2**64 - start:
+        raise ValueError("invalid guest buffer range")
+    if ("dataFromLibc" in sample and start - bias != sample["dataFromLibc"]
+            or "streamFromLibc" in sample
+            and sample["streamAddress"] - bias != sample["streamFromLibc"]):
+        raise ValueError("inconsistent guest and provider-relative addresses")
+    end = start + length
+    stdout_bounds = None
+    if "stdoutBufferBase" in sample:
+        stdout_bounds = [sample["stdoutBufferBase"], sample["stdoutBufferEnd"]]
+    return {
+        "guestRange": [start, end],
+        "streamAddress": sample["streamAddress"],
+        "mainReturnObserved": sample["mainReturnObserved"],
+        "mainEntrySp": sample["mainEntrySp"],
+        "currentSp": sample["currentSp"],
+        "observedStdoutBufferBounds": stdout_bounds,
+        "observedStdoutWriteBounds": (
+            [sample["stdoutWriteBase"], sample["stdoutWritePointer"]] if stdout_bounds else None
+        ),
+        "withinObservedStdoutBuffer": (
+            stdout_bounds[0] != 0 and stdout_bounds[0] <= start < end <= stdout_bounds[1]
+            if stdout_bounds else None
+        ),
+        "debuggerMappingText": sample["debuggerMappingText"],
+        "guestMappingVerified": False,
+    }
+
+
 def audit(report_path, executable, provider):
     report = json.loads(report_path.read_bytes())
     identities = report["artifactDigests"]
@@ -77,13 +111,15 @@ def audit(report_path, executable, provider):
         raise ValueError("observation differs from original debugger summary")
     sites = verify_samples(observation)
     elf = parse(provider.read_bytes(), include_mappings=True)
+    bias = observation["libcBias"]
     flush = []
     for sample in sites["0x5b684"]["samples"]:
         stream = object_range(elf, sample["streamFromLibc"], 1)
         data = (object_range(elf, sample["dataFromLibc"], sample["length"])
                 if sample["length"] > 0 else None)
         flush.append({"streamPointer": stream, "flushInput": data,
-                      "length": sample["length"], "count": sample["count"]})
+                      "length": sample["length"], "count": sample["count"],
+                      "runtimeBuffer": runtime_buffer(sample, bias)})
 
     targets = []
     for site in ("0x5b6d2", "0x5b722"):
@@ -94,7 +130,8 @@ def audit(report_path, executable, provider):
                        and row["value"] == address]
             target = {"site": site, "target": address, "count": sample["count"],
                       "symbolDefinitions": sorted({row["name"] for row in symbols}),
-                      "entry": None, "effectsProved": False}
+                      "entry": None, "effectsProved": False,
+                      "runtimeBuffer": runtime_buffer(sample, bias)}
             names = {row["name"] for row in symbols}
             if len(names) == 1:
                 name, = names

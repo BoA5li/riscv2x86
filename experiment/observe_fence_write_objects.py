@@ -37,6 +37,35 @@ def reg(name):
 def read(address, size):
     return bytes(gdb.selected_inferior().read_memory(address, size))
 
+def word(address):
+    return int.from_bytes(read(address, 8), "little")
+
+def buffer_observation():
+    stream, data, length = reg("a0"), reg("a1"), reg("a2")
+    row = dict(streamAddress=stream, dataAddress=data, length=length,
+               currentSp=reg("sp"), mainEntrySp=main_entry_sp,
+               mainReturnObserved=main_return_observed)
+    # Only interpret FILE fields on the digest-pinned stdout object.
+    if stream == bias + 0x108470:
+        row.update(stdoutWriteBase=word(stream + 32),
+                   stdoutWritePointer=word(stream + 40),
+                   stdoutBufferBase=word(stream + 56),
+                   stdoutBufferEnd=word(stream + 64))
+    try:
+        row["debuggerMappingText"] = gdb.execute("info proc mappings", to_string=True)
+    except gdb.error:
+        row["debuggerMappingText"] = None
+    return row
+
+class MainReturn(gdb.Breakpoint):
+    def stop(self):
+        global main_return_observed
+        if reg("sp") != main_entry_sp:
+            return False
+        main_return_observed = True
+        self.enabled = False
+        return False
+
 class Monitor(gdb.Breakpoint):
     def __init__(self, site, kind):
         super().__init__("*%#x" % (bias + site), internal=True)
@@ -55,9 +84,11 @@ class Monitor(gdb.Breakpoint):
                        destinationFromFrameBase=reg("a0") - reg("s0"))
         elif kind == "flush":
             row = dict(streamFromLibc=reg("a0") - bias,
-                       dataFromLibc=reg("a1") - bias, length=reg("a2"))
+                       dataFromLibc=reg("a1") - bias, **buffer_observation())
         else:
             row = dict(targetFromLibc=(reg("a5") & ~1) - bias)
+            if kind == "write-callback":
+                row.update(buffer_observation())
         rows[self.site][tuple(sorted(row.items()))] += 1
         return False
 
@@ -65,7 +96,10 @@ gdb.Breakpoint("*0x10550", temporary=True, internal=True)
 gdb.execute("continue")
 if reg("pc") != 0x10550:
     raise gdb.GdbError("expected stop at audited main")
-printf = int.from_bytes(read(0x12020, 8), "little")
+main_entry_sp = reg("sp")
+main_return_observed = False
+MainReturn("*%#x" % reg("ra"), internal=True)
+printf = word(0x12020)
 bias = printf - 0x44b24
 if bias <= 0 or bias % 4096 or read(printf, 4) != bytes.fromhex("1d712ef4"):
     raise gdb.GdbError("unexpected resolved printf entry")

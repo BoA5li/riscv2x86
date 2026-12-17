@@ -244,12 +244,33 @@ def provider_entry_edges(providers, symbols):
                 raise ValueError("provider changed before entry decode")
             facts = derive(raw, name)
             region = effective_region(facts)
+            definitions = {(item["value"], item["size"]) for item in row["dynamicDefinitions"]}
+            elf = parse(raw, include_mappings=True)
+            result["regionReadback"] = {
+                "dynamicDefinitions": [
+                    {"address": address, "byteSize": size,
+                     "executableLoadSegments": [
+                         segment for segment in mapped_read_evidence(elf, address, size)["loadSegments"]
+                         if segment["flags"] & 1],
+                    }
+                    for address, size in sorted(definitions)
+                ],
+                "declaredDecoderRegion": {
+                    "address": facts["virtualAddress"], "byteSize": facts["byteSize"],
+                    "linearByteDecodeComplete": facts["linearByteDecodeComplete"],
+                    "gaps": facts["gaps"],
+                },
+                "selectedDecoderRegion": {
+                    "address": region["virtualAddress"], "byteSize": region["byteSize"],
+                    "linearByteDecodeComplete": region["linearByteDecodeComplete"],
+                },
+                "machineRegionEvidence": region.get("machineRegionEvidence"),
+            }
             if not region["linearByteDecodeComplete"]:
                 raise ValueError("provider region incomplete")
-            definitions = {(item["value"], item["size"]) for item in row["dynamicDefinitions"]}
             if (region["virtualAddress"], region["byteSize"]) not in definitions:
                 raise ValueError("decoder region does not match observed dynamic symbol extent")
-            dynamic = parse(raw)["dynamicSymbols"]
+            dynamic = elf["dynamicSymbols"]
             calls = [op for op in region["controlOperations"]
                      if op["opcode"] == "CALL" and op["inputs"] and op["inputs"][0]["space"] == "ram"]
             target_entries = []
