@@ -290,10 +290,35 @@ def analyze(instructions, address, end, machine, *, decode_complete, other_entri
         stack_reasons.append('MACHINE_FRAME_CALLEE_TRANSFER_REQUIRED')
     if reasons:
         stack_reasons.append('MACHINE_FRAME_CONTROL_FLOW_INCOMPLETE')
+    footprints = []
+    if _explore_ecall_returns:
+        for node in sorted(reached):
+            op = nodes[node]
+            opcode = op['opcode']
+            if opcode not in ('LOAD', 'STORE'):
+                continue
+            args = op.get('inputs', [])
+            expected_count = 2 if opcode == 'LOAD' else 3
+            value = op.get('output') if opcode == 'LOAD' else args[-1] if args else None
+            width = value.get('size') if isinstance(value, dict) else None
+            location = None
+            if len(args) == expected_count and args[0].get('addressSpace') == 'ram':
+                location = _value(args[1], incoming.get(node, {}))
+            stack_range = None
+            if (not queue and sp is not None and location is not None and location[0] == 1
+                    and location[2] == 8 and type(width) is int and 0 < width <= 16):
+                start = _signed(location[1], 64)
+                if start + width < 1 << 63:
+                    stack_range = [start, start + width]
+            footprints.append({'node': list(node), 'opcode': opcode, 'widthBytes': width,
+                               'entrySpRelativeRange': stack_range,
+                               'addressStatus': ('affine-entry-stack-relative' if stack_range is not None
+                                                 else 'unresolved')})
     # Even an exact SP result is NOT a proof of saved registers, return-address
     # identity, legal memory, exceptional exits or termination.
     return {'schemaVersion': 'riscv2x86.decoded-machine-control-prerequisites.v2',
             'entry': list(entry) if entry else None, 'region': [address, end],
+            **({'diagnosticMemoryFootprints': footprints} if _explore_ecall_returns else {}),
             'nodes': [{'node': list(n), 'opcode': nodes[n]['opcode'], 'reachable': n in reached,
                        'reasonCodes': issues[n]}
                       for n in sorted(nodes)],
