@@ -495,10 +495,49 @@ def guard_call_effects(current, guard, bound_calls):
         "guardValueStabilityProved": False, "failureEdgeExcluded": False,
     }
 
+
+def provider_effect_groups(calls, guard_effects, entries, successors):
+    """Reuse library-path evidence while retaining each caller's argument provenance."""
+    pending = {row["instructionAddress"] for row in guard_effects["pendingCalls"]}
+    entry_by_provider = {(row["symbol"], row["providerDigest"]): row for row in entries}
+    successor_by_address = {(row["providerDigest"], row.get("entryAddress")): row
+                            for row in successors if row.get("entryAddress") is not None}
+    groups = {}
+    for call in calls:
+        if call["instructionAddress"] not in pending or not call["providerBindingVerified"]:
+            continue
+        key = tuple(call[name] for name in ("symbol", "requiredVersion", "providerDigest",
+                                            "readOnlyFormat"))
+        symbol, version, digest, fmt = key
+        if key not in groups:
+            entry = entry_by_provider.get((symbol, digest), {})
+            edges = []
+            for target in entry.get("directCallTargets", []):
+                replay = successor_by_address.get((digest, target["targetAddress"]), {})
+                edges.append({
+                    "entryCallAddress": target["callAddress"],
+                    "targetAddress": target["targetAddress"],
+                    "extentStatus": target["extentStatus"],
+                    "successorDecodeStatus": replay.get("status", "unresolved"),
+                    "controlFrontier": replay.get("controlFrontier"),
+                    "effectsProved": False,
+                })
+            groups[key] = {
+                "symbol": symbol, "requiredVersion": version, "providerDigest": digest,
+                "readOnlyFormat": fmt, "calls": [], "successorFrontiers": edges,
+                "externalEffectsProved": False,
+            }
+        groups[key]["calls"].append({
+            "instructionAddress": call["instructionAddress"],
+            "argumentReadDependencies": call["argumentReadDependencies"],
+            "argumentCallReturnDependencies": call["argumentCallReturnDependencies"],
+        })
+    return list(groups.values())
+
 def writeback_prerequisites(raw, current, build, ranges, loader):
     """Reconcile prior observations with this replay, without accepting approval flags."""
     from audit_fence_call_evidence import machine_region, startup_evidence
-    from join_fence_callsite_evidence import provider_entry_edges
+    from join_fence_callsite_evidence import provider_entry_edges, provider_successor_edges
 
     common = ("executableDigest", "sourceDigest", "sourceOrdering", "fenceAddress",
               "subject", "caller", "directCallerSites")
@@ -533,15 +572,20 @@ def writeback_prerequisites(raw, current, build, ranges, loader):
         if matching:
             definitions.append(dict(row, dynamicDefinitions=matching))
     edges = provider_entry_edges(definitions, {symbol for symbol, _, _ in bound})
+    successors = provider_successor_edges(definitions, edges)
     guard = guard_slot_evidence(current["callerObserverCandidates"])
+    guard_effects = guard_call_effects(current, guard, bound_calls)
     return {
         "executableDigest": current["executableDigest"],
         "sourceDigest": current["sourceDigest"],
         "sourceAndStackEvidenceReplayed": True,
         "startupEvidence": startup,
         "guardSlotEvidence": guard,
-        "guardCallEffects": guard_call_effects(current, guard, bound_calls),
+        "guardCallEffects": guard_effects,
+        "guardProviderEffectGroups": provider_effect_groups(
+            bound_calls, guard_effects, edges, successors),
         "providerEntryEdges": edges,
+        "providerSuccessorEdges": successors,
         "pendingCallEffects": [{
             "instructionAddress": row["instructionAddress"],
             "symbol": row["symbol"],

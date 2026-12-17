@@ -357,6 +357,23 @@ def join(raw, inventory, audit, loader):
             "semanticApproval": False, "publicationAllowed": False}
 
 
+
+def provider_successor_edges(providers, entries):
+    """Replay symbol-backed direct successors once per provider and address."""
+    by_provider = {(row["symbol"], row["actualDigest"]): row for row in providers
+                   if row["status"] == "observed-provider-bytes-verified"}
+    successors = {}
+    for entry in entries:
+        provider = by_provider[(entry["symbol"], entry["providerDigest"])]
+        for call in entry.get("directCallTargets", []):
+            definitions = call["dynamicDefinitions"]
+            if definitions:
+                key = (entry["providerDigest"], call["targetAddress"])
+                successors[key] = dict(provider, symbol=definitions[0]["name"],
+                                       dynamicDefinitions=definitions)
+    return provider_entry_edges(
+        list(successors.values()), {row["symbol"] for row in successors.values()})
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("elf", "inventory", "call-audit", "loader-observation", "output"):
@@ -378,19 +395,8 @@ def main():
     if args.decode_provider_entries:
         report["providerEntryEdges"] = provider_entry_edges(
             report["providerReadback"], {row["symbol"] for row in report["callEffectObligations"]})
-        successors = {}
-        for entry in report["providerEntryEdges"]:
-            provider = next(row for row in report["providerReadback"]
-                            if row["symbol"] == entry["symbol"]
-                            and row.get("actualDigest") == entry["providerDigest"])
-            for call in entry.get("directCallTargets", []):
-                definitions = call["dynamicDefinitions"]
-                if definitions:
-                    key = (entry["providerDigest"], call["targetAddress"])
-                    successors[key] = dict(provider, symbol=definitions[0]["name"],
-                                           dynamicDefinitions=definitions)
-        report["providerSuccessorEdges"] = provider_entry_edges(
-            list(successors.values()), {row["symbol"] for row in successors.values()})
+        report["providerSuccessorEdges"] = provider_successor_edges(
+            report["providerReadback"], report["providerEntryEdges"])
     atomic_json(args.output, report)
     print(f"FENCE_CALLSITE_JOIN={args.output}")
 
