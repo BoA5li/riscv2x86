@@ -6,7 +6,7 @@ from pathlib import Path
 
 from audit_fence_access_scope import mapped_read_evidence
 from join_fence_callsite_evidence import provider_entry_edges, provider_successor_edges
-from observe_fence_write_objects import IMAGES, LIBC, LOADER, QEMU, SITES, digest
+from observe_fence_write_objects import IMAGES, LIBC, LOADER, QEMU, SITES, SUCCESSOR_SITES, digest
 from riscv2x86_py.native_elf_runtime import parse
 from riscv2x86_py.requirement_staging import atomic_json
 from riscv2x86_py.program_machine_transfers import executable_window
@@ -29,9 +29,12 @@ def object_range(elf, start, width):
 
 def verify_samples(observation):
     sites = observation["sites"]
-    if set(sites) != {hex(site) for site in SITES}:
+    expected = dict(SITES)
+    if set(sites) & {hex(site) for site in SUCCESSOR_SITES}:
+        expected.update(SUCCESSOR_SITES)
+    if set(sites) != {hex(site) for site in expected}:
         raise ValueError("observation does not cover the indexed debugger sites")
-    for site, (_, kind) in SITES.items():
+    for site, (_, kind) in expected.items():
         row = sites[hex(site)]
         counts = [sample["count"] for sample in row["samples"]]
         if (row["kind"] != kind or type(row["hits"]) is not int or row["hits"] < 0
@@ -134,7 +137,7 @@ def callback_successors(raw, providers, entries):
     return result
 
 
-def project_successor_footprints(targets, successors):
+def project_successor_footprints(targets, successors, observations=None):
     """Anchor modeled callee stack ranges to observed callback-entry coordinates."""
     projections = []
     for target in targets:
@@ -154,27 +157,44 @@ def project_successor_footprints(targets, successors):
             successor_entry = successor["targetEntry"] or successor["internalEntryDiagnostics"] or {}
             diagnostics = successor_entry.get("conditionalEcallReturnDiagnostics", {})
             footprints = diagnostics.get("controlFlow", {}).get("diagnosticMemoryFootprints", [])
-            base = buffer["currentSp"] + delta if type(delta) is int else None
-            ranges = []
-            for row in footprints:
-                interval = row["entrySpRelativeRange"]
-                projected = [base + value for value in interval] if base is not None and interval else None
-                if projected and not 0 <= projected[0] < projected[1] <= 2**64:
-                    projected = None
+            samples = (observations or {}).get(hex(address), {}).get("samples", [])
+            matching = [sample for sample in samples
+                        if sample["streamAddress"] == buffer["streamAddress"]
+                        and sample["mainReturnObserved"] is buffer["mainReturnObserved"]]
+            # Only associate an observed call with an unambiguous callback snapshot.
+            # The dispatch itself must have been observed exactly once.
+            if len(targets) != 1 or target["count"] != 1:
+                matching = []
+            for sample in matching or [None]:
+                base = (sample["callSp"] if sample is not None else
+                        buffer["currentSp"] + delta if type(delta) is int else None)
                 observed = buffer["guestRange"]
-                disjoint = (projected[1] <= observed[0] or observed[1] <= projected[0]
-                            if projected is not None and observed[0] < observed[1] else None)
-                ranges.append({**row, "projectedGuestRange": projected,
-                               "disjointFromObservedFlushInput": disjoint})
-            projections.append({
-                "callbackSite": target["site"], "callAddress": address,
-                "targetAddress": successor["targetAddress"],
-                "observedCallbackEntrySp": buffer["currentSp"],
-                "modeledCallSpOffset": delta, "conditionalCalleeEntrySp": base,
-                "observedFlushInput": buffer["guestRange"], "memoryOperations": ranges,
-                "successorCallObserved": False, "effectsProved": False,
-                "scope": "conditional-projection-from-observed-callback-entry",
-            })
+                ranges = []
+                for row in footprints:
+                    interval = row["entrySpRelativeRange"]
+                    projected = [base + value for value in interval] if base is not None and interval else None
+                    if projected and not 0 <= projected[0] < projected[1] <= 2**64:
+                        projected = None
+                    disjoint = (projected[1] <= observed[0] or observed[1] <= projected[0]
+                                if projected is not None and observed[0] < observed[1] else None)
+                    ranges.append({**row, "projectedGuestRange": projected,
+                                   "disjointFromObservedFlushInput": disjoint})
+                observed_args_within = None
+                if sample is not None:
+                    data, length = sample["dataAddress"], sample["length"]
+                    observed_args_within = length >= 0 and observed[0] <= data <= data + length <= observed[1]
+                projections.append({
+                    "callbackSite": target["site"], "callAddress": address,
+                    "targetAddress": successor["targetAddress"],
+                    "observedCallbackEntrySp": buffer["currentSp"],
+                    "modeledCallSpOffset": delta, "conditionalCalleeEntrySp": base,
+                    "observedCallArguments": sample,
+                    "observedCallInputWithinFlushInput": observed_args_within,
+                    "observedFlushInput": observed, "memoryOperations": ranges,
+                    "successorCallObserved": sample is not None, "effectsProved": False,
+                    "scope": ("conditional-footprints-from-observed-successor-call" if sample is not None
+                              else "conditional-projection-from-observed-callback-entry"),
+                })
     return projections
 
 
@@ -251,8 +271,12 @@ def audit(report_path, executable, provider, decode_successors=False):
         "flushObjects": flush, "callbackTargets": targets,
         "stdoutBufferLifecycle": lifecycle,
         "directCallbackSuccessors": successors,
+        "successorCallObservations": {
+            hex(address): sites[hex(address)]
+            for address in SUCCESSOR_SITES if hex(address) in sites
+        },
         "successorFootprintProjections": (
-            project_successor_footprints(targets, successors) if successors is not None else None
+            project_successor_footprints(targets, successors, sites) if successors is not None else None
         ),
         "effectsProved": False, "unobservedPathsExcluded": False, "semanticApproval": False,
     }

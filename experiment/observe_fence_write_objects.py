@@ -27,6 +27,12 @@ SITES = {
     0x5b722: ("8297", "seek-callback"),
 }
 
+# Direct-call sites in the same byte-pinned libc observation profile.
+SUCCESSOR_SITES = {
+    0x5bef4: ("eff0131c", "write-successor"),
+    0x5bf24: ("eff0d321", "write-successor"),
+}
+
 GDB_BODY = '''
 import collections
 import gdb
@@ -122,6 +128,10 @@ class Monitor(gdb.Breakpoint):
         elif kind == "flush":
             row = dict(streamFromLibc=reg("a0") - bias,
                        dataFromLibc=reg("a1") - bias, **buffer_observation())
+        elif kind == "write-successor":
+            row = dict(callSp=reg("sp"), fd=reg("a0"), dataAddress=reg("a1"),
+                       length=reg("a2"), streamAddress=reg("s2"),
+                       mainReturnObserved=main_return_observed)
         else:
             row = dict(targetFromLibc=(reg("a5") & ~1) - bias)
             if kind == "write-callback":
@@ -172,7 +182,7 @@ def digest(path):
     return sha256(path.read_bytes()).hexdigest()
 
 
-def collect(elf, sysroot, qemu, gdb, port, output, timeout, trace_buffer=False):
+def collect(elf, sysroot, qemu, gdb, port, output, timeout, trace_buffer=False, trace_successors=False):
     images = {"elf": elf, "qemu": qemu, "libc": sysroot / "lib/libc.so.6",
               "loader": sysroot / "lib/ld-linux-riscv64-lp64d.so.1"}
     identities = {name: digest(path) for name, path in images.items()}
@@ -187,10 +197,13 @@ def collect(elf, sysroot, qemu, gdb, port, output, timeout, trace_buffer=False):
     }
     allocation_entry = next(iter(allocation_entries)) if len(allocation_entries) == 1 else None
     output.mkdir(parents=True, exist_ok=False)
+    sites = dict(SITES)
+    if trace_successors:
+        sites.update(SUCCESSOR_SITES)
     commands = output / "observe.gdb"
     commands.write_text(
         f"set pagination off\nset confirm off\nset sysroot {sysroot}\n"
-        f"target remote 127.0.0.1:{port}\npython\nsites = {SITES!r}\n"
+        f"target remote 127.0.0.1:{port}\npython\nsites = {sites!r}\n"
         f"trace_buffer = {trace_buffer!r}\nallocation_entry = {allocation_entry!r}\n" + GDB_BODY + "\nend\n", encoding="utf-8")
     qemu_argv = [str(qemu), "-L", str(sysroot), "-E", "LD_BIND_NOW=1",
                  "-g", str(port), str(elf)]
@@ -240,12 +253,13 @@ def main():
     parser.add_argument("--port", type=int, default=12357)
     parser.add_argument("--timeout", type=int, default=60)
     parser.add_argument("--trace-buffer", action="store_true")
+    parser.add_argument("--trace-successors", action="store_true")
     args = parser.parse_args()
     gdb = shutil.which(args.gdb)
     if gdb is None or not 1 <= args.port <= 65535 or args.timeout <= 0:
         parser.error("expected an available debugger, valid port and positive timeout")
     report = collect(args.elf.resolve(), args.sysroot.resolve(), args.qemu.resolve(),
-                     gdb, args.port, args.output.resolve(), args.timeout, args.trace_buffer)
+                     gdb, args.port, args.output.resolve(), args.timeout, args.trace_buffer, args.trace_successors)
     print(f"FENCE_WRITE_OBJECTS_REPORT={report}")
 
 
