@@ -275,6 +275,8 @@ def provider_entry_edges(providers, symbols):
             region = effective_region(facts)
             definitions = {(item["value"], item["size"]) for item in row["dynamicDefinitions"]}
             elf = parse(raw, include_mappings=True)
+            extension = extension_readback(raw, elf, facts, region)
+            evidence = region.get("machineRegionEvidence")
             result["regionReadback"] = {
                 "dynamicDefinitions": [
                     {"address": address, "byteSize": size,
@@ -293,14 +295,28 @@ def provider_entry_edges(providers, symbols):
                     "address": region["virtualAddress"], "byteSize": region["byteSize"],
                     "linearByteDecodeComplete": region["linearByteDecodeComplete"],
                 },
-                "machineRegionEvidence": region.get("machineRegionEvidence"),
-                "extensionReadback": extension_readback(raw, elf, facts, region),
+                "machineRegionEvidence": evidence,
+                "extensionReadback": extension,
             }
             if not region["linearByteDecodeComplete"]:
                 raise ValueError("provider region incomplete")
-            if (region["virtualAddress"], region["byteSize"]) not in definitions:
-                raise ValueError("decoder region does not match observed dynamic symbol extent")
             dynamic = elf["dynamicSymbols"]
+            declared = facts["virtualAddress"], facts["byteSize"]
+            current_definitions = {(item["value"], item["size"]) for item in dynamic
+                                   if item["defined"] and item["type"] == 2 and item["name"] == name}
+            if declared not in definitions & current_definitions:
+                raise ValueError("declared decoder region does not match verified dynamic symbol extent")
+            selected = region["virtualAddress"], region["byteSize"]
+            expanded = selected != declared
+            if expanded:
+                declared_range = [declared[0], sum(declared)]
+                selected_range = [selected[0], sum(selected)]
+                if (not extension or extension["status"] != "bytes-replayed"
+                        or not evidence or evidence.get("imageDigest") != row["actualDigest"]
+                        or evidence.get("declaredRange") != declared_range
+                        or evidence.get("machineRange") != selected_range
+                        or evidence.get("allRetainedNormalEdgesBoundedOrExplicitCallExits") is not True):
+                    raise ValueError("expanded decoder region lacks replayed bytes or bounded control flow")
             calls = [op for op in region["controlOperations"]
                      if op["opcode"] == "CALL" and op["inputs"] and op["inputs"][0]["space"] == "ram"]
             target_entries = []
@@ -317,7 +333,12 @@ def provider_entry_edges(providers, symbols):
             reachable = set(control["reachableInstructionAddresses"])
             indirect = [op for op in region["controlOperations"]
                         if op["opcode"] in {"CALLIND", "BRANCHIND"}]
-            result.update(status="decoded-entry-transfers",
+            result.update(status=("decoded-expanded-entry-transfers" if expanded
+                                  else "decoded-entry-transfers"),
+                          reachableMemoryOperations=[
+                              op for op in region["memoryOperations"]
+                              if op["instructionAddress"] in reachable
+                          ],
                           controlFrontier={
                               "scope": "decoded-entry-normal-flow-with-unresolved-edges",
                               "normalControlFlowClosed": control["normalControlFlowClosed"],

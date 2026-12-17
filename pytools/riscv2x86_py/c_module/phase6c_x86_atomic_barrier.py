@@ -265,6 +265,10 @@ def derive_x86_barrier_constraints(source_model: SourceSemanticModel, candidate_
                 "reason": "ordinary-wb-fence-contract-unproved",
                 "requiredDeployment": domain,
                 "deploymentDeclared": domain in target_environment.available_features,
+                "requiredPairs": json.dumps(required_pairs),
+                "pairsCoveredByTargetOrderUnderDeployment": json.dumps([
+                    pair for pair in required_pairs if pair in guaranteed_pairs
+                ]),
                 "uncoveredPairs": json.dumps([pair for pair in required_pairs if pair not in guaranteed_pairs]),
             })
         contract = X86BarrierContract(True, False, barrier.ordering, barrier.scope,
