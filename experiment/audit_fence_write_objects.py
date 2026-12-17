@@ -1,0 +1,129 @@
+"""Replay Phase408 observations against the actual ELF and provider bytes."""
+import argparse
+import json
+from pathlib import Path
+
+from audit_fence_access_scope import mapped_read_evidence
+from join_fence_callsite_evidence import provider_entry_edges
+from observe_fence_write_objects import IMAGES, LIBC, LOADER, QEMU, SITES, digest
+from riscv2x86_py.native_elf_runtime import parse
+from riscv2x86_py.requirement_staging import atomic_json
+
+
+def object_range(elf, start, width):
+    mapped = mapped_read_evidence(elf, start, width)
+    symbols = elf["staticSymbols"] + elf["dynamicSymbols"]
+    return {
+        "range": [start, start + width],
+        "loadSegments": mapped["loadSegments"],
+        "sections": [row["name"] for row in mapped["sections"]],
+        "coveringSymbols": sorted({row["name"] for row in symbols
+                                   if row["defined"] and row["size"] > 0
+                                   and row["value"] <= start
+                                   and start + width <= row["value"] + row["size"]}),
+    }
+
+
+def verify_samples(observation):
+    sites = observation["sites"]
+    if set(sites) != {hex(site) for site in SITES}:
+        raise ValueError("observation does not cover the indexed debugger sites")
+    for site, (_, kind) in SITES.items():
+        row = sites[hex(site)]
+        counts = [sample["count"] for sample in row["samples"]]
+        if (row["kind"] != kind or type(row["hits"]) is not int or row["hits"] < 0
+                or any(type(count) is not int or count <= 0 for count in counts)
+                or sum(counts) != row["hits"]):
+            raise ValueError("inconsistent debugger sample counts")
+    return sites
+
+
+def decimal_ranges(samples):
+    results = []
+    for sample in samples:
+        end, span = sample["endFromSp"], sample["frameSpan"]
+        if end - span != sample["endFromFrameBase"]:
+            raise ValueError("inconsistent debugger stack coordinates")
+        results.append({
+            "count": sample["count"], "radix": sample["radix"],
+            "frameSpan": span, "observedBufferEndFromSp": end,
+            "decimalWriteRangeFromSp": [end - 20, end] if sample["radix"] == 10 else None,
+            "withinObservedFrame": sample["radix"] == 10 and 20 <= end <= span,
+        })
+    return results
+
+
+def audit(report_path, executable, provider):
+    report = json.loads(report_path.read_bytes())
+    identities = report["artifactDigests"]
+    image, library = digest(executable), digest(provider)
+    if (report["schemaVersion"] != "riscv2x86.fence-write-object-observation.v1"
+            or report["observationScope"] != "one-recorded-debugger-run"
+            or report["semanticApproval"] is not False
+            or report["effectsProved"] is not False
+            or identities != {"elf": image, "libc": library, "qemu": QEMU, "loader": LOADER}
+            or image not in IMAGES or library != LIBC):
+        raise ValueError("observation does not match the supplied artifacts and profile")
+
+    log = report_path.with_name("gdb.log")
+    if (digest(log) != report["debuggerLogDigest"]
+            or digest(report_path.with_name("observe.gdb")) != report["debuggerScriptDigest"]):
+        raise ValueError("debugger evidence digest mismatch")
+    prefix = "FENCE_WRITE_OBJECTS="
+    summaries = [json.loads(line[len(prefix):])
+                 for line in log.read_text(errors="replace").splitlines() if line.startswith(prefix)]
+    observation = report["observation"]
+    if summaries != [observation]:
+        raise ValueError("observation differs from original debugger summary")
+    sites = verify_samples(observation)
+    elf = parse(provider.read_bytes(), include_mappings=True)
+    flush = []
+    for sample in sites["0x5b684"]["samples"]:
+        stream = object_range(elf, sample["streamFromLibc"], 1)
+        data = (object_range(elf, sample["dataFromLibc"], sample["length"])
+                if sample["length"] > 0 else None)
+        flush.append({"streamPointer": stream, "flushInput": data,
+                      "length": sample["length"], "count": sample["count"]})
+
+    targets = []
+    for site in ("0x5b6d2", "0x5b722"):
+        for sample in sites[site]["samples"]:
+            address = sample["targetFromLibc"]
+            symbols = [row for row in elf["dynamicSymbols"]
+                       if row["defined"] and row["type"] == 2 and row["size"] > 0
+                       and row["value"] == address]
+            target = {"site": site, "target": address, "count": sample["count"],
+                      "symbolDefinitions": sorted({row["name"] for row in symbols}),
+                      "entry": None, "effectsProved": False}
+            names = {row["name"] for row in symbols}
+            if len(names) == 1:
+                name, = names
+                target["entry"], = provider_entry_edges([{
+                    "status": "observed-provider-bytes-verified", "symbol": name,
+                    "providerPath": str(provider), "actualDigest": "sha256:" + library,
+                    "dynamicDefinitions": symbols,
+                }], {name})
+            targets.append(target)
+    return {
+        "schemaVersion": "riscv2x86.fence-write-object-readback.v1",
+        "executableDigest": image, "providerDigest": library,
+        "observationReportDigest": digest(report_path),
+        "decimalRanges": decimal_ranges(sites["0x3f23a"]["samples"]),
+        "alternatePathHits": sites["0x3f282"]["hits"],
+        "flushObjects": flush, "callbackTargets": targets,
+        "effectsProved": False, "unobservedPathsExcluded": False, "semanticApproval": False,
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("observation", "elf", "provider", "output"):
+        parser.add_argument(f"--{name}", type=Path, required=True)
+    args = parser.parse_args()
+    result = audit(args.observation, args.elf, args.provider)
+    atomic_json(args.output, result)
+    print(f"FENCE_WRITE_OBJECT_READBACK={args.output}")
+
+
+if __name__ == "__main__":
+    main()
