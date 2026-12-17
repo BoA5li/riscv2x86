@@ -179,6 +179,7 @@ def collect(raw, previous, translated, caller, subject, binding_limit=0, *, sour
         **({"writeReadAudit": write_read_audit(
             calls, bindings, observer_evidence, access_provenance,
             memory_rows(body, {"STORE"}, before=fence), memory_rows(body, {"LOAD"}, after=fence)),
+            "subjectWriteFootprint": subject_write_footprint(body, access_provenance),
             "callScopeEvidence": call_scope_evidence(
                 elf, body["virtualAddress"], calls, observer_evidence),
             "sourceDigest": finding["sourceDigest"],
@@ -187,6 +188,20 @@ def collect(raw, previous, translated, caller, subject, binding_limit=0, *, sour
 
 
 
+
+
+def subject_write_footprint(body, provenance):
+    """Replay a straight-line subject and account for every decoded store."""
+    decoded = memory_rows(body, {"STORE"})
+    stores = [row for row in provenance or () if row["opcode"] == "STORE"]
+    keys = lambda rows: {(row["address"], row["pcodeIndex"], row["widthBytes"]) for row in rows}
+    complete = (provenance is not None and len(decoded) == len(stores)
+                and keys(decoded) == keys(stores)
+                and all(row["baseKind"] == "entry-stack"
+                        and row["offsetBytes"] < row["offsetBytes"] + row["widthBytes"] <= 0
+                        for row in stores))
+    return {"scope": "straight-line-normal-return",
+            "stackOnlyWriteFootprint": complete, "stores": stores}
 
 def call_scope_evidence(elf, subject_address, expected_sites, observer):
     """Record ELF entry exposure and prefix coverage without assuming closure."""
@@ -444,6 +459,42 @@ def guard_slot_evidence(observer):
         "failureEdgeExcluded": False,
     }
 
+
+def guard_call_effects(current, guard, bound_calls):
+    """Narrow guard obligations without assuming external calls preserve memory."""
+    footprint = current["subjectWriteFootprint"]
+    sites = {row["callAddress"]: row.get("callStackPointer", {})
+             for row in current["conditionalCallerObjectBindings"]}
+    external = {row["instructionAddress"]: row for row in bound_calls}
+    local = []
+    pending = []
+    if guard["status"] != "conditional-guard-save-reload-chain":
+        return {"conditionalLocalCallCount": 0, "conditionalLocalCalls": [], "pendingCalls": [],
+                "guardEffectClassificationComplete": False}
+    slot = guard["guardSave"]
+    start = slot["address"]["entryStackOffset"]
+    stop = start + slot["widthBytes"]
+    for address in guard["interveningCallAddresses"]:
+        stack = sites.get(address, {})
+        if footprint["stackOnlyWriteFootprint"] and stack.get("kind") == "caller-stack":
+            entry = stack["entryStackOffset"]
+            ranges = [[entry + row["offsetBytes"], entry + row["offsetBytes"] + row["widthBytes"]]
+                      for row in footprint["stores"]]
+            if all(end <= start or begin >= stop for begin, end in ranges):
+                local.append({"instructionAddress": address, "callerStackWriteRanges": ranges})
+                continue
+        call = external.get(address, {})
+        pending.append({"instructionAddress": address,
+                        "symbol": call.get("symbol"), "providerDigest": call.get("providerDigest"),
+                        "reason": ("provider-write-footprint-unproved" if call.get("providerBindingVerified")
+                                   else "call-write-footprint-unproved")})
+    return {
+        "conditionalLocalCallCount": len(local), "conditionalLocalCalls": local,
+        "pendingCalls": pending, "guardEffectClassificationComplete": True,
+        "conditions": ["prior-normal-ABI-returns", "stack-storage-disjoint-from-loaded-ELF-data"],
+        "guardValueStabilityProved": False, "failureEdgeExcluded": False,
+    }
+
 def writeback_prerequisites(raw, current, build, ranges, loader):
     """Reconcile prior observations with this replay, without accepting approval flags."""
     from audit_fence_call_evidence import machine_region, startup_evidence
@@ -482,12 +533,14 @@ def writeback_prerequisites(raw, current, build, ranges, loader):
         if matching:
             definitions.append(dict(row, dynamicDefinitions=matching))
     edges = provider_entry_edges(definitions, {symbol for symbol, _, _ in bound})
+    guard = guard_slot_evidence(current["callerObserverCandidates"])
     return {
         "executableDigest": current["executableDigest"],
         "sourceDigest": current["sourceDigest"],
         "sourceAndStackEvidenceReplayed": True,
         "startupEvidence": startup,
-        "guardSlotEvidence": guard_slot_evidence(current["callerObserverCandidates"]),
+        "guardSlotEvidence": guard,
+        "guardCallEffects": guard_call_effects(current, guard, bound_calls),
         "providerEntryEdges": edges,
         "pendingCallEffects": [{
             "instructionAddress": row["instructionAddress"],
