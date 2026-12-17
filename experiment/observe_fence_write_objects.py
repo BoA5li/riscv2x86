@@ -1,0 +1,164 @@
+"""Collect bounded write-object observations on the audited RV64 deployment."""
+import argparse
+from hashlib import sha256
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import time
+
+from riscv2x86_py.requirement_staging import atomic_json
+
+
+# Offsets and bytes belong to this exact observation profile, not proof rules.
+LIBC = "134340774d664eccb46f1c95605368c5ab5f12951bb4bcbb6750c96e69ac7c77"
+LOADER = "1bd7b4ce019af9fdf60378cc6718179d3e8cc8b3243398da1d764668636cc0e4"
+QEMU = "6aa26c96191181f3a8aec8bf6847e9c9663b488095a637b0cfbee82004fe0a6a"
+IMAGES = {
+    "4b1a2f459896bb3cb295c7920d97cf80d3d58f1415f9066fc27d7128f4716007",
+    "eb0e48ba60b454f0d3aaf0010e3b95cc4801bba2b40bdb78950a1c75620f9cf8",
+}
+SITES = {
+    0x3f23a: ("efd06f8d", "decimal"),
+    0x3f282: ("efd0af9e", "alternate"),
+    0x5b684: ("3971", "flush"),
+    0x5b6d2: ("8297", "write-callback"),
+    0x5b722: ("8297", "seek-callback"),
+}
+
+GDB_BODY = '''
+import collections
+import gdb
+import json
+
+def reg(name):
+    return int(gdb.parse_and_eval("$" + name))
+
+def read(address, size):
+    return bytes(gdb.selected_inferior().read_memory(address, size))
+
+class Monitor(gdb.Breakpoint):
+    def __init__(self, site, kind):
+        super().__init__("*%#x" % (bias + site), internal=True)
+        self.site, self.kind = hex(site), kind
+
+    def stop(self):
+        hits[self.site] += 1
+        kind = self.kind
+        if kind == "decimal":
+            # Address geometry only. No buffer contents or guard values.
+            row = dict(radix=reg("a2"), endFromSp=reg("a1") - reg("sp"),
+                       endFromFrameBase=reg("a1") - reg("s0"),
+                       frameSpan=reg("s0") - reg("sp"))
+        elif kind == "alternate":
+            row = dict(destinationFromSp=reg("a0") - reg("sp"),
+                       destinationFromFrameBase=reg("a0") - reg("s0"))
+        elif kind == "flush":
+            row = dict(streamFromLibc=reg("a0") - bias,
+                       dataFromLibc=reg("a1") - bias, length=reg("a2"))
+        else:
+            row = dict(targetFromLibc=(reg("a5") & ~1) - bias)
+        rows[self.site][tuple(sorted(row.items()))] += 1
+        return False
+
+gdb.Breakpoint("*0x10550", temporary=True, internal=True)
+gdb.execute("continue")
+if reg("pc") != 0x10550:
+    raise gdb.GdbError("expected stop at audited main")
+printf = int.from_bytes(read(0x12020, 8), "little")
+bias = printf - 0x44b24
+if bias <= 0 or bias % 4096 or read(printf, 4) != bytes.fromhex("1d712ef4"):
+    raise gdb.GdbError("unexpected resolved printf entry")
+hits = {hex(site): 0 for site in sites}
+rows = collections.defaultdict(collections.Counter)
+for site, (encoding, kind) in sites.items():
+    if read(bias + site, len(bytes.fromhex(encoding))) != bytes.fromhex(encoding):
+        raise gdb.GdbError("audited instruction mismatch at %#x" % site)
+    Monitor(site, kind)
+gdb.execute("continue")
+print("FENCE_WRITE_OBJECTS=" + json.dumps({
+    "libcBias": bias,
+    "sites": {hex(site): {"kind": kind, "hits": hits[hex(site)],
+                         "samples": [dict(dict(row), count=count)
+                                     for row, count in rows[hex(site)].items()]}
+              for site, (_, kind) in sites.items()}
+}, sort_keys=True))
+'''
+
+
+def digest(path):
+    return sha256(path.read_bytes()).hexdigest()
+
+
+def collect(elf, sysroot, qemu, gdb, port, output, timeout):
+    images = {"elf": elf, "qemu": qemu, "libc": sysroot / "lib/libc.so.6",
+              "loader": sysroot / "lib/ld-linux-riscv64-lp64d.so.1"}
+    identities = {name: digest(path) for name, path in images.items()}
+    if (identities["elf"] not in IMAGES or identities["qemu"] != QEMU
+            or identities["libc"] != LIBC or identities["loader"] != LOADER):
+        raise ValueError("artifacts do not match the audited observation profile")
+
+    output.mkdir(parents=True, exist_ok=False)
+    commands = output / "observe.gdb"
+    commands.write_text(
+        f"set pagination off\nset confirm off\nset sysroot {sysroot}\n"
+        f"target remote 127.0.0.1:{port}\npython\nsites = {SITES!r}\n"
+        + GDB_BODY + "\nend\n", encoding="utf-8")
+    qemu_argv = [str(qemu), "-L", str(sysroot), "-E", "LD_BIND_NOW=1",
+                 "-g", str(port), str(elf)]
+    gdb_argv = [gdb, "-q", "-nx", "-batch", "-x", str(commands), str(elf)]
+    environment = {"LC_ALL": "C", "PATH": "/usr/bin:/bin"}
+    log = output / "gdb.log"
+    with (output / "stdout.log").open("wb") as stdout, (output / "qemu.log").open("wb") as stderr:
+        process = subprocess.Popen(qemu_argv, stdin=subprocess.DEVNULL, stdout=stdout,
+                                   stderr=stderr, env=environment)
+        try:
+            time.sleep(0.5)
+            if process.poll() is not None:
+                raise ValueError("QEMU exited before debugger attachment")
+            with log.open("wb") as stream:
+                subprocess.run(gdb_argv, stdout=stream, stderr=subprocess.STDOUT,
+                               env=environment, timeout=timeout, check=True)
+            if process.wait(timeout=timeout) != 0:
+                raise ValueError("QEMU did not exit successfully")
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+    if identities != {name: digest(path) for name, path in images.items()}:
+        raise ValueError("observed artifacts changed during execution")
+    prefix = "FENCE_WRITE_OBJECTS="
+    lines = [line[len(prefix):] for line in log.read_text(errors="replace").splitlines()
+             if line.startswith(prefix)]
+    if len(lines) != 1:
+        raise ValueError("expected exactly one completed debugger summary")
+    report = output / "write-objects.json"
+    atomic_json(report, {
+        "schemaVersion": "riscv2x86.fence-write-object-observation.v1",
+        "artifactDigests": identities, "qemuCommand": qemu_argv, "gdbCommand": gdb_argv,
+        "debuggerScriptDigest": digest(commands), "debuggerLogDigest": digest(log),
+        "observationScope": "one-recorded-debugger-run",
+        "observation": json.loads(lines[0]),
+        "unobservedPathsExcluded": False, "effectsProved": False, "semanticApproval": False,
+    })
+    return report
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for key in ("elf", "sysroot", "qemu", "output"):
+        parser.add_argument(f"--{key}", type=Path, required=True)
+    parser.add_argument("--gdb", default="gdb-multiarch")
+    parser.add_argument("--port", type=int, default=12357)
+    parser.add_argument("--timeout", type=int, default=60)
+    args = parser.parse_args()
+    gdb = shutil.which(args.gdb)
+    if gdb is None or not 1 <= args.port <= 65535 or args.timeout <= 0:
+        parser.error("expected an available debugger, valid port and positive timeout")
+    report = collect(args.elf.resolve(), args.sysroot.resolve(), args.qemu.resolve(),
+                     gdb, args.port, args.output.resolve(), args.timeout)
+    print(f"FENCE_WRITE_OBJECTS_REPORT={report}")
+
+
+if __name__ == "__main__":
+    main()
