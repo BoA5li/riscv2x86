@@ -1,13 +1,16 @@
 """Replay Phase408 observations against the actual ELF and provider bytes."""
 import argparse
+from hashlib import sha256
 import json
 from pathlib import Path
 
 from audit_fence_access_scope import mapped_read_evidence
-from join_fence_callsite_evidence import provider_entry_edges
+from join_fence_callsite_evidence import provider_entry_edges, provider_successor_edges
 from observe_fence_write_objects import IMAGES, LIBC, LOADER, QEMU, SITES, digest
 from riscv2x86_py.native_elf_runtime import parse
 from riscv2x86_py.requirement_staging import atomic_json
+from riscv2x86_py.program_machine_transfers import executable_window
+from riscv2x86_py.program_machine_inventory import mapped_entry_diagnostics
 
 
 def object_range(elf, start, width):
@@ -97,7 +100,41 @@ def runtime_buffer(sample, bias, lifecycle=None):
     }
 
 
-def audit(report_path, executable, provider):
+def callback_successors(raw, providers, entries):
+    decoded = provider_successor_edges(providers, entries)
+    by_name = {(entry["providerDigest"], entry["symbol"]): entry for entry in decoded}
+    result = []
+    internal_entries = {}
+    for entry in entries:
+        for call in entry.get("directCallTargets", []):
+            address = call["targetAddress"]
+            definitions = call["dynamicDefinitions"]
+            resolved = by_name.get((entry["providerDigest"], definitions[0]["name"])) if definitions else None
+            if resolved and resolved.get("entryAddress") != address:
+                resolved = None
+            if not definitions and address not in internal_entries:
+                try:
+                    internal_entries[address] = mapped_entry_diagnostics(raw, address)
+                except ValueError as exc:
+                    internal_entries[address] = {"status": "internal-entry-unresolved",
+                                                 "detail": str(exc), "effectsProved": False}
+            window = executable_window(raw, address)
+            result.append({
+                "providerDigest": entry["providerDigest"],
+                "caller": entry["symbol"],
+                "callAddress": call["callAddress"],
+                "targetAddress": address,
+                "dynamicDefinitions": definitions,
+                "targetEntry": resolved,
+                "internalEntryDiagnostics": internal_entries.get(address),
+                "executableBytePrefixHex": window.hex() if window else None,
+                "functionExtentVerified": False,
+                "effectsProved": False,
+            })
+    return result
+
+
+def audit(report_path, executable, provider, decode_successors=False):
     report = json.loads(report_path.read_bytes())
     identities = report["artifactDigests"]
     image, library = digest(executable), digest(provider)
@@ -120,7 +157,10 @@ def audit(report_path, executable, provider):
     if summaries != [observation]:
         raise ValueError("observation differs from original debugger summary")
     sites = verify_samples(observation)
-    elf = parse(provider.read_bytes(), include_mappings=True)
+    raw = provider.read_bytes()
+    if sha256(raw).hexdigest() != library:
+        raise ValueError("provider changed before readback")
+    elf = parse(raw, include_mappings=True)
     bias = observation["libcBias"]
     lifecycle = observation.get("stdoutBufferLifecycle")
     flush = []
@@ -133,6 +173,8 @@ def audit(report_path, executable, provider):
                       "runtimeBuffer": runtime_buffer(sample, bias, lifecycle)})
 
     targets = []
+    provider_rows = {}
+    entries = {}
     for site in ("0x5b6d2", "0x5b722"):
         for sample in sites[site]["samples"]:
             address = sample["targetFromLibc"]
@@ -146,11 +188,14 @@ def audit(report_path, executable, provider):
             names = {row["name"] for row in symbols}
             if len(names) == 1:
                 name, = names
-                target["entry"], = provider_entry_edges([{
-                    "status": "observed-provider-bytes-verified", "symbol": name,
-                    "providerPath": str(provider), "actualDigest": "sha256:" + library,
-                    "dynamicDefinitions": symbols,
-                }], {name})
+                if address not in entries:
+                    provider_rows[address] = {
+                        "status": "observed-provider-bytes-verified", "symbol": name,
+                        "providerPath": str(provider), "actualDigest": "sha256:" + library,
+                        "dynamicDefinitions": symbols,
+                    }
+                    entries[address], = provider_entry_edges([provider_rows[address]], {name})
+                target["entry"] = entries[address]
             targets.append(target)
     return {
         "schemaVersion": "riscv2x86.fence-write-object-readback.v1",
@@ -160,6 +205,10 @@ def audit(report_path, executable, provider):
         "alternatePathHits": sites["0x3f282"]["hits"],
         "flushObjects": flush, "callbackTargets": targets,
         "stdoutBufferLifecycle": lifecycle,
+        "directCallbackSuccessors": (
+            callback_successors(raw, provider_rows.values(), entries.values())
+            if decode_successors else None
+        ),
         "effectsProved": False, "unobservedPathsExcluded": False, "semanticApproval": False,
     }
 
@@ -168,8 +217,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("observation", "elf", "provider", "output"):
         parser.add_argument(f"--{name}", type=Path, required=True)
+    parser.add_argument("--decode-successors", action="store_true")
     args = parser.parse_args()
-    result = audit(args.observation, args.elf, args.provider)
+    result = audit(args.observation, args.elf, args.provider, args.decode_successors)
     atomic_json(args.output, result)
     print(f"FENCE_WRITE_OBJECT_READBACK={args.output}")
 

@@ -106,26 +106,9 @@ def _extent_evidence(raw, elf, selected, address, code):
 
 
 
-@measured('program_machine_inventory.derive')
-def _derive_declared_region(raw, symbol=None, *, subject=None, _code_end=None):
+def _decode_region(code, address, machine):
     import pypcode
-    elf, address, code = function_region(raw, symbol, subject=subject)
-    selected = _select_symbol(raw, elf, symbol, subject)
-    if elf['machine'] == 243 and address % 2:
-        raise ValueError('MACHINE_INVENTORY_INSTRUCTION_ALIGNMENT_REQUIRED')
-    declared_code = code
-    if _code_end is not None:
-        from .program_machine_image import produce
-        image = produce(raw)
-        mapping = image.mapping(address, _code_end - address, execute=True)
-        barriers = [r['value'] for r in elf['staticSymbols'] + elf['dynamicSymbols']
-                    if r['defined'] and r['type'] in (2, 10) and r['value'] > address]
-        if (mapping is None or _code_end <= address + len(code) or _code_end - address > MAX_BYTES
-                or any(value < _code_end for value in barriers)):
-            raise ValueError('MACHINE_REGION_MAPPED_PREFIX_REQUIRED')
-        start = mapping['fileOffset']
-        code = raw[start:start + _code_end - address]
-    ctx = pypcode.Context(LANGUAGES[elf['machine']])
+    ctx = pypcode.Context(LANGUAGES[machine])
     def var(v):
         return {'space': v.space.name, 'offset': v.offset, 'size': v.size,
                 'registerName': v.getRegisterName() if v.space.name == 'register' else None}
@@ -135,7 +118,7 @@ def _derive_declared_region(raw, symbol=None, *, subject=None, _code_end=None):
         # most 15 bytes and RV64GC instructions at most 4. A bounded window
         # avoids copying the entire remaining function for every instruction.
         window = code[cursor:cursor + 16]
-        if elf['machine'] == 243:
+        if machine == 243:
             needed = _rv_instruction_bytes(window)
             if needed is not None and len(window) < needed:
                 gaps.append({'reasonCode': 'MACHINE_DECLARED_RANGE_TRUNCATES_INSTRUCTION',
@@ -153,7 +136,7 @@ def _derive_declared_region(raw, symbol=None, *, subject=None, _code_end=None):
         marks = [op for op in ops if op.opcode.name == 'IMARK']
         if (len(marks) != 1 or len(marks[0].inputs) != 1
                 or marks[0].inputs[0].offset != address + cursor
-                or not 0 < marks[0].inputs[0].size <= min(len(window), 15 if elf['machine'] == 62 else 4)):
+                or not 0 < marks[0].inputs[0].size <= min(len(window), 15 if machine == 62 else 4)):
             gaps.append({'reasonCode': 'MACHINE_SINGLE_INSTRUCTION_BOUNDARY_UNPROVEN', 'address': address + cursor})
             break
         if total_ops + len(ops) > MAX_OPS:
@@ -176,6 +159,64 @@ def _derive_declared_region(raw, symbol=None, *, subject=None, _code_end=None):
             if op['opcode'] in ('LOAD', 'STORE'): memory.append(ref)
             if op['opcode'] in ('CALL', 'CALLIND', 'BRANCH', 'CBRANCH', 'BRANCHIND', 'RETURN', 'CALLOTHER'):
                 control.append(ref)
+    stack = getattr(ctx, 'registers', {}).get('RSP' if machine == 62 else 'sp')
+    return ctx, rows, cursor, gaps, counts, memory, control, var(stack) if stack is not None else None
+
+
+def mapped_entry_diagnostics(raw, address):
+    """Analyze a mapped interval capped at the next symbol entry."""
+    from .program_machine_image import produce
+    from .program_machine_cfg import analyze
+
+    image = produce(raw)
+    elf = image.elf
+    first = image.mapping(address, 1, execute=True)
+    if first is None or (elf['machine'] == 243 and address % 2):
+        raise ValueError('MACHINE_INTERNAL_ENTRY_MAPPING_REQUIRED')
+    end = min((row['value'] for row in elf['staticSymbols'] + elf['dynamicSymbols']
+               if row['defined'] and row['type'] in (2, 10)
+               and row['sectionIndex'] == first['sectionIndex']
+               and row['value'] > address), default=None)
+    if end is None or end - address > MAX_BYTES:
+        raise ValueError('MACHINE_INTERNAL_ENTRY_CANDIDATE_END_REQUIRED')
+    mapping = image.mapping(address, end - address, execute=True)
+    if mapping is None:
+        raise ValueError('MACHINE_INTERNAL_ENTRY_RANGE_UNMAPPED')
+    offset = mapping['fileOffset']
+    code = image.raw[offset:offset + end - address]
+    _, rows, cursor, gaps, _, memory, control, stack = _decode_region(code, address, elf['machine'])
+    complete = cursor == len(code)
+    cfg = analyze(rows, address, end, elf['machine'], decode_complete=complete,
+                  stack_register=stack, _image=image.raw)
+    reachable = set(cfg['reachableInstructionAddresses'])
+    return {'providerDigest': image.digest, 'range': [address, end], 'mapping': mapping,
+            'candidateEndBasis': 'next-declared-entry-in-executable-section',
+            'codeDigest': d.identity(code.hex()), 'linearByteDecodeComplete': complete,
+            'gaps': gaps, 'instructions': rows, 'controlFlow': cfg,
+            'reachableMemoryOperations': [op for op in memory if op['instructionAddress'] in reachable],
+            'reachableControlOperations': [op for op in control if op['instructionAddress'] in reachable],
+            'functionExtentVerified': False, 'effectsProved': False}
+
+
+@measured('program_machine_inventory.derive')
+def _derive_declared_region(raw, symbol=None, *, subject=None, _code_end=None):
+    elf, address, code = function_region(raw, symbol, subject=subject)
+    selected = _select_symbol(raw, elf, symbol, subject)
+    if elf['machine'] == 243 and address % 2:
+        raise ValueError('MACHINE_INVENTORY_INSTRUCTION_ALIGNMENT_REQUIRED')
+    declared_code = code
+    if _code_end is not None:
+        from .program_machine_image import produce
+        image = produce(raw)
+        mapping = image.mapping(address, _code_end - address, execute=True)
+        barriers = [r['value'] for r in elf['staticSymbols'] + elf['dynamicSymbols']
+                    if r['defined'] and r['type'] in (2, 10) and r['value'] > address]
+        if (mapping is None or _code_end <= address + len(code) or _code_end - address > MAX_BYTES
+                or any(value < _code_end for value in barriers)):
+            raise ValueError('MACHINE_REGION_MAPPED_PREFIX_REQUIRED')
+        start = mapping['fileOffset']
+        code = raw[start:start + _code_end - address]
+    ctx, rows, cursor, gaps, counts, memory, control, stack = _decode_region(code, address, elf['machine'])
     # A positive linear decode does not validate the symbol's extent. In
     # particular, some linked RV symbols retain stale st_size after relaxation.
     # Do not silently extend to the next symbol or truncate a branch target.
@@ -208,10 +249,9 @@ def _derive_declared_region(raw, symbol=None, *, subject=None, _code_end=None):
         transfers.append({'instructionAddress': op['instructionAddress'], 'targetAddress': dest,
                           'disposition': kind})
     from .program_machine_cfg import analyze
-    stack_var = getattr(ctx, 'registers', {}).get('RSP' if elf['machine'] == 62 else 'sp')
     control_facts = analyze(rows, address, address + len(code), elf['machine'],
                       decode_complete=cursor == len(code), other_entries=other_entries,
-                      stack_register=var(stack_var) if stack_var is not None else None,
+                      stack_register=stack,
                       external_transfers=external_by_address, _image=raw)
     from .program_machine_call_contracts import register_model
     return {'functionSymbol': selected['name'],
