@@ -358,6 +358,7 @@ def provider_entry_edges(providers, symbols):
                               "indirectTransfersBeyondReplayedGraph": [
                                   op for op in indirect if op["instructionAddress"] not in reachable],
                               "branchEscapes": control["branchEscapes"],
+                              "callSites": control["callSites"],
                           },
                           directCallTargets=target_entries,
                           entryAddress=region["virtualAddress"],

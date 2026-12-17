@@ -134,6 +134,50 @@ def callback_successors(raw, providers, entries):
     return result
 
 
+def project_successor_footprints(targets, successors):
+    """Anchor modeled callee stack ranges to observed callback-entry coordinates."""
+    projections = []
+    for target in targets:
+        entry = target.get("entry")
+        buffer = target.get("runtimeBuffer")
+        if entry is None or buffer is None:
+            continue
+        sites = {}
+        for site in entry.get("controlFrontier", {}).get("callSites", []):
+            sites.setdefault(site["node"][0], []).append(site)
+        for successor in successors:
+            if (successor["caller"], successor["providerDigest"]) != (entry["symbol"], entry["providerDigest"]):
+                continue
+            address = successor["callAddress"]
+            matched = sites.get(address, [])
+            delta = matched[0]["entrySpOffset"] if len(matched) == 1 else None
+            successor_entry = successor["targetEntry"] or successor["internalEntryDiagnostics"] or {}
+            diagnostics = successor_entry.get("conditionalEcallReturnDiagnostics", {})
+            footprints = diagnostics.get("controlFlow", {}).get("diagnosticMemoryFootprints", [])
+            base = buffer["currentSp"] + delta if type(delta) is int else None
+            ranges = []
+            for row in footprints:
+                interval = row["entrySpRelativeRange"]
+                projected = [base + value for value in interval] if base is not None and interval else None
+                if projected and not 0 <= projected[0] < projected[1] <= 2**64:
+                    projected = None
+                observed = buffer["guestRange"]
+                disjoint = (projected[1] <= observed[0] or observed[1] <= projected[0]
+                            if projected is not None and observed[0] < observed[1] else None)
+                ranges.append({**row, "projectedGuestRange": projected,
+                               "disjointFromObservedFlushInput": disjoint})
+            projections.append({
+                "callbackSite": target["site"], "callAddress": address,
+                "targetAddress": successor["targetAddress"],
+                "observedCallbackEntrySp": buffer["currentSp"],
+                "modeledCallSpOffset": delta, "conditionalCalleeEntrySp": base,
+                "observedFlushInput": buffer["guestRange"], "memoryOperations": ranges,
+                "successorCallObserved": False, "effectsProved": False,
+                "scope": "conditional-projection-from-observed-callback-entry",
+            })
+    return projections
+
+
 def audit(report_path, executable, provider, decode_successors=False):
     report = json.loads(report_path.read_bytes())
     identities = report["artifactDigests"]
@@ -197,6 +241,7 @@ def audit(report_path, executable, provider, decode_successors=False):
                     entries[address], = provider_entry_edges([provider_rows[address]], {name})
                 target["entry"] = entries[address]
             targets.append(target)
+    successors = callback_successors(raw, provider_rows.values(), entries.values()) if decode_successors else None
     return {
         "schemaVersion": "riscv2x86.fence-write-object-readback.v1",
         "executableDigest": image, "providerDigest": library,
@@ -205,9 +250,9 @@ def audit(report_path, executable, provider, decode_successors=False):
         "alternatePathHits": sites["0x3f282"]["hits"],
         "flushObjects": flush, "callbackTargets": targets,
         "stdoutBufferLifecycle": lifecycle,
-        "directCallbackSuccessors": (
-            callback_successors(raw, provider_rows.values(), entries.values())
-            if decode_successors else None
+        "directCallbackSuccessors": successors,
+        "successorFootprintProjections": (
+            project_successor_footprints(targets, successors) if successors is not None else None
         ),
         "effectsProved": False, "unobservedPathsExcluded": False, "semanticApproval": False,
     }
