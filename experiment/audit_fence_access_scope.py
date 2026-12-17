@@ -381,6 +381,63 @@ def replay_write_read_build(compiler, source, expected):
         "byteMatched": rebuilt_bytes == expected,
     }
 
+
+def writeback_prerequisites(raw, current, build, ranges, loader):
+    """Reconcile prior observations with this replay, without accepting approval flags."""
+    from audit_fence_call_evidence import machine_region, startup_evidence
+    from join_fence_callsite_evidence import provider_entry_edges
+
+    common = ("executableDigest", "sourceDigest", "sourceOrdering", "fenceAddress",
+              "subject", "caller", "directCallerSites")
+    for prior in (build, ranges):
+        if any(prior.get(key) != current[key] for key in common):
+            raise ValueError("prior evidence does not match the replayed fence")
+    if (build.get("sourceBuildReplay", {}).get("rebuiltElfDigest") != current["executableDigest"]
+            or not current["sourceBuildBindingVerified"]):
+        raise ValueError("source build evidence did not replay byte-for-byte")
+    audit = current["writeReadAudit"]
+    for key in ("subjectWriteReadRangeRelations", "callsiteWriteReadRangeRelations"):
+        if ranges["writeReadAudit"].get(key) != audit[key]:
+            raise ValueError(f"prior {key} does not match current range replay")
+
+    elf = parse(raw, include_mappings=True)
+    entry = int.from_bytes(raw[24:32], "little")
+    if loader["elfEntry"] != entry:
+        raise ValueError("loader entry does not match the replayed ELF")
+    names = {row["name"] for row in elf["staticSymbols"]
+             if row["defined"] and row["type"] == 2 and row["value"] == entry and row["size"]}
+    entry_region = machine_region(raw, next(iter(names))) if len(names) == 1 else {}
+    startup = startup_evidence(raw, elf, entry, entry_region, loader, current["caller"])
+    provider = audit["providerEvidence"]
+    bound_calls = provider["callEffectObligations"]
+    bound = {(row["symbol"], row["requiredVersion"], row["providerDigest"])
+             for row in bound_calls if row["providerBindingVerified"]}
+    definitions = []
+    for row in provider["providerReadback"]:
+        matching = [item for item in row.get("dynamicDefinitions", [])
+                    if (row["symbol"], (item.get("version") or {}).get("name"),
+                        row.get("actualDigest")) in bound]
+        if matching:
+            definitions.append(dict(row, dynamicDefinitions=matching))
+    edges = provider_entry_edges(definitions, {symbol for symbol, _, _ in bound})
+    return {
+        "executableDigest": current["executableDigest"],
+        "sourceDigest": current["sourceDigest"],
+        "sourceAndStackEvidenceReplayed": True,
+        "startupEvidence": startup,
+        "providerEntryEdges": edges,
+        "pendingCallEffects": [{
+            "instructionAddress": row["instructionAddress"],
+            "symbol": row["symbol"],
+            "providerDigest": row["providerDigest"],
+            "guardFailureEdge": row["symbol"] == "__stack_chk_fail",
+            "reason": ("external-object-effects-unproved" if row["providerBindingVerified"]
+                       else "provider-binding-unproved"),
+        } for row in bound_calls],
+        "remainingProofObligations": audit["remainingProofObligations"],
+        "semanticApproval": False,
+    }
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("elf", "translation-report", "output"):
@@ -394,6 +451,8 @@ def main():
     parser.add_argument("--replay-source-cc", help="Replay the original RV64 GCC build and compare ELF bytes")
     parser.add_argument("--loader-observation", type=Path)
     parser.add_argument("--sysroot", type=Path)
+    parser.add_argument("--prior-build-inventory", type=Path)
+    parser.add_argument("--prior-stack-inventory", type=Path)
     args = parser.parse_args()
     if args.bind_first < 0:
         parser.error("--bind-first must be nonnegative")
@@ -403,6 +462,10 @@ def main():
         parser.error("--replay-source-cc requires --write-read-source")
     if bool(args.loader_observation) != bool(args.sysroot) or (args.loader_observation and source is None):
         parser.error("--loader-observation and --sysroot require each other and --write-read-source")
+    if args.prior_build_inventory or args.prior_stack_inventory:
+        if not (args.prior_build_inventory and args.prior_stack_inventory
+                and args.replay_source_cc and args.loader_observation):
+            parser.error("prior inventory replay requires both inventories, source build replay and loader evidence")
     raw = args.elf.read_bytes()
     result = collect(raw, previous, json.loads(args.translation_report.read_text()),
                      args.caller, args.subject, args.bind_first, source=source)
@@ -419,6 +482,10 @@ def main():
         loader = json.loads(args.loader_observation.read_text())
         result["writeReadAudit"]["providerEvidence"] = bind_write_read_providers(
             raw, result, loader, args.sysroot)
+    if args.prior_build_inventory:
+        result["writebackPrerequisites"] = writeback_prerequisites(
+            raw, result, json.loads(args.prior_build_inventory.read_text()),
+            json.loads(args.prior_stack_inventory.read_text()), loader)
     atomic_json(args.output, result)
     if source is not None:
         audit = result["writeReadAudit"]

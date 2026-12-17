@@ -125,32 +125,8 @@ def call_groups(calls, regions, proposed):
     return result
 
 
-def collect(report, raw):
-    observation = report["loaderObservation"]
-    image_digest = "sha256:" + sha256(raw).hexdigest()
-    if (report.get("schemaVersion") != "riscv2x86.fence-context-replay.v1"
-            or report.get("executableRebuildByteMatched") is not True
-            or report.get("loaderReplayMatched") is not True
-            or report.get("semanticApproval") is not False
-            or image_digest != report["build"]["executableDigest"]
-            or image_digest != observation["artifactDigests"].get(observation["executable"])):
-        raise ValueError("fence context replay or ELF digest mismatch")
-    elf = parse(raw)
-    entry = observation["elfEntry"]
-    if elf["machine"] != 243 or entry != int.from_bytes(raw[24:32], "little"):
-        raise ValueError("RV64 ELF entry differs from observation")
-    entry_symbols = {row["name"] for row in elf["staticSymbols"]
-                     if row["defined"] and row["type"] == 2 and row["value"] == entry and row["size"]}
-    proposed = report["sourceAudit"]["proposedEntry"]
-    symbols = sorted({proposed} | entry_symbols) if len(entry_symbols) == 1 else [proposed]
-    regions = []
-    for symbol in symbols:
-        try:
-            regions.append(machine_region(raw, symbol))
-        except (ValueError, ImportError) as exc:
-            regions.append({"functionSymbol": symbol, "inspectionFailure": str(exc)})
+def startup_evidence(raw, elf, entry, entry_region, observation, proposed):
     from riscv2x86_py.rv64_startup_arguments import associate as associate_startup
-    entry_region = next((region for region in regions if region.get("address") == entry), {})
     startup_arguments = associate_startup(raw, elf, entry, entry_region, observation)
     application = startup_arguments.get("callbackCarriers", {}).get("applicationEntry", {})
     startup_arguments["matchesProposedSourceEntry"] = application.get("definedFunctionSymbols") == [proposed]
@@ -176,6 +152,40 @@ def collect(report, raw):
             call = initialization_call["instructions"][-1]
             initialization_return = constant_callback_return(
                 raw, context, initialization_call["fileTargetAddress"], call["address"] + call["size"])
+    return {
+        "startupArguments": startup_arguments,
+        "callbackTables": callback_tables,
+        "initializationFirstCall": initialization_call,
+        "initializationCallbackReturn": initialization_return,
+    }
+
+
+def collect(report, raw):
+    observation = report["loaderObservation"]
+    image_digest = "sha256:" + sha256(raw).hexdigest()
+    if (report.get("schemaVersion") != "riscv2x86.fence-context-replay.v1"
+            or report.get("executableRebuildByteMatched") is not True
+            or report.get("loaderReplayMatched") is not True
+            or report.get("semanticApproval") is not False
+            or image_digest != report["build"]["executableDigest"]
+            or image_digest != observation["artifactDigests"].get(observation["executable"])):
+        raise ValueError("fence context replay or ELF digest mismatch")
+    elf = parse(raw)
+    entry = observation["elfEntry"]
+    if elf["machine"] != 243 or entry != int.from_bytes(raw[24:32], "little"):
+        raise ValueError("RV64 ELF entry differs from observation")
+    entry_symbols = {row["name"] for row in elf["staticSymbols"]
+                     if row["defined"] and row["type"] == 2 and row["value"] == entry and row["size"]}
+    proposed = report["sourceAudit"]["proposedEntry"]
+    symbols = sorted({proposed} | entry_symbols) if len(entry_symbols) == 1 else [proposed]
+    regions = []
+    for symbol in symbols:
+        try:
+            regions.append(machine_region(raw, symbol))
+        except (ValueError, ImportError) as exc:
+            regions.append({"functionSymbol": symbol, "inspectionFailure": str(exc)})
+    entry_region = next((region for region in regions if region.get("address") == entry), {})
+    startup = startup_evidence(raw, elf, entry, entry_region, observation, proposed)
     calls = []
     for call in report["externalCallEvidence"]:
         target = call.get("target") or {}
@@ -193,10 +203,7 @@ def collect(report, raw):
     return {"schemaVersion": "riscv2x86.fence-call-evidence-audit.v1",
             "executableDigest": image_digest, "elfEntry": entry,
             "entrySymbolCandidates": sorted(entry_symbols), "machineRegions": regions,
-            "startupArguments": startup_arguments,
-            "callbackTables": callback_tables,
-            "initializationFirstCall": initialization_call,
-            "initializationCallbackReturn": initialization_return,
+            **startup,
             "calls": calls, "externalCallGroups": call_groups(calls, regions, proposed),
             "remainingObligations": report["remainingObligations"],
             "semanticApproval": False}
