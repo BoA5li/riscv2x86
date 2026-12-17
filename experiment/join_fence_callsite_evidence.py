@@ -230,6 +230,35 @@ def effect_obligations(report):
     return obligations
 
 
+def extension_readback(raw, elf, facts, region):
+    start = facts["virtualAddress"] + facts["byteSize"]
+    end = region["virtualAddress"] + region["byteSize"]
+    if region["virtualAddress"] != facts["virtualAddress"] or end <= start:
+        return None
+    mapping = mapped_read_evidence(elf, start, end - start)
+    offset = mapping["fileOffset"]
+    if offset is None or not mapping["loadSegments"][0]["flags"] & 1:
+        return {"range": [start, end], "status": "executable-file-mapping-unresolved"}
+    instructions = [item for item in region["instructions"] if start <= item["address"] < end]
+    code = raw[offset:offset + end - start]
+    cursor = start
+    for item in instructions:
+        if item["address"] != cursor:
+            break
+        cursor += len(bytes.fromhex(item["bytes"]))
+    matches = (cursor == end and bytes.fromhex("".join(item["bytes"] for item in instructions)) == code)
+    return {
+        "range": [start, end], "fileOffset": offset, "bytesHex": code.hex(),
+        "status": "bytes-replayed" if matches else "instruction-coverage-unresolved",
+        "instructions": [{"address": item["address"], "bytes": item["bytes"],
+                          "mnemonic": item.get("mnemonic")} for item in instructions],
+        "controlOperations": [op for op in region["controlOperations"]
+                              if start <= op["instructionAddress"] < end],
+        "incomingDirectBranches": [edge for edge in region["directBranchBoundaryObservations"]
+                                   if start <= edge["targetAddress"] < end],
+    }
+
+
 def provider_entry_edges(providers, symbols):
     """Decode bounded symbol regions from the exact provider bytes."""
     results = []
@@ -265,6 +294,7 @@ def provider_entry_edges(providers, symbols):
                     "linearByteDecodeComplete": region["linearByteDecodeComplete"],
                 },
                 "machineRegionEvidence": region.get("machineRegionEvidence"),
+                "extensionReadback": extension_readback(raw, elf, facts, region),
             }
             if not region["linearByteDecodeComplete"]:
                 raise ValueError("provider region incomplete")

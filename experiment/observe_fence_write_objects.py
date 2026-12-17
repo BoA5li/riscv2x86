@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import time
 
+from riscv2x86_py.native_elf_runtime import parse
 from riscv2x86_py.requirement_staging import atomic_json
 
 
@@ -44,6 +45,7 @@ def buffer_observation():
     stream, data, length = reg("a0"), reg("a1"), reg("a2")
     row = dict(streamAddress=stream, dataAddress=data, length=length,
                currentSp=reg("sp"), mainEntrySp=main_entry_sp,
+               bufferUpdateCount=len(lifecycle["updates"]),
                mainReturnObserved=main_return_observed)
     # Only interpret FILE fields on the digest-pinned stdout object.
     if stream == bias + 0x108470:
@@ -56,6 +58,41 @@ def buffer_observation():
     except gdb.error:
         row["debuggerMappingText"] = None
     return row
+
+def stdout_bounds():
+    return [word(stdout + 56), word(stdout + 64)]
+
+class BufferWatch(gdb.Breakpoint):
+    def __init__(self, offset):
+        super().__init__("*(unsigned long long *)%#x" % (stdout + offset),
+                         type=gdb.BP_WATCHPOINT, wp_class=gdb.WP_WRITE, internal=True)
+        self.offset = offset
+
+    def stop(self):
+        lifecycle["updates"].append(dict(fieldOffset=self.offset, stopPc=reg("pc"),
+                                         bounds=stdout_bounds(),
+                                         mainReturnObserved=main_return_observed))
+        return False
+
+class AllocateReturn(gdb.Breakpoint):
+    def __init__(self):
+        super().__init__("*%#x" % reg("ra"), internal=True)
+        self.entry_sp = reg("sp")
+        self.before = stdout_bounds()
+
+    def stop(self):
+        if reg("sp") == self.entry_sp:
+            lifecycle["allocationReturns"].append(dict(
+                before=self.before, after=stdout_bounds(), returnValue=reg("a0"),
+                stopPc=reg("pc"), mainReturnObserved=main_return_observed))
+            self.enabled = False
+        return False
+
+class AllocateEntry(gdb.Breakpoint):
+    def stop(self):
+        if reg("a0") == stdout:
+            AllocateReturn()
+        return False
 
 class MainReturn(gdb.Breakpoint):
     def stop(self):
@@ -103,6 +140,16 @@ printf = word(0x12020)
 bias = printf - 0x44b24
 if bias <= 0 or bias % 4096 or read(printf, 4) != bytes.fromhex("1d712ef4"):
     raise gdb.GdbError("unexpected resolved printf entry")
+stdout = bias + 0x108470
+lifecycle = dict(initialBounds=stdout_bounds(), updates=[], allocationReturns=[],
+                 allocationEntryOffset=allocation_entry,
+                 scope="from-audited-main-entry-until-process-exit")
+if allocation_entry is not None:
+    AllocateEntry("*%#x" % (bias + allocation_entry), internal=True)
+if trace_buffer:
+    BufferWatch(56)
+    BufferWatch(64)
+lifecycle["watchpointsRequested"] = trace_buffer
 hits = {hex(site): 0 for site in sites}
 rows = collections.defaultdict(collections.Counter)
 for site, (encoding, kind) in sites.items():
@@ -112,6 +159,7 @@ for site, (encoding, kind) in sites.items():
 gdb.execute("continue")
 print("FENCE_WRITE_OBJECTS=" + json.dumps({
     "libcBias": bias,
+    "stdoutBufferLifecycle": lifecycle,
     "sites": {hex(site): {"kind": kind, "hits": hits[hex(site)],
                          "samples": [dict(dict(row), count=count)
                                      for row, count in rows[hex(site)].items()]}
@@ -124,7 +172,7 @@ def digest(path):
     return sha256(path.read_bytes()).hexdigest()
 
 
-def collect(elf, sysroot, qemu, gdb, port, output, timeout):
+def collect(elf, sysroot, qemu, gdb, port, output, timeout, trace_buffer=False):
     images = {"elf": elf, "qemu": qemu, "libc": sysroot / "lib/libc.so.6",
               "loader": sysroot / "lib/ld-linux-riscv64-lp64d.so.1"}
     identities = {name: digest(path) for name, path in images.items()}
@@ -132,12 +180,18 @@ def collect(elf, sysroot, qemu, gdb, port, output, timeout):
             or identities["libc"] != LIBC or identities["loader"] != LOADER):
         raise ValueError("artifacts do not match the audited observation profile")
 
+    allocation_entries = {
+        row["value"] for row in parse(images["libc"].read_bytes())["dynamicSymbols"]
+        if row["name"] == "_IO_file_doallocate" and row["defined"]
+        and row["type"] == 2 and row["size"] > 0
+    }
+    allocation_entry = next(iter(allocation_entries)) if len(allocation_entries) == 1 else None
     output.mkdir(parents=True, exist_ok=False)
     commands = output / "observe.gdb"
     commands.write_text(
         f"set pagination off\nset confirm off\nset sysroot {sysroot}\n"
         f"target remote 127.0.0.1:{port}\npython\nsites = {SITES!r}\n"
-        + GDB_BODY + "\nend\n", encoding="utf-8")
+        f"trace_buffer = {trace_buffer!r}\nallocation_entry = {allocation_entry!r}\n" + GDB_BODY + "\nend\n", encoding="utf-8")
     qemu_argv = [str(qemu), "-L", str(sysroot), "-E", "LD_BIND_NOW=1",
                  "-g", str(port), str(elf)]
     gdb_argv = [gdb, "-q", "-nx", "-batch", "-x", str(commands), str(elf)]
@@ -185,12 +239,13 @@ def main():
     parser.add_argument("--gdb", default="gdb-multiarch")
     parser.add_argument("--port", type=int, default=12357)
     parser.add_argument("--timeout", type=int, default=60)
+    parser.add_argument("--trace-buffer", action="store_true")
     args = parser.parse_args()
     gdb = shutil.which(args.gdb)
     if gdb is None or not 1 <= args.port <= 65535 or args.timeout <= 0:
         parser.error("expected an available debugger, valid port and positive timeout")
     report = collect(args.elf.resolve(), args.sysroot.resolve(), args.qemu.resolve(),
-                     gdb, args.port, args.output.resolve(), args.timeout)
+                     gdb, args.port, args.output.resolve(), args.timeout, args.trace_buffer)
     print(f"FENCE_WRITE_OBJECTS_REPORT={report}")
 
 

@@ -53,7 +53,7 @@ def decimal_ranges(samples):
     return results
 
 
-def runtime_buffer(sample, bias):
+def runtime_buffer(sample, bias, lifecycle=None):
     # Phase408 records can still be replayed without the new runtime coordinates.
     if "dataAddress" not in sample:
         return None
@@ -68,7 +68,17 @@ def runtime_buffer(sample, bias):
     stdout_bounds = None
     if "stdoutBufferBase" in sample:
         stdout_bounds = [sample["stdoutBufferBase"], sample["stdoutBufferEnd"]]
+    update_count = sample.get("bufferUpdateCount")
+    bounds_match = None
+    if lifecycle is not None and stdout_bounds and lifecycle["watchpointsRequested"]:
+        updates = lifecycle["updates"]
+        if type(update_count) is not int or not 0 <= update_count <= len(updates):
+            raise ValueError("invalid stdout buffer observation sequence")
+        latest = updates[update_count - 1]["bounds"] if update_count else lifecycle["initialBounds"]
+        bounds_match = latest == stdout_bounds
     return {
+        "bufferUpdateCount": update_count,
+        "matchesLastObservedBufferBounds": bounds_match,
         "guestRange": [start, end],
         "streamAddress": sample["streamAddress"],
         "mainReturnObserved": sample["mainReturnObserved"],
@@ -112,6 +122,7 @@ def audit(report_path, executable, provider):
     sites = verify_samples(observation)
     elf = parse(provider.read_bytes(), include_mappings=True)
     bias = observation["libcBias"]
+    lifecycle = observation.get("stdoutBufferLifecycle")
     flush = []
     for sample in sites["0x5b684"]["samples"]:
         stream = object_range(elf, sample["streamFromLibc"], 1)
@@ -119,7 +130,7 @@ def audit(report_path, executable, provider):
                 if sample["length"] > 0 else None)
         flush.append({"streamPointer": stream, "flushInput": data,
                       "length": sample["length"], "count": sample["count"],
-                      "runtimeBuffer": runtime_buffer(sample, bias)})
+                      "runtimeBuffer": runtime_buffer(sample, bias, lifecycle)})
 
     targets = []
     for site in ("0x5b6d2", "0x5b722"):
@@ -131,7 +142,7 @@ def audit(report_path, executable, provider):
             target = {"site": site, "target": address, "count": sample["count"],
                       "symbolDefinitions": sorted({row["name"] for row in symbols}),
                       "entry": None, "effectsProved": False,
-                      "runtimeBuffer": runtime_buffer(sample, bias)}
+                      "runtimeBuffer": runtime_buffer(sample, bias, lifecycle)}
             names = {row["name"] for row in symbols}
             if len(names) == 1:
                 name, = names
@@ -148,6 +159,7 @@ def audit(report_path, executable, provider):
         "decimalRanges": decimal_ranges(sites["0x3f23a"]["samples"]),
         "alternatePathHits": sites["0x3f282"]["hits"],
         "flushObjects": flush, "callbackTargets": targets,
+        "stdoutBufferLifecycle": lifecycle,
         "effectsProved": False, "unobservedPathsExcluded": False, "semanticApproval": False,
     }
 
