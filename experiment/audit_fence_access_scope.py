@@ -153,7 +153,8 @@ def collect(raw, previous, translated, caller, subject, binding_limit=0, *, sour
     prefix_audit = {}
     bindings = bind_prefix(root, selected, parameter_accesses, audit=prefix_audit,
                            include_stack_coordinates=source is not None)
-    observer_evidence = observer_candidates(prefix_audit, parse(raw, include_mappings=True), root, body["virtualAddress"])
+    elf = parse(raw, include_mappings=True)
+    observer_evidence = observer_candidates(prefix_audit, elf, root, body["virtualAddress"])
     return {
         "schemaVersion": "riscv2x86.fence-access-inventory.v1",
         "executableDigest": image, "fenceAddress": fence, "sourceOrdering": order,
@@ -178,11 +179,40 @@ def collect(raw, previous, translated, caller, subject, binding_limit=0, *, sour
         **({"writeReadAudit": write_read_audit(
             calls, bindings, observer_evidence, access_provenance,
             memory_rows(body, {"STORE"}, before=fence), memory_rows(body, {"LOAD"}, after=fence)),
+            "callScopeEvidence": call_scope_evidence(
+                elf, body["virtualAddress"], calls, observer_evidence),
             "sourceDigest": finding["sourceDigest"],
             "sourceBuildBindingVerified": False} if source is not None else {}),
     }
 
 
+
+
+def call_scope_evidence(elf, subject_address, expected_sites, observer):
+    """Record ELF entry exposure and prefix coverage without assuming closure."""
+    definitions = [symbol for symbol in elf["staticSymbols"] + elf["dynamicSymbols"]
+                   if symbol["defined"] and symbol["value"] == subject_address]
+    definition_keys = {(row["tableIndex"], row["entryIndex"]) for row in definitions}
+    exports = [row["name"] for row in elf["dynamicSymbols"]
+               if (row["tableIndex"], row["entryIndex"]) in definition_keys
+               and row["binding"] in (1, 2, 10) and row["visibility"] in (0, 3)]
+    references = [row for row in elf["relocations"]
+                  if (row["symbolTableIndex"], row["symbolIndex"]) in definition_keys
+                  or (row["symbolIndex"] == 0 and row.get("addend") == subject_address)]
+    observed_sites = {row["instructionAddress"] for row in observer["calls"]
+                      if row["targetsFenceSubject"]}
+    expected_sites = set(expected_sites)
+    return {
+        "subjectAddress": subject_address,
+        "definedAliases": sorted({row["name"] for row in definitions}),
+        "dynamicExports": sorted(set(exports)),
+        "relocationReferences": references,
+        "decodedDirectSites": sorted(expected_sites),
+        "replayedDirectSites": sorted(observed_sites),
+        "allDecodedSitesReplayed": bool(expected_sites) and expected_sites == observed_sites,
+        "controlFlowFrontier": observer["frontierEvidence"],
+        "entryScopeClosed": False,
+    }
 
 def verify_write_read_subject(source, finding, subject):
     from riscv2x86_py.l3_fence_machine import mechanism
@@ -387,6 +417,8 @@ def main():
             "directCallerCount": len(audit["directCallSites"]),
             "exactRangeCandidateSiteCount": audit["exactRangeCandidateSiteCount"],
             "sourceBuildBindingVerified": result["sourceBuildBindingVerified"],
+            "allDecodedSitesReplayed": result["callScopeEvidence"]["allDecodedSitesReplayed"],
+            "dynamicExports": result["callScopeEvidence"]["dynamicExports"],
             "disjointCallsiteRelationCount": len(audit["callsiteWriteReadRangeRelations"]),
             "remainingProofObligations": audit["remainingProofObligations"],
             "semanticApproval": result["semanticApproval"],
