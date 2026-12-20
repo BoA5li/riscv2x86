@@ -1,0 +1,218 @@
+"""Evaluate a single closed-program fence using the real main and emitted edit.
+
+PC traces establish execution of the decoded instruction, not physical ordering.
+This bounded experiment does not issue a production backend certificate.
+"""
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+from types import SimpleNamespace
+
+from .fence_context import bind_context, inspect_program, MFENCE
+from .l3_fence_machine import mechanism, region_mechanism
+from .l3_trace_support import Elf, digest, save
+
+
+def label(text):
+    lines = text.splitlines(keepends=True)
+    begin, end = ([i for i, line in enumerate(lines) if line.strip() == tag]
+                  for tag in ("#APP", "#NO_APP"))
+    if len(begin) != 1 or len(end) != 1 or begin[0] >= end[0]:
+        raise ValueError("fence.region.single-app-required")
+    for index, tag in ((end[0], "end"), (begin[0] + 1, "begin")):
+        lines.insert(index, "__rv2x86_fragment_" + tag + ":\n")
+    return "".join(lines)
+
+
+def execute(directory, name, command):
+    command = [str(c) for c in command]
+    result = subprocess.run(command, capture_output=True, timeout=120, stdin=subprocess.DEVNULL,
+                            env={"PATH": os.environ["PATH"], "LC_ALL": "C"})
+    for channel in ("stdout", "stderr"):
+        (directory / (name + "." + channel)).write_bytes(getattr(result, channel))
+    save(directory / (name + ".json"), {"command": command, "returncode": result.returncode})
+    if result.returncode:
+        raise ValueError(name + ".nonzero-exit:" + str(result.returncode))
+    return result.stdout, result.stderr
+
+
+def build(source, side, cc, directory, function):
+    work = directory / side
+    work.mkdir()
+    flags = ["-std=gnu11", "-O2", "-fno-inline", "-fno-ipa-cp", "-fno-ipa-sra",
+             "-fno-pie", "-fno-builtin"]
+    if side == "source":
+        flags.extend(["-march=rv64gc", "-mabi=lp64d"])
+    asm, marked = work / "plain.s", work / "marked.s"
+    execute(work, "compile", [cc, *flags, "-S", source, "-o", asm])
+    marked.write_text(label(asm.read_text()))
+    binaries = []
+    for name, path in (("plain", asm), ("marked", marked)):
+        binary = work / name
+        execute(work, "link-" + name, [cc, *flags, "-no-pie", "-Wl,--build-id=none", path, "-o", binary])
+        binaries.append(Elf(binary))
+    plain, annotated = binaries
+    if (plain.type != 2 or plain.machine != (243 if side == "source" else 62)
+            or plain.execution_image() != annotated.execution_image()):
+        raise ValueError("fence.region.inconsistent-linked-image")
+    region = annotated.region(function)
+    return plain.path, region, region_mechanism(plain, region)
+
+
+def interface(source, dest, finding):
+    from .l2_compiler_interface import factory
+    from .l2_semantic_profile import profile_from_finding
+    from .translation_artifact_binding import translation_artifact_from_approval
+    from .translation_attempt import load_translation_attempt_archive
+    from .translation_validation import ValidationLevel
+    from .validation_status import ValidationStatus
+    archive = dest / "translated.json.attempts.json"
+    attempt, = load_translation_attempt_archive(archive).attempts
+    profile = profile_from_finding(finding) if finding.get("l2SemanticProfile") else None
+    artifact = translation_artifact_from_approval(attempt, finding["approvalArtifact"], profile)
+    check = factory(dict(reportPath=dest / "translated.json", archivePath=archive,
+                         workDirectory=dest, sourceRoot=source.parent,
+                         findingId=attempt.finding_id, attemptId=attempt.artifact_id))
+    layer = check(level=ValidationLevel.L2, translation_artifact=artifact)
+    if layer.status is not ValidationStatus.VERIFIED:
+        raise ValueError("fence.interface:" + layer.detail)
+    return json.loads(layer.detail)
+
+
+def verify_machine(src, dst, scope):
+    from .fence_context import DIRECTIONAL
+    order = "_".join("".join(src[k]).lower() for k in ("predecessors", "successors"))
+    if (order not in DIRECTIONAL or order != scope["sourceOrdering"]
+            or src["machine"] != 243 or dst["machine"] != 62 or dst["kind"] != "ordinary-rw-fence"
+            or mechanism(bytes.fromhex(src["bytes"]), 243) != src
+            or mechanism(bytes.fromhex(dst["bytes"]), 62) != dst
+            or src["orderedPairs"] != scope["requiredPairs"]
+            or [p for p in dst["orderedPairs"] if p not in src["orderedPairs"]] != scope["additionalPairs"]
+            or any(p not in dst["orderedPairs"] for p in src["orderedPairs"])):
+        raise ValueError("fence.machine.order-mismatch")
+
+
+def hits(lines, region):
+    # QEMU -d exec,nochain prints [cs_base/guest_pc/flags/...].
+    pcs = (int(match[1], 16) for line in lines
+           if (match := re.search(r"^Trace\s+\d+:.*?\[[\da-fA-F]+/([\da-fA-F]+)/", line)))
+    observed = [pc for pc in pcs if region["start"] <= pc <= region["end"]]
+    pair = [region["start"], region["end"]]
+    if not observed or observed != pair * (len(observed) // 2):
+        raise ValueError("fence.trace.incomplete-or-unexecuted-region")
+    return len(observed) // 2
+
+
+def trace(work, command, region, expected):
+    tool = command[0]
+    help_text = subprocess.run([tool, "-help"], capture_output=True, timeout=10).stdout
+    step = "-one-insn-per-tb" if b"-one-insn-per-tb" in help_text else "-singlestep"
+    tracefile = work / "pc.log"
+    span = hex(region["start"]) + ".." + hex(region["end"])
+    output = execute(work, "trace", [tool, step, "-d", "exec,nochain", "-D", tracefile,
+                                     "-dfilter", span, *command[1:]])
+    if output != expected:
+        raise ValueError("fence.trace.output-changed")
+    with tracefile.open() as lines:
+        return {"executions": hits(lines, region), "traceDigest": digest(tracefile)}
+
+
+def calibrated_trace(work, backend, side, binary, region, expected):
+    from uuid import uuid4
+    from .l3_fence_backend import command, parse_capture, validate
+    token = uuid4().hex + uuid4().hex
+    path = work / "guest-trace.log"
+    region = dict(region, exits=[region["end"]])
+    # Use the original main with the same argv as L1, without a harness token.
+    options = command(backend, side, binary, region, path, token)
+    if options[-1] != token:
+        raise ValueError("fence.trace.unsupported-command")
+    if execute(work, "trace", options[:-1]) != expected:
+        raise ValueError("fence.trace.output-changed")
+    raw = path.read_text()
+    count = sum(line.startswith("B ") for line in raw.splitlines())
+    parsed = parse_capture(raw, token, "riscv64" if side == "source" else "x86_64", region, count)
+    if not count or parsed["memory"] or any(
+            row["pcs"] != [region["start"]] or row["exit"] != region["end"]
+            for row in parsed["paths"]):
+        raise ValueError("fence.trace.region-mismatch")
+    validate(backend)
+    return {"executions": count, "traceDigest": digest(path), "token": token,
+            "backendIdentity": backend["backendIdentity"]}
+
+
+def evaluate(source, dest, clang, sysroot, backend_path=None):
+    target = dest / "candidate-staging" / source.name
+    record = {"scope": "isolated-main-private-wb", "productionAcceptanceClaimed": False,
+              "physicalMemoryOrderMeasured": False, "layers": {}, "status": "inconclusive"}
+    layers = record["layers"]
+    stage = "scope"
+    try:
+        report = json.loads((dest / "translated.json").read_text())
+        finding, = report["findings"]
+        approval = finding["approvalArtifact"]
+        inputs = {p: digest(p) for p in (source, target, dest / "translated.json")}
+        f = SimpleNamespace(**finding)
+        f.fragment = SimpleNamespace(**f.fragment)
+        ctx = bind_context(source, f, clang, sysroot, bytes.fromhex(f.machineCodeHex))
+        if (not ctx or approval.get("orderingProofScope") != ctx.scope()
+                or approval.get("rendererSemanticContractId") != MFENCE
+                or approval.get("proofStatus") != "approved"
+                or ctx.scope()["scopeIdentity"] not in approval["constraintsId"]):
+            raise ValueError("fence.program.scope-not-approved")
+        # Target offsets can move with whitespace in emitted text.
+        f.rewriteBeginOffset += len(target.read_bytes()[f.rewriteBeginOffset:]) - len(
+            target.read_bytes()[f.rewriteBeginOffset:].lstrip())
+        if inspect_program(target, f, clang, sysroot, target=True) != ctx.calls:
+            raise ValueError("fence.program.observer-context-changed")
+        record["context"] = ctx.scope()
+        stage = "L0"
+        builds = {}
+        for side, path, cc in (("source", source, "riscv64-linux-gnu-gcc"), ("target", target, "gcc")):
+            builds[side] = build(path, side, cc, dest, ctx.function)
+        binary = {side: digest(b[0]) for side, b in builds.items()}
+        layers[stage] = {"status": "verified", "binaryDigests": binary}
+        stage = "L1"
+        rv = ["qemu-riscv64", "-L", sysroot, builds["source"][0]]
+        native = [builds["target"][0]]
+        original = execute(dest, "rv64", rv)
+        if original != execute(dest, "native", native):
+            record["status"] = "failed"
+            raise ValueError("fence.program.output-mismatch")
+        layers[stage] = {"status": "verified", "exit": 0, "stdout": digest(dest / "native.stdout"),
+                         "stderr": digest(dest / "native.stderr")}
+        stage = "L2"
+        layers[stage] = interface(source, dest, finding)
+        stage = "L3"
+        try:
+            verify_machine(builds["source"][2], builds["target"][2], ctx.scope())
+        except ValueError:
+            record["status"] = "failed"
+            raise
+        backend = None
+        if backend_path is not None:
+            from .l3_fence_backend import validate
+            backend = validate(backend_path)
+        traces = {}
+        for side, cmd in (("source", rv), ("target", ["qemu-x86_64", *native])):
+            if backend is None:
+                traces[side] = trace(dest / side, cmd, builds[side][1], original)
+            else:
+                traces[side] = calibrated_trace(dest / side, backend, side, builds[side][0],
+                                                builds[side][1], original)
+            traces[side].update(region=builds[side][1], mechanism=builds[side][2])
+        if traces["source"]["executions"] != traces["target"]["executions"]:
+            record["status"] = "failed"
+            raise ValueError("fence.trace.execution-count-mismatch")
+        if (any(digest(path) != h for path, h in inputs.items())
+                or any(digest(b[0]) != binary[s] for s, b in builds.items())):
+            raise ValueError("fence.program.artifact-changed")
+        layers[stage] = {"status": "verified", "method": "bounded-qemu-pc-trace" if backend is None
+                         else "calibrated-fence-region", "traces": traces}
+        record["status"] = "verified"
+    except (KeyError, ValueError, TypeError, OSError, subprocess.SubprocessError) as exc:
+        record.update(stoppedAt=stage, reason=str(exc))
+    save(dest / "fence-evaluation.json", record)
+    return record

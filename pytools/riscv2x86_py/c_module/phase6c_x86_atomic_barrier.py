@@ -74,6 +74,12 @@ class X86BarrierContract:
     route: str
 
 
+@dataclass(frozen=True)
+class ScopedMFenceContract(X86BarrierContract):
+    # Included in the Phase 6D constraints identity, separately from target order.
+    context_identity: str
+
+
 def _failure(plan: TargetLoweringPlan, name: str, details=None):
     from ..phase6c_constraints import (
         TargetConstraintDerivationResult,
@@ -298,8 +304,11 @@ def derive_x86_barrier_constraints(source_model: SourceSemanticModel, candidate_
     else:
         # The registered target is the full SYSTEM R/W fence. A complete
         # directional source contract does not establish target equivalence.
+        from ..fence_context import eligible, MFENCE
+        scoped = (semantic_id == MFENCE and isinstance(barrier.ordering, SourceFenceOrdering)
+                  and eligible(source_model, target_environment))
         if (isinstance(barrier.ordering, SourceFenceOrdering)
-                and barrier.ordering is not SourceFenceOrdering.RW_RW):
+                and barrier.ordering is not SourceFenceOrdering.RW_RW and not scoped):
             details = {
                 "reason": "directional-fence-target-equivalence-unproven",
                 "sourceOrdering": barrier.ordering.value,
@@ -317,14 +326,19 @@ def derive_x86_barrier_constraints(source_model: SourceSemanticModel, candidate_
         semantic_id = "x86.gnu-att.mfence.ordinary-rw.v2"
         feature, route = "x86:hardware_fence", "full_hardware_fence"
         if (not barrier.hardware_memory_barrier or
-                barrier.ordering is not SourceFenceOrdering.RW_RW or
+                (barrier.ordering is not SourceFenceOrdering.RW_RW and not scoped) or
                 barrier.scope is not SourceBarrierScope.SYSTEM):
             return _failure(candidate_plan, "X86_BARRIER_SEMANTICS_UNSUPPORTED", {"expected": "system_ordinary_rw_fence"})
         if (candidate_plan.metadata.get("renderer_semantic_contract_id") != semantic_id or
                 feature not in target_environment.available_features):
             return _failure(candidate_plan, "X86_BARRIER_FEATURE_UNAVAILABLE", {"feature": feature})
-        contract = X86BarrierContract(True, True, barrier.ordering, barrier.scope,
-            False, False, feature, semantic_id, route)
+        if scoped:
+            contract = ScopedMFenceContract(True, True, SourceFenceOrdering.RW_RW, barrier.scope,
+                False, False, feature, semantic_id, route,
+                target_environment.closed_fence_context.scope()["scopeIdentity"])
+        else:
+            contract = X86BarrierContract(True, True, barrier.ordering, barrier.scope,
+                False, False, feature, semantic_id, route)
         memory = TargetMemoryConstraint(requires_memory_clobber=True,
             requires_compiler_barrier=True, requires_hardware_barrier=True,
             barrier_scope=barrier.scope)

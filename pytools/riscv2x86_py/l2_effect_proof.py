@@ -332,7 +332,8 @@ def build_effect_proof_facts(request, evidence, fragment_id: str) -> L2EffectPro
         from .fence_semantics import BASE_ORDER_FENCE_CONTRACTS, access_pairs
         barrier_contract = constraints.x86_barrier_contract
         pairs = (access_pairs(source.barrier.ordering)
-                 if getattr(barrier_contract, "semantic_contract_id", None) in BASE_ORDER_FENCE_CONTRACTS
+                 if (getattr(barrier_contract, "semantic_contract_id", None) in BASE_ORDER_FENCE_CONTRACTS
+                     or getattr(barrier_contract, "context_identity", None))
                  else (("R", "W"),))
         access_names = {"R": "read", "W": "write"}
         fence_edges = tuple((f"before:{access_names[before]}", f"after:{access_names[after]}")
@@ -364,7 +365,8 @@ def build_effect_proof_facts(request, evidence, fragment_id: str) -> L2EffectPro
     relations = tuple(EffectRelationFact(
         "relation:" + effect_id, effect_id, ("target:" + effect_id,),
         ("strengthened" if is_barrier_operation and effect_id == "fence:0"
-         and "microarchitecture_strengthened" in evidence.dimensions else relation_kind),
+         and ("microarchitecture_strengthened" in evidence.dimensions
+              or getattr(constraints.x86_barrier_contract, "context_identity", None)) else relation_kind),
         tuple(sorted(properties)), tuple(sorted(not_claimed)), runtime_contract_id,
         runtime_identity, True,
         fence_edges if effect_id == "fence:0" else ())

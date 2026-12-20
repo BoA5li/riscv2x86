@@ -4007,6 +4007,10 @@ def _translate_phase6_proof_pipeline(
         "requiredLibraries": list(rendered.required_libraries),
     }
     from .fence_semantics import BASE_ORDER_FENCE_CONTRACTS, READ_FENCE_CONTRACT, access_pairs
+    from .c_module.phase6c_x86_atomic_barrier import ScopedMFenceContract
+    chosen = selection.selected_plan.constraints
+    if isinstance(chosen.x86_barrier_contract, ScopedMFenceContract):
+        artifact["orderingProofScope"] = chosen.environment.closed_fence_context.scope()
     if renderer_semantic_contract_id in BASE_ORDER_FENCE_CONTRACTS:
         domain, _ = BASE_ORDER_FENCE_CONTRACTS[renderer_semantic_contract_id]
         artifact["orderingProofScope"] = {

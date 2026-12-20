@@ -104,6 +104,10 @@ def main() -> int:
         default=None,
         help="Versioned frontend whole-function facts and registered renderer contracts.",
     )
+    ap.add_argument("--isolated-fence-source", type=Path,
+                    help="Closed main program with private WB memory, trusted libc and no asynchronous observers")
+    ap.add_argument("--fence-clang", default="clang-10")
+    ap.add_argument("--fence-sysroot", default="/usr/riscv64-linux-gnu")
     ap.add_argument("--assume-ordinary-wb-scalar-order", action="store_true",
                     help="Declare ordinary coherent WB scalar accesses across fences, excluding streaming and special accesses")
     ap.add_argument("--assume-ordinary-wb-read-order", action="store_true",
@@ -256,6 +260,8 @@ def main() -> int:
                                    else csr_environment_contract.renderer_registry),
             allow_functional_fallbacks=args.allow_functional_fallbacks,
             validation_runner=validation_runner,
+            isolated_fence_source=args.isolated_fence_source,
+            fence_clang=args.fence_clang, fence_sysroot=args.fence_sysroot,
             assume_ordinary_wb_read_order=args.assume_ordinary_wb_read_order,
             assume_ordinary_wb_scalar_order=args.assume_ordinary_wb_scalar_order,
         )

@@ -58,6 +58,18 @@ def prove_barrier(r):
     semantic_id = r.candidate_plan.metadata.get("renderer_semantic_contract_id")
     if contract is None or not isinstance(semantic_id, str):
         return reject(r, SemanticProofReasonCode.PLAN_CONTRACT_MISSING)
+    from .c_module.phase6c_x86_atomic_barrier import ScopedMFenceContract
+    from .fence_context import eligible, MFENCE
+    if isinstance(contract, ScopedMFenceContract):
+        ctx = c.environment.closed_fence_context
+        if (not eligible(s, c.environment) or c.environment != r.target_environment
+                or semantic_id != MFENCE or contract.route != "full_hardware_fence"
+                or not contract.hardware_memory_fence or contract.instruction_serializing
+                or ctx.fragment_id != r.fragment_id
+                or ctx.scope()["scopeIdentity"] != contract.context_identity):
+            return reject(r, SemanticProofReasonCode.BARRIER_UNPRESERVED)
+    elif contract.ordering != s.barrier.ordering:
+        return reject(r, SemanticProofReasonCode.BARRIER_UNPRESERVED)
     # A fence has a valid zero-operand semantic domain.  Its observable
     # contract is the ordering edge plus the compiler shell; no synthetic
     # scalar binding may be introduced merely to satisfy a generic operand
@@ -65,7 +77,6 @@ def prove_barrier(r):
     if (s.operands.operands or c.operand_constraints or
             contract.semantic_contract_id != semantic_id or
             semantic_id not in r.target_semantic_catalog.semantic_contract_ids or
-            contract.ordering != s.barrier.ordering or
             contract.scope != s.barrier.scope or
             not s.barrier.compiler_barrier or
             not s.shell.has_memory_clobber or

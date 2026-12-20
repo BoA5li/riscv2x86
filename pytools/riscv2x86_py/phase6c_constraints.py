@@ -747,6 +747,7 @@ class TargetEnvironment:
     compiler_family: str = "gnu"
     compiler_version: str = "10+"
     target_cpu_profile_id: str = "x86_64.generic.v1"
+    closed_fence_context: object | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.architecture, TargetArchitecture):
