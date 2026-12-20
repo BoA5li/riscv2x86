@@ -1,0 +1,88 @@
+"""L3 stream comparison and x86 user-mode CPU selection."""
+import json
+from pathlib import Path
+import platform
+import shutil
+import sys
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+from riscv2x86_py import fence_program_validation as fence
+
+
+WARNING = b"warning: TCG doesn't support requested feature: CPUID.01H:ECX.vmx [bit 5]\n"
+
+
+class FenceTraceOutputTests(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.work = Path(tmp.name)
+
+    def test_cpu_scope(self):
+        self.assertEqual(fence.trace_command("source", "guest", "/rootfs"),
+                         ["qemu-riscv64", "-L", "/rootfs", "guest"])
+        self.assertEqual(fence.trace_command("target", "guest", "/rootfs"),
+                         ["qemu-x86_64", "-cpu", "max,vmx=off", "guest"])
+        with self.assertRaises(ValueError):
+            fence.trace_command("unknown", "guest", "")
+
+    def test_diagnostics_never_filtered(self):
+        expected = (b"ok\n", b"")
+        with self.assertRaises(fence.TraceOutputMismatch) as failure:
+            fence.compare_trace_output(self.work, "target", expected, (expected[0], WARNING))
+        self.assertEqual(failure.exception.side, "target")
+        data = json.loads((self.work / "trace-comparison.json").read_text())
+        self.assertFalse(data["matched"])
+        self.assertEqual(list(data["changed"]), ["stderr"])
+        self.assertEqual(data["changed"]["stderr"]["firstDifferentByte"], 0)
+
+    def test_changed_guest_streams(self):
+        with self.assertRaises(fence.TraceOutputMismatch) as failure:
+            fence.compare_trace_output(self.work, "source", (b"123", b"err\xff"),
+                                       (b"12", b"err\x00"))
+        changes = failure.exception.channels
+        self.assertEqual(changes["stdout"]["firstDifferentByte"], 2)
+        self.assertEqual(changes["stderr"]["firstDifferentByte"], 3)
+
+    def test_matched_streams_still_require_completed_execution(self):
+        output = (b"ok", b"guest message")
+        with patch.object(fence.subprocess, "run", return_value=SimpleNamespace(stdout=b"-singlestep")), \
+                patch.object(fence, "execute", return_value=output) as execute:
+            (self.work / "pc.log").write_text("Trace 0: 0x0 [0/10/0/0]\n")
+            with self.assertRaisesRegex(ValueError, "incomplete-or-unexecuted"):
+                fence.trace(self.work, fence.trace_command("target", "prog", ""),
+                            {"start": 16, "end": 19}, output, side="target")
+            self.assertEqual(execute.call_args.args[2][-3:], ["-cpu", "max,vmx=off", "prog"])
+
+    def test_calibrated_argv_preserved(self):
+        backend = SimpleNamespace(command=lambda *args: ["pinned", "-cpu", "fixed", "guest", args[-1]],
+                                  parse_capture=None, validate=None)
+        with patch.dict(sys.modules, {"riscv2x86_py.l3_fence_backend": backend}), \
+                patch.object(fence, "execute", return_value=(b"ok", b"unexpected")) as execute:
+            with self.assertRaises(fence.TraceOutputMismatch):
+                fence.calibrated_trace(self.work, {}, "target", "guest",
+                                       {"start": 16, "end": 19}, (b"ok", b""))
+            self.assertEqual(execute.call_args.args[2], ["pinned", "-cpu", "fixed", "guest"])
+
+    def test_nonzero_exit_keeps_raw_stderr(self):
+        with self.assertRaisesRegex(ValueError, "nonzero-exit:7"):
+            fence.execute(self.work, "trace", [sys.executable, "-c",
+                          "import sys; sys.stderr.write('guest error'); sys.exit(7)"])
+        self.assertEqual((self.work / "trace.stderr").read_bytes(), b"guest error")
+
+    @unittest.skipUnless(platform.machine() == "x86_64" and shutil.which("gcc") and
+                         shutil.which("qemu-x86_64"), "requires x86 GCC and qemu-x86_64")
+    def test_real_x86_trace(self):
+        source = self.work / "program.c"
+        source.write_text('#include <stdio.h>\n'
+                          'void unit(void){__asm__ volatile ("mfence" ::: "memory");}'
+                          'int main(void){unit(); puts("ok"); fputs("guest", stderr); return 0;}')
+        binary, region, _ = fence.build(source, "target", "gcc", self.work, "unit")
+        expected = fence.execute(self.work, "native", [binary])
+        self.assertEqual(expected, (b"ok\n", b"guest"))
+        result = fence.trace(self.work / "target", fence.trace_command("target", binary, ""),
+                             region, expected, side="target")
+        self.assertEqual(result["executions"], 1)

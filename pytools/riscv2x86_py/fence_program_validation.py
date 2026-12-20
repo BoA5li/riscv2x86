@@ -3,6 +3,7 @@
 PC traces establish execution of the decoded instruction, not physical ordering.
 This bounded experiment does not issue a production backend certificate.
 """
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -105,7 +106,48 @@ def hits(lines, region):
     return len(observed) // 2
 
 
-def trace(work, command, region, expected):
+# The uncalibrated x86 user-mode TCG profile explicitly excludes VMX.
+# Never override a calibrated backend's pinned CPU or strip guest stderr.
+X86_TRACE_CPU = "max,vmx=off"
+
+
+def trace_command(side, binary, sysroot):
+    if side == "source":
+        return ["qemu-riscv64", "-L", sysroot, binary]
+    if side == "target":
+        return ["qemu-x86_64", "-cpu", X86_TRACE_CPU, binary]
+    raise ValueError("fence.trace.unknown-side")
+
+
+class TraceOutputMismatch(ValueError):
+    def __init__(self, side, channels):
+        self.side = side
+        self.channels = channels
+        super().__init__("fence.trace.output-changed")
+
+
+def compare_trace_output(work, side, expected, actual):
+    """Compare raw streams, preserving every byte, including emulator diagnostics."""
+    changed = {}
+    for index, channel in enumerate(("stdout", "stderr")):
+        before, after = expected[index], actual[index]
+        if before == after:
+            continue
+        offset = next((i for i, (left, right) in enumerate(zip(before, after))
+                       if left != right), min(len(before), len(after)))
+        changed[channel] = {
+            "firstDifferentByte": offset,
+            "expectedBytes": len(before), "observedBytes": len(after),
+            "expectedDigest": "sha256:" + sha256(before).hexdigest(),
+            "observedDigest": "sha256:" + sha256(after).hexdigest(),
+        }
+    save(work / "trace-comparison.json", {"side": side, "changed": changed,
+                                         "matched": not changed})
+    if changed:
+        raise TraceOutputMismatch(side, changed)
+
+
+def trace(work, command, region, expected, *, side):
     tool = command[0]
     help_text = subprocess.run([tool, "-help"], capture_output=True, timeout=10).stdout
     step = "-one-insn-per-tb" if b"-one-insn-per-tb" in help_text else "-singlestep"
@@ -113,8 +155,7 @@ def trace(work, command, region, expected):
     span = hex(region["start"]) + ".." + hex(region["end"])
     output = execute(work, "trace", [tool, step, "-d", "exec,nochain", "-D", tracefile,
                                      "-dfilter", span, *command[1:]])
-    if output != expected:
-        raise ValueError("fence.trace.output-changed")
+    compare_trace_output(work, side, expected, output)
     with tracefile.open() as lines:
         return {"executions": hits(lines, region), "traceDigest": digest(tracefile)}
 
@@ -129,8 +170,7 @@ def calibrated_trace(work, backend, side, binary, region, expected):
     options = command(backend, side, binary, region, path, token)
     if options[-1] != token:
         raise ValueError("fence.trace.unsupported-command")
-    if execute(work, "trace", options[:-1]) != expected:
-        raise ValueError("fence.trace.output-changed")
+    compare_trace_output(work, side, expected, execute(work, "trace", options[:-1]))
     raw = path.read_text()
     count = sum(line.startswith("B ") for line in raw.splitlines())
     parsed = parse_capture(raw, token, "riscv64" if side == "source" else "x86_64", region, count)
@@ -196,9 +236,12 @@ def evaluate(source, dest, clang, sysroot, backend_path=None):
             from .l3_fence_backend import validate
             backend = validate(backend_path)
         traces = {}
-        for side, cmd in (("source", rv), ("target", ["qemu-x86_64", *native])):
+        for side in ("source", "target"):
             if backend is None:
-                traces[side] = trace(dest / side, cmd, builds[side][1], original)
+                cmd = trace_command(side, builds[side][0], sysroot)
+                traces[side] = trace(dest / side, cmd, builds[side][1], original, side=side)
+                if side == "target":
+                    traces[side]["cpu"] = X86_TRACE_CPU
             else:
                 traces[side] = calibrated_trace(dest / side, backend, side, builds[side][0],
                                                 builds[side][1], original)
@@ -212,6 +255,9 @@ def evaluate(source, dest, clang, sysroot, backend_path=None):
         layers[stage] = {"status": "verified", "method": "bounded-qemu-pc-trace" if backend is None
                          else "calibrated-fence-region", "traces": traces}
         record["status"] = "verified"
+    except TraceOutputMismatch as exc:
+        record.update(stoppedAt=stage, reason=str(exc), traceSide=exc.side,
+                      outputDifferences=exc.channels)
     except (KeyError, ValueError, TypeError, OSError, subprocess.SubprocessError) as exc:
         record.update(stoppedAt=stage, reason=str(exc))
     save(dest / "fence-evaluation.json", record)
