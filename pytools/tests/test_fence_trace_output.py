@@ -51,7 +51,10 @@ class FenceTraceOutputTests(unittest.TestCase):
         output = (b"ok", b"guest message")
         with patch.object(fence.subprocess, "run", return_value=SimpleNamespace(stdout=b"-singlestep")), \
                 patch.object(fence, "execute", return_value=output) as execute:
-            (self.work / "pc.log").write_text("Trace 0: 0x0 [0/10/0/0]\n")
+            def capture(*args):
+                (self.work / "pc.log").write_text("Trace 0: 0x0 [0/10/0/0]\n")
+                return output
+            execute.side_effect = capture
             with self.assertRaisesRegex(ValueError, "incomplete-or-unexecuted"):
                 fence.trace(self.work, fence.trace_command("target", "prog", ""),
                             {"start": 16, "end": 19}, output, side="target")
@@ -86,3 +89,21 @@ class FenceTraceOutputTests(unittest.TestCase):
         result = fence.trace(self.work / "target", fence.trace_command("target", binary, ""),
                              region, expected, side="target")
         self.assertEqual(result["executions"], 1)
+
+    def test_guest_pc_formats(self):
+        for fmt in ("Trace 0xabc [0x{}]", "Trace 0: 0xabc [0/{}/0/0]",
+                    " Trace 0: 0xabc [0x0/0x{}/0x1] unit"):
+            rows = [fmt.format(pc) for pc in ("ff", "10", "13", "10", "13", "aa")]
+            self.assertEqual(fence.hits(rows, dict(start=16, end=19), report={"unfiltered": True}), 2)
+
+    def test_missing_and_ambiguous_evidence(self):
+        for pcs, failure in (([], "no-trace-rows"), (["ff"], "no-region-hit"),
+                             (["10"], "missing-successor"),
+                             (["10", "zz", "13"], "unrecognized-trace-row"),
+                             (["10", "ff", "13"], "unexpected-pc-sequence"),
+                             (["10", "11", "13"], "unexpected-pc-sequence")):
+            report = {"unfiltered": True}
+            rows = [f"Trace 0: 0x10 [0/{pc}/0/0]" for pc in pcs]
+            with self.assertRaises(ValueError):
+                fence.hits(rows, dict(start=16, end=19), report=report)
+            self.assertEqual(report["failure"], failure)

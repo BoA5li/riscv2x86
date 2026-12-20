@@ -95,15 +95,58 @@ def verify_machine(src, dst, scope):
         raise ValueError("fence.machine.order-mismatch")
 
 
-def hits(lines, region):
-    # QEMU -d exec,nochain prints [cs_base/guest_pc/flags/...].
-    pcs = (int(match[1], 16) for line in lines
-           if (match := re.search(r"^Trace\s+\d+:.*?\[[\da-fA-F]+/([\da-fA-F]+)/", line)))
-    observed = [pc for pc in pcs if region["start"] <= pc <= region["end"]]
-    pair = [region["start"], region["end"]]
-    if not observed or observed != pair * (len(observed) // 2):
-        raise ValueError("fence.trace.incomplete-or-unexecuted-region")
-    return len(observed) // 2
+# Never interpret the host TB pointer as the guest address. Older QEMU
+# versions print a single bracketed guest PC instead of a tuple.
+_TRACE = re.compile(
+    r"^\s*Trace\s+(?:\d+:\s*)?(?:0x)?[0-9a-f]+\s+\[\s*"
+    r"(?:(?:0x)?[0-9a-f]+/((?:0x)?[0-9a-f]+)/(?:0x)?[0-9a-f]+"
+    r"(?:/(?:0x)?[0-9a-f]+)*|((?:0x)?[0-9a-f]+))\s*\]", re.I)
+
+
+def hits(lines, region, *, report=None):
+    start, end = region["start"], region["end"]
+    if start >= end:
+        raise ValueError("fence.trace.invalid-region")
+    info = report if report is not None else {}
+    info.update(start=hex(start), end=hex(end), traceRows=0, parsed=0,
+                starts=0, successors=0, examples=[], regionPCs=[])
+    pending = invalid = False
+    for line in lines:
+        if not re.match(r"^\s*Trace\s", line, re.I):
+            continue
+        info["traceRows"] += 1
+        match = _TRACE.match(line)
+        if not match:
+            if len(info["examples"]) < 3:
+                info["examples"].append(line.strip()[:200])
+            continue
+        pc = int(match[1] or match[2], 16)
+        info["parsed"] += 1
+        if not start <= pc <= end:
+            # In an unfiltered stream the next PC must be the fall-through.
+            if pending and info.get("unfiltered"):
+                invalid = True
+            continue
+        if len(info["regionPCs"]) < 12:
+            info["regionPCs"].append(hex(pc))
+        info["starts"] += int(pc == start)
+        info["successors"] += int(pc == end)
+        if pc != (end if pending else start):
+            invalid = True
+        pending = pc == start
+    if info["parsed"] != info["traceRows"]:
+        info["failure"] = "unrecognized-trace-row"
+    elif not info["traceRows"]:
+        info["failure"] = "no-trace-rows"
+    elif invalid:
+        info["failure"] = "unexpected-pc-sequence"
+    elif pending:
+        info["failure"] = "missing-successor"
+    elif not info["starts"]:
+        info["failure"] = "no-region-hit"
+    else:
+        return info["starts"]
+    raise ValueError("fence.trace.incomplete-or-unexecuted-region")
 
 
 # The uncalibrated x86 user-mode TCG profile explicitly excludes VMX.
@@ -153,11 +196,24 @@ def trace(work, command, region, expected, *, side):
     step = "-one-insn-per-tb" if b"-one-insn-per-tb" in help_text else "-singlestep"
     tracefile = work / "pc.log"
     span = hex(region["start"]) + ".." + hex(region["end"])
+    # Avoid dependence on x86 TCG address filtering. Stream the log and
+    # retain only bounded diagnostics, never register dumps.
+    options = [] if side == "target" else ["-dfilter", span]
+    tracefile.unlink(missing_ok=True)
     output = execute(work, "trace", [tool, step, "-d", "exec,nochain", "-D", tracefile,
-                                     "-dfilter", span, *command[1:]])
+                                     *options, *command[1:]])
     compare_trace_output(work, side, expected, output)
-    with tracefile.open() as lines:
-        return {"executions": hits(lines, region), "traceDigest": digest(tracefile)}
+    report = {"side": side, "unfiltered": not options, "step": step}
+    try:
+        with tracefile.open(errors="replace") as lines:
+            count = hits(lines, region, report=report)
+        checksum = sha256()
+        with tracefile.open("rb") as stream:
+            for block in iter(lambda: stream.read(1048576), b""):
+                checksum.update(block)
+        return {"executions": count, "traceDigest": "sha256:" + checksum.hexdigest()}
+    finally:
+        save(work / "trace-pc.json", report)
 
 
 def calibrated_trace(work, backend, side, binary, region, expected):
