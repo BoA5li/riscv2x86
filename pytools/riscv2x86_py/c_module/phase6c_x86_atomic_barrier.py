@@ -6,7 +6,8 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING
 
-from ..fence_semantics import BASE_ORDER_FENCE_CONTRACTS, RW_PAIRS, access_pairs, base_order_covers
+from ..fence_semantics import (BASE_ORDER_FENCE_CONTRACTS, RW_PAIRS,
+                               FenceOrderObligations, access_pairs)
 from ..plan_types import TargetLoweringKind, TargetLoweringPlan
 from ..source_model import (
     SourceAtomicKind,
@@ -227,17 +228,6 @@ def derive_x86_atomic_constraints(source_model: SourceSemanticModel, candidate_p
         preserve_cc_clobber=True))
 
 
-def _fence_order_obligations(source_pairs, target_pairs, *, target_applicable):
-    """Describe the pair relation separately from other approval prerequisites."""
-    return {
-        "requiredPairs": json.dumps(source_pairs),
-        "candidateTargetPairs": json.dumps(target_pairs),
-        "targetOrderApplicable": target_applicable,
-        "uncoveredPairs": json.dumps([pair for pair in source_pairs if pair not in target_pairs]),
-        "additionalTargetFencePairs": json.dumps([pair for pair in target_pairs if pair not in source_pairs]),
-    }
-
-
 def derive_x86_barrier_constraints(source_model: SourceSemanticModel, candidate_plan: TargetLoweringPlan, target_environment: "TargetEnvironment") -> "TargetConstraintDerivationResult":
     """Derive explicit barrier obligations; never infer an mfence mapping."""
     from ..phase6c_constraints import TargetConstraintModel, TargetMemoryConstraint, TargetControlFlowConstraint, TargetConstraintDerivationResult
@@ -272,20 +262,21 @@ def derive_x86_barrier_constraints(source_model: SourceSemanticModel, candidate_
         shell_applicable = (not source_model.memory.reads_memory and not source_model.memory.writes_memory
                             and barrier.hardware_memory_barrier and not barrier.instruction_serializing
                             and source_model.shell.is_volatile and source_model.shell.clobbers == ("memory",))
-        if (not base_order_covers(semantic_id, barrier.ordering, barrier.scope, target_environment)
-                or not shell_applicable):
-            required_pairs = (access_pairs(barrier.ordering)
-                              if isinstance(barrier.ordering, SourceFenceOrdering) else ())
+        if not isinstance(barrier.ordering, SourceFenceOrdering):
+            return _failure(candidate_plan, "X86_BARRIER_SEMANTICS_UNSUPPORTED",
+                            {"reason": "ordinary-wb-fence-contract-unproved"})
+        order = FenceOrderObligations(access_pairs(barrier.ordering), guaranteed_pairs,
+                                      target_applicable and shell_applicable)
+        if not order.covers:
             return _failure(candidate_plan, "X86_BARRIER_SEMANTICS_UNSUPPORTED", {
                 "reason": "ordinary-wb-fence-contract-unproved",
                 "fenceCandidateDisposition": "proof-required",
                 "requiredDeployment": domain,
                 "deploymentDeclared": deployment_declared,
                 "compilerShellApplicable": shell_applicable,
-                **_fence_order_obligations(required_pairs, guaranteed_pairs,
-                                           target_applicable=target_applicable and shell_applicable),
+                **order.details(),
                 "pairsCoveredByTargetOrderUnderDeployment": json.dumps([
-                    pair for pair in required_pairs
+                    pair for pair in order.required
                     if pair in guaranteed_pairs and target_applicable and shell_applicable
                 ]),
             })
@@ -314,12 +305,13 @@ def derive_x86_barrier_constraints(source_model: SourceSemanticModel, candidate_
                 "sourceOrdering": barrier.ordering.value,
             }
             if candidate_plan.metadata.get("renderer_semantic_contract_id") == "x86.gnu-att.mfence.ordinary-rw.v2":
-                details.update(_fence_order_obligations(
+                order = FenceOrderObligations(
                     access_pairs(barrier.ordering), RW_PAIRS,
-                    target_applicable=(barrier.hardware_memory_barrier
-                                       and barrier.scope is SourceBarrierScope.SYSTEM
-                                       and "x86:hardware_fence" in target_environment.available_features),
-                ))
+                    (barrier.hardware_memory_barrier
+                     and barrier.scope is SourceBarrierScope.SYSTEM
+                     and "x86:hardware_fence" in target_environment.available_features),
+                )
+                details.update(order.details())
                 details["fenceCandidateDisposition"] = "proof-required"
             return _failure(candidate_plan, "X86_BARRIER_SEMANTICS_UNSUPPORTED", details)
         semantic_id = "x86.gnu-att.mfence.ordinary-rw.v2"

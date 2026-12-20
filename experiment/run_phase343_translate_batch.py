@@ -68,6 +68,14 @@ def classify(row, directory):
                 ]
                 if obligations:
                     record["fenceCandidateObligations"] = obligations
+                    # Keep historical diagnostics but never queue under-covering
+                    # or unavailable contracts for extra-order equivalence.
+                    record["fenceContextObligations"] = [
+                        {"candidateIndex": index,
+                         "additionalPairs": json.loads(plan["details"]["contextProofPairs"])}
+                        for index, plan in enumerate(obligations)
+                        if plan["details"].get("fenceOrderDecision") == "context-proof-required"
+                    ]
             if failed:
                 record["verificationDetail"] = finding.get("verificationDetail")
                 record["compilerFragmentJoin"] = fragment.get("compilerFragmentJoin")
