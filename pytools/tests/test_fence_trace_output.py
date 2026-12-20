@@ -107,3 +107,25 @@ class FenceTraceOutputTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 fence.hits(rows, dict(start=16, end=19), report=report)
             self.assertEqual(report["failure"], failure)
+
+    def test_qemu_211_guest_address(self):
+        # Real startup row, then synthetic fence and fall-through records.
+        rows = ["Trace 0x557e9df0f100 [0: 0000004000802090] ",
+                "Trace 0x557e9df0f200 [0: 0000000000400990] probe_0",
+                "Trace 0x557e9df0f340 [0: 0000000000400993]"]
+        report = {"unfiltered": True}
+        self.assertEqual(fence.hits(rows, dict(start=0x400990, end=0x400993),
+                                    report=report), 1)
+        self.assertEqual(report["parsed"], 3)
+        self.assertEqual(report["regionPCs"], ["0x400990", "0x400993"])
+
+    def test_legacy_host_pointer_and_malformed_pc(self):
+        for field, reason in (("0: 0000004000802090", "no-region-hit"),
+                              ("0:", "unrecognized-trace-row"),
+                              ("0: 10zz", "unrecognized-trace-row"),
+                              ("0: 10/13/00", "unrecognized-trace-row")):
+            report = {"unfiltered": True}
+            rows = [f"Trace 0x10 [{field}]", "Trace 0x13 [0: 0000000000000040]"]
+            with self.assertRaises(ValueError):
+                fence.hits(rows, dict(start=16, end=19), report=report)
+            self.assertEqual(report["failure"], reason)

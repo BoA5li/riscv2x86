@@ -96,11 +96,11 @@ def verify_machine(src, dst, scope):
 
 
 # Never interpret the host TB pointer as the guest address. Older QEMU
-# versions print a single bracketed guest PC instead of a tuple.
+# versions print [guest_pc] or [index: guest_pc] instead of a tuple.
 _TRACE = re.compile(
     r"^\s*Trace\s+(?:\d+:\s*)?(?:0x)?[0-9a-f]+\s+\[\s*"
     r"(?:(?:0x)?[0-9a-f]+/((?:0x)?[0-9a-f]+)/(?:0x)?[0-9a-f]+"
-    r"(?:/(?:0x)?[0-9a-f]+)*|((?:0x)?[0-9a-f]+))\s*\]", re.I)
+    r"(?:/(?:0x)?[0-9a-f]+)*|(?:[0-9]+:\s*)?((?:0x)?[0-9a-f]+))\s*\]", re.I)
 
 
 def hits(lines, region, *, report=None):
