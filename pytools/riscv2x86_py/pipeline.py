@@ -1318,7 +1318,7 @@ def run(
     validation_runner: PipelineValidationRunner | None = None,
     assume_ordinary_wb_read_order: bool = False,
     assume_ordinary_wb_scalar_order: bool = False,
-    isolated_fence_source=None, fence_clang="clang-10", fence_sysroot="/usr/riscv64-linux-gnu",
+    closed_program_source=None, isolated_fence_source=None, fence_clang="clang-10", fence_sysroot="/usr/riscv64-linux-gnu",
 ) -> dict:
     findings: List[Finding] = load_report(in_json)
     architecture_profiles={}
@@ -1905,7 +1905,12 @@ def run(
         )
 
         environment = public_environment
-        if isolated_fence_source is not None:
+        if closed_program_source is not None and len(findings) == 1 and xlen == 64:
+            from .fence_context import try_bind_context
+            closed = try_bind_context(closed_program_source, f, fence_clang, fence_sysroot, ar.machine_code)
+            if closed is not None:
+                environment = replace(public_environment, closed_fence_context=closed)
+        elif isolated_fence_source is not None:
             from .fence_context import bind_context
             if len(findings) != 1 or xlen != 64:
                 raise ValueError("fence.context.single-rv64-fragment-required")

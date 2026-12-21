@@ -104,6 +104,8 @@ def main() -> int:
         default=None,
         help="Versioned frontend whole-function facts and registered renderer contracts.",
     )
+    ap.add_argument("--closed-program-source", type=Path,
+                    help="Whole main, ordinary private WB memory, trusted libc, no asynchronous observers")
     ap.add_argument("--isolated-fence-source", type=Path,
                     help="Closed main program with private WB memory, trusted libc and no asynchronous observers")
     ap.add_argument("--fence-clang", default="clang-10")
@@ -260,7 +262,7 @@ def main() -> int:
                                    else csr_environment_contract.renderer_registry),
             allow_functional_fallbacks=args.allow_functional_fallbacks,
             validation_runner=validation_runner,
-            isolated_fence_source=args.isolated_fence_source,
+            isolated_fence_source=args.isolated_fence_source, closed_program_source=args.closed_program_source,
             fence_clang=args.fence_clang, fence_sysroot=args.fence_sysroot,
             assume_ordinary_wb_read_order=args.assume_ordinary_wb_read_order,
             assume_ordinary_wb_scalar_order=args.assume_ordinary_wb_scalar_order,

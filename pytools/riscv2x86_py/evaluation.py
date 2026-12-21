@@ -701,6 +701,10 @@ def run_evaluation(
                        _overall(tuple(ValidationStatus(str(item["status"])) for item in terminal)),
                        tuple(sorted({reason for item in terminal for reason in item["reasonCodes"]})),
                        None, plan=plan, environment=environment, skip_requirement_linkage=True)
+    if "--closed-program" in request.translation_command:
+        from .closed_program import resolve_request
+        request = resolve_request(request, report, replay)
+        plan = load_validation_plan(request.validation_plan)
     from .requirement_staging import RequirementArtifactError
     try:
         _materialize_l2_resolution_plans(request, report, archive, replay)
@@ -1485,7 +1489,8 @@ def _translation_evaluation_linkage(
         "l2RequirementManifestDigest": _digest_file(l2_path) if not static_l2 and l2_path.is_file() else "",
         "l2Requirements": l2_requirements,
         "l3RequirementManifestPath": (
-            l3_path.relative_to(work).as_posix() if l3_path.is_file() else ""
+            (l3_path.relative_to(work) if l3_path.is_relative_to(work) else l3_path).as_posix()
+            if l3_path.is_file() else ""
         ),
         "l3RequirementManifestDigest": _digest_file(l3_path) if l3_path.is_file() else "",
         "l3Requirements": l3_requirements,

@@ -262,6 +262,8 @@ def _inject_csr_authority(raw_report: Path, source: Path, sidecar: Path) -> None
 def main() -> int:
     parser = argparse.ArgumentParser("riscv2x86-automatic-translation")
     parser.add_argument("--frontend", required=True)
+    parser.add_argument("--closed-program", action="store_true")
+    parser.add_argument("--inspection-sysroot")
     parser.add_argument("--source", required=True)
     parser.add_argument("--source-root", required=True)
     parser.add_argument("--report", required=True)
@@ -453,6 +455,11 @@ def main() -> int:
             return preflight_failure("csr_environment_binding", exc)
     backend = [sys.executable, "-m", "riscv2x86_py.cli", "--in", str(raw),
                "--out", str(report), "--xlen", "64", "--skip-verify"]
+    if args.closed_program:
+        if project_contract is not None or args.inspection_sysroot != sysroot:
+            raise ValueError("closed-program.inspection-context-mismatch")
+        backend.extend(["--closed-program-source", args.source, "--fence-clang", "clang",
+                        "--fence-sysroot", sysroot])
     if args.privileged_environment_sidecar:
         try:
             environment = load_privileged_environment_manifest(

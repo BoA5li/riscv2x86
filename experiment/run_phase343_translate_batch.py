@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Translation-only runner for the frozen Phase341 corpus with compiler evidence."""
+"""Translation and optional closed-program validation runner for the frozen Phase341 corpus with compiler evidence."""
 import argparse
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
@@ -101,6 +101,9 @@ def main():
     parser.add_argument("--case", action="append", default=[], help="Select a corpus case by name. May be repeated.")
     parser.add_argument("--assume-ordinary-wb-scalar-order", action="store_true")
     parser.add_argument("--assume-ordinary-wb-read-order", action="store_true")
+    parser.add_argument("--closed-program", action="store_true",
+                        help="Allow execution of trusted standalone programs with private WB memory, "
+                             "trusted libc and no asynchronous observers; evaluate scoped approvals")
     parser.add_argument("--jobs", type=int, default=1)
     parser.add_argument("--timeout", type=int, default=600, help="Seconds per stage")
     parser.add_argument("--suite", choices=["all", *SUITES], default="all")
@@ -153,6 +156,9 @@ def main():
     output.mkdir(parents=True, exist_ok=True)
     run = Path(tempfile.mkdtemp(prefix="phase345-translate-batch-", dir=output))
     env = dict(os.environ, PYTHONPATH=str(tooling / "pytools"))
+    if args.closed_program:
+        sys.path.insert(0, str(tooling / "pytools"))
+        from riscv2x86_py.closed_program import approved
     flags = ["--target=riscv64-linux-gnu", f"--sysroot={sysroot}", "-march=rv64gc",
              "-mabi=lp64d", "-std=gnu11"]
     write(run / "configuration.json", {
@@ -161,7 +167,7 @@ def main():
         "frontendFlags": flags, "inspectionCompiler": clang,
         "inspectionCompilerSha256": digest(Path(clang)),
         "suite": args.suite, "selectedCases": sorted(set(args.case)), "retryFrom": str(args.retry_from.resolve()) if args.retry_from else None,
-        "validationExecuted": False,
+        "closedProgram": args.closed_program,
         "assumeOrdinaryWbReadOrder": args.assume_ordinary_wb_read_order,
         "assumeOrdinaryWbScalarOrder": args.assume_ordinary_wb_scalar_order,
         "environmentCases": "translation under common frontend configuration; no environment sidecar or harness",
@@ -188,6 +194,8 @@ def main():
             ("translation", [sys.executable, "-m", "riscv2x86_py.cli", "--in", enriched, "--out", translated,
                              "--xlen", "64", "--ghidra-install-dir", ghidra, "--skip-verify",
                              "--require-frontend-analysis",
+                             *(["--closed-program-source", source, "--fence-clang", clang,
+                                "--fence-sysroot", sysroot] if args.closed_program else []),
                              *(["--assume-ordinary-wb-read-order"]
                                if args.assume_ordinary_wb_read_order else []),
                              *(["--assume-ordinary-wb-scalar-order"]
@@ -201,6 +209,10 @@ def main():
         stage = "frontend"
         try:
             for stage, command in stages:
+                if stage == "materialization" and args.closed_program and approved(translated):
+                    stage = "evaluation"
+                    command = [sys.executable, "-m", "riscv2x86_py.closed_program",
+                               "--evaluate", source, directory, clang, sysroot]
                 with (directory / f"{stage}.log").open("w", encoding="utf-8") as log:
                     code = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, cwd=tooling,
                                           env=env, timeout=args.timeout, check=False).returncode
@@ -211,6 +223,15 @@ def main():
                     # candidate_apply_cli still validates the report and the sealed archive.
                     record["translationExitCode"] = code
                     continue
+                if stage == "evaluation" and not code:
+                    evaluation = read(directory / "evaluation-result.json")
+                    record["evaluation"] = evaluation
+                    record["validationExecuted"] = any(
+                        (a.get("validation") or {}).get("layers") for a in evaluation["attempts"])
+                    shutil.copyfile(directory / "evaluation/candidate-artifact-manifest.json",
+                                    directory / "candidate-manifest.json")
+                    (directory / "candidate-staging").symlink_to("evaluation/candidate-staging",
+                                                                target_is_directory=True)
                 if code:
                     record.update(status=f"{stage}_failed", exitCode=code)
                     if stage == "frontend" and raw.is_file():
@@ -249,7 +270,9 @@ def main():
                  "statuses": counts}
                 for (suite, op), counts in sorted(by_instruction.items())
             ],
-            "validationExecuted": False,
+            "validationExecuted": any(r.get("validationExecuted") for r in records),
+            "evaluationCounts": dict(Counter(
+                r.get("evaluation", {}).get("status", "not_run") for r in records)),
         }
 
     records = []

@@ -162,3 +162,11 @@ def eligible(source, env):
             and not source.memory.reads_memory and not source.memory.writes_memory
             and source.shell.is_volatile and source.shell.clobbers == ("memory",)
             and env.compiler_family == "gnu" and "x86:hardware_fence" in env.available_features)
+
+
+def try_bind_context(path, finding, clang, sysroot, machine_code):
+    """An optional context proof cannot authorize a candidate on failure."""
+    try:
+        return bind_context(path, finding, clang, sysroot, machine_code)
+    except (ValueError, OSError, TypeError, KeyError, AttributeError, subprocess.SubprocessError):
+        return None

@@ -209,6 +209,8 @@ _BUILTIN_FACTORIES: Mapping[str, ValidatorFactory] = {
     "automatic-l2-operand-differential": _automatic_l2_operand_factory,
     "automatic-l2-effect-differential": _automatic_l2_effect_factory,
     "automatic-l2-functional-relation": _automatic_l2_functional_relation_factory,
+    "closed-program-layer": lambda config: __import__(
+        "riscv2x86_py.closed_program", fromlist=["factory"]).factory(config),
     "l0-build-matrix": _l0_build_matrix_factory,
     "native-l0-build-matrix": lambda config: __import__("riscv2x86_py.native_l0_materialization",fromlist=["factory"]).factory(config),
     "l1-functional-differential": _l1_differential_factory,

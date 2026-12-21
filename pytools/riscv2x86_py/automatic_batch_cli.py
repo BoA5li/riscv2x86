@@ -1064,7 +1064,7 @@ def _explicit_l2_providers(
 
 def prepare_automatic_inventory(
     input_path: str | Path, inventory_directory: str | Path, *, frontend: str | Path,
-    timeout: int = 60, allow_functional_fallbacks: bool = False,
+    timeout: int = 60, allow_functional_fallbacks: bool = False, closed_program: bool = False,
     l3_producer_timeout: int = 120,
     harness_directory: str | Path | None = None,
     privileged_config_directory: str | Path | None = None,
@@ -1777,6 +1777,10 @@ def prepare_automatic_inventory(
                 route=validators['L3']['config'];route['clang']=str(Path(shutil.which('clang') or 'clang').resolve())
                 validators['L3']={'type':'l3-mechanism-route','config':{'schemaVersion':'riscv2x86.l3-mechanism-route.v1',
                     'selectionPath':str(Path(l3_mechanism_selections).resolve()),'selectionDigest':_digest(Path(l3_mechanism_selections)),'routeConfig':route}}
+        if (closed_program and mode == "main" and not inspection_error
+                and project_contract is None and "L3" not in validators
+                and not allow_functional_fallbacks):
+            translation.extend(["--closed-program", "--inspection-sysroot", _sysroot()])
         _write_json(case_dir / "validation-plan.json", plan)
         request = {"schemaVersion": "riscv2x86.evaluation-request.v2",
                    "sourceRoot": str(source_root), "sourceRelativePath": relative,
@@ -1964,6 +1968,8 @@ def prepare_automatic_inventory(
 def main() -> int:
     parser = argparse.ArgumentParser("riscv2x86-auto-evaluate")
     parser.add_argument("--input", required=True, help="C file or corpus directory")
+    parser.add_argument("--closed-program", action="store_true",
+                        help="Declare private ordinary WB memory, trusted libc and no async observers for standalone mains")
     parser.add_argument("--frontend", required=True)
     parser.add_argument("--output-directory", required=True)
     parser.add_argument("--jobs", type=int, default=1)
@@ -2015,7 +2021,7 @@ def main() -> int:
     output = Path(args.output_directory).resolve()
     inventory = output.with_name(output.name + "-inventory")
     try:
-        prepare_automatic_inventory(args.input, inventory, frontend=args.frontend,
+        prepare_automatic_inventory(args.input, inventory, frontend=args.frontend, closed_program=args.closed_program,
                                     timeout=args.timeout_seconds,
                                     l3_producer_timeout=args.l3_producer_timeout_seconds,
                                     allow_functional_fallbacks=args.allow_functional_fallbacks,
