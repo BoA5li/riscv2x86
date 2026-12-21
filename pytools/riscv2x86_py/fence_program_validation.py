@@ -63,9 +63,9 @@ def build(source, side, cc, directory, function):
 
 
 def verify_machine(src, dst, scope):
-    from .fence_context import DIRECTIONAL
+    from .fence_context import CLOSED_ORDERS
     order = "_".join("".join(src[k]).lower() for k in ("predecessors", "successors"))
-    if (order not in DIRECTIONAL or order != scope["sourceOrdering"]
+    if (order not in CLOSED_ORDERS or order != scope["sourceOrdering"]
             or src["machine"] != 243 or dst["machine"] != 62 or dst["kind"] != "ordinary-rw-fence"
             or mechanism(bytes.fromhex(src["bytes"]), 243) != src
             or mechanism(bytes.fromhex(dst["bytes"]), 62) != dst

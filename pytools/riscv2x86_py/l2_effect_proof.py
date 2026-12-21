@@ -366,7 +366,9 @@ def build_effect_proof_facts(request, evidence, fragment_id: str) -> L2EffectPro
         "relation:" + effect_id, effect_id, ("target:" + effect_id,),
         ("strengthened" if is_barrier_operation and effect_id == "fence:0"
          and ("microarchitecture_strengthened" in evidence.dimensions
-              or getattr(constraints.x86_barrier_contract, "context_identity", None)) else relation_kind),
+              or (getattr(constraints.x86_barrier_contract, "context_identity", None)
+                  and source.barrier.ordering != constraints.x86_barrier_contract.ordering))
+         else relation_kind),
         tuple(sorted(properties)), tuple(sorted(not_claimed)), runtime_contract_id,
         runtime_identity, True,
         fence_edges if effect_id == "fence:0" else ())

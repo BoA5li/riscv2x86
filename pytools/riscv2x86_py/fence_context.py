@@ -1,4 +1,4 @@
-"""Closed program scope for directional W->R fences in isolated executions.
+"""Closed program scope for ordinary R/W fences in isolated executions.
 
 Only defined C executions with ordinary coherent private memory, a single
 caller thread, normal startup and trusted libc are covered. This is not an
@@ -17,6 +17,8 @@ from .l3_trace_support import identity
 MFENCE = "x86.gnu-att.mfence.ordinary-rw.v2"
 ISOLATED = "isolated-main-private-wb-no-asynchronous-observers.v1"
 DIRECTIONAL = {"w_r", "rw_r", "w_rw"}
+# Shared by context admission, candidate approval and linked-image checking.
+CLOSED_ORDERS = frozenset(DIRECTIONAL | {"rw_rw", "r_r", "w_w"})
 
 
 @dataclass(frozen=True)
@@ -141,15 +143,15 @@ def inspect_program(path, finding, clang, sysroot, *, target=False):
     return closed_calls(json.loads(result.stdout), finding.fragment.enclosingFunction, begin)
 
 
-def _directional_order(machine_code):
+def _closed_order(machine_code):
     from .l3_fence_machine import mechanism
     decoded = mechanism(machine_code, 243)
     ordering = "_".join("".join(decoded[k]).lower() for k in ("predecessors", "successors"))
-    return ordering if ordering in DIRECTIONAL else None
+    return ordering if ordering in CLOSED_ORDERS else None
 
 
 def bind_context(path, finding, clang, sysroot, machine_code):
-    ordering = _directional_order(machine_code)
+    ordering = _closed_order(machine_code)
     if ordering is None:
         return None
     return _bind_order(path, finding, clang, sysroot, ordering)
@@ -165,7 +167,7 @@ def eligible(source, env):
     ctx = getattr(env, "closed_fence_context", None)
     barrier = source.barrier
     return (isinstance(ctx, ClosedFenceContext) and ctx.domain == ISOLATED
-            and ctx.source_order in DIRECTIONAL and ctx.source_order == barrier.ordering.value
+            and ctx.source_order in CLOSED_ORDERS and ctx.source_order == barrier.ordering.value
             and barrier.scope.value == "system" and barrier.compiler_barrier
             and barrier.hardware_memory_barrier and not barrier.instruction_serializing
             and not source.memory.reads_memory and not source.memory.writes_memory
@@ -177,7 +179,7 @@ def try_bind_context(path, finding, clang, sysroot, machine_code, *, diagnostic=
     """Record why an optional proof was unavailable without granting a fallback."""
     info = diagnostic if diagnostic is not None else {}
     try:
-        order = _directional_order(machine_code)
+        order = _closed_order(machine_code)
         if order is None:
             return None
         join = finding.fragment.compilerFragmentJoin or {}

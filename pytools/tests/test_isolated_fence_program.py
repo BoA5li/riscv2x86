@@ -60,12 +60,14 @@ def candidate(order):
 
 class IsolatedFenceTests(unittest.TestCase):
     def test_constraints_proof_and_recipe(self):
-        for order, mask in (("w_r", 0x12), ("rw_r", 0x32), ("w_rw", 0x13)):
+        for order, mask in (("rw_rw", 0x33), ("r_r", 0x22), ("w_w", 0x11), ("w_r", 0x12), ("rw_r", 0x32), ("w_rw", 0x13)):
             model, plan, env = candidate(order)
             derived = derive_x86_barrier_constraints(model, plan, env)
             self.assertTrue(derived.success)
-            self.assertFalse(derive_x86_barrier_constraints(
-                model, plan, replace(env, closed_fence_context=None)).success)
+            unscoped = derive_x86_barrier_constraints(model, plan, replace(env, closed_fence_context=None))
+            self.assertEqual(unscoped.success, order == "rw_rw")
+            if unscoped.success:
+                self.assertFalse(hasattr(unscoped.constraints.x86_barrier_contract, "context_identity"))
             request = SemanticProofRequest(model, NS(level=NS(value="architecture_equivalent"), reason_codes=()),
                                            plan, derived.constraints, env,
                                            NS(semantic_contract_ids={MFENCE}, version="test"),
@@ -77,7 +79,7 @@ class IsolatedFenceTests(unittest.TestCase):
             scope = env.closed_fence_context.scope()
             self.assertIn(scope["scopeIdentity"], proof.evidence.constraints_id)
             relation, = [r for r in proof.l2_effect_proof_facts.relations if r.source_effect_id == "fence:0"]
-            self.assertEqual(relation.relation_kind, "strengthened")
+            self.assertEqual(relation.relation_kind, "exact" if order == "rw_rw" else "strengthened")
             self.assertEqual(len(relation.ordering_requirements), len(scope["requiredPairs"]))
             _, recipe = _x86_barrier_recipe(NS(plan=plan, constraints=derived.constraints))
             self.assertEqual(recipe.template, "mfence")
@@ -87,8 +89,28 @@ class IsolatedFenceTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     verify_machine(src, mechanism(bytes.fromhex(wrong), 62), scope)
             with self.assertRaises(ValueError):
-                verify_machine(mechanism(bytes.fromhex("0f003003"), 243),
+                verify_machine(mechanism(bytes.fromhex("0f002003" if mask == 0x33 else "0f003003"), 243),
                                mechanism(bytes.fromhex("0faef0"), 62), scope)
+
+    def test_closed_order_binding_and_exclusions(self):
+        from unittest.mock import patch
+        from riscv2x86_py.fence_context import try_bind_context
+        join = dict(disposition="matched", fragmentId="frag", candidateIdentity="candidate",
+                    closureIdentity="closure")
+        finding = NS(sourceDigest="digest", fragment=NS(id="frag", enclosingFunction="unit",
+                                                       compilerFragmentJoin=join))
+        with patch("riscv2x86_py.fence_context.inspect_program", return_value=(("main", "unit"),)) as inspect:
+            for mask, order in ((0x33, "rw_rw"), (0x22, "r_r"), (0x11, "w_w")):
+                code = ((mask << 20) | 15).to_bytes(4, "little")
+                ctx = try_bind_context("test.c", finding, "clang", "/", code)
+                self.assertEqual(ctx.source_order, order)
+                self.assertEqual(len(ctx.scope()["additionalPairs"]), 0 if mask == 0x33 else 3)
+            for code in ("0f100000", "0f00f00f", "0f000000", "0f003083"):
+                self.assertIsNone(try_bind_context("test.c", finding, "clang", "/", bytes.fromhex(code)))
+            self.assertEqual(inspect.call_count, 3)
+            inspect.side_effect = ValueError("fence.context.unknown-external-effect:signal")
+            for code in ("0f003003", "0f002002", "0f001001"):
+                self.assertIsNone(try_bind_context("test.c", finding, "clang", "/", bytes.fromhex(code)))
 
     def test_reject_observers(self):
         for ast in (tree("pthread_create"), tree("signal"), tree("unknown"),
