@@ -336,28 +336,32 @@ def _run_case(case: Mapping[str, object], output: Path) -> dict[str, object]:
     if (result.get("validationPlan") or {}).get("experimentContractId") == CONTRACT:
         from .closed_program_evidence import audit
         from struct import error as StructError
+        l3_coverage = None
         try:
             l3_coverage = summarize_l3_case(result, [])
+            l3_coverage["initialEligibilityCounts"] = dict(l3_coverage["eligibilityCounts"])
             if program_levels["L3"] == "verified":
-                if l3_fragments or any(v != "verified" for v in program_levels.values()):
+                counts = l3_coverage["counts"]
+                if (l3_fragments or any(v != "verified" for v in program_levels.values())
+                        or counts["eligibility"] != 1 or counts["attempted"] != 1):
                     raise ValueError("closed-program.conflicting-evidence")
                 evidence = audit(result, case_root / "work")
                 stream = evidence["claimScope"] == "bounded_immutable_instruction_stream"
                 (stream_results if stream else fence_results).append(evidence)
-                l3_coverage["initialEligibilityCounts"] = l3_coverage["eligibilityCounts"]
-                l3_coverage["eligibilityCounts"] = {"eligible": 1}
-                l3_coverage["contractSchemaVersions"] = [CONTRACT]
-                l3_coverage["providerInvocationCounts"] = {"automatic": 1}
-                l3_coverage["counts"].update(intentClassification=1, eligibility=1, attempted=1,
-                                             completeExecution=1)
+                counts.update(inconclusive=0, completeExecution=1)
                 metric = "boundedImmutableStreamVerified" if stream else "boundedFenceIntentVerified"
-                l3_coverage["counts"][metric] = 1
+                counts[metric] = 1
         except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, StructError) as exc:
             if program_levels["L3"] == "verified":
                 program_levels["L3"] = "inconclusive"
-            l3_coverage = {"error": "l3.coverage.evidence-invalid: " + str(exc),
-                           "recognizedFragmentCount": len(result.get("attempts", [])),
-                           "eligibilityCounts": {"inconclusive": len(result.get("attempts", []))}}
+            if l3_coverage is None:
+                # Keep independently classified eligibility even if a receipt is malformed.
+                try:
+                    l3_coverage = summarize_l3_case(dict(result, attempts=[]), [])
+                except (ValueError, TypeError, KeyError, IndexError, AttributeError):
+                    size = len(result.get("attempts", []))
+                    l3_coverage = {"recognizedFragmentCount": size, "eligibilityCounts": {"inconclusive": size}}
+            l3_coverage["error"] = "l3.coverage.evidence-invalid: " + str(exc)
     elif system_candidate(result):
         try:
             l3_coverage = summarize_l3_case(result, l3_fragments)

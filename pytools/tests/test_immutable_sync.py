@@ -73,6 +73,12 @@ class ImmutableSyncTests(unittest.TestCase):
         self.assertIsNone(sync.approve(ctx, env, bytes.fromhex("0f003003")))
         artifact = sync.approve(ctx, env, sync.CODE)
         sync.check(json.loads(json.dumps(artifact)), sync.MARKER)
+        from riscv2x86_py.l3_intent_requirements import classify_l3_requirements
+        row, = classify_l3_requirements(dict(findings=[dict(fragment=vars(self.f.fragment),
+            translationOutcome="emitted", machineCodeHex=sync.CODE.hex(), sourceDigest=self.f.sourceDigest,
+            approvalArtifact=artifact)])).requirements
+        self.assertEqual(row["eligibilityStatus"], "eligible")
+        self.assertEqual(row["requiredProperties"][0]["propertyId"], "immutable-local-fetch.executed-marker")
         model.shell.is_volatile = False
         self.assertIsNone(sync.approve(ctx, env, sync.CODE))
         model.shell.is_volatile = True

@@ -262,6 +262,16 @@ def classify_l3_requirements(report: Mapping[str, object]) -> L3RequirementManif
         raw = finding.get("l3IntentProfile")
         profile = (_unknown_profile(fid) if raw is None
                    else parse_l3_intent_profile(raw, fragment_id=fid))
+        if (raw is None and has_fragment_identity and len(findings) == 1
+                and finding.get("l3IntentDisposition") is None and finding.get("l3IntentReceipt") is None
+                and isinstance(finding.get("approvalArtifact"), Mapping)
+                and finding["approvalArtifact"].get("orderingProofScope")):
+            from .closed_program_intent import derive
+            try:
+                profile = derive(finding) or profile
+            except (ValueError, KeyError, TypeError, AttributeError, IndexError):
+                # Invalid proof material never creates eligibility.
+                profile = _unknown_profile(fid)
         if not has_fragment_identity or not profile.complete or profile.intent_kind is L3IntentKind.UNKNOWN:
             status, disposition, reasons = "inconclusive", "inconclusive", ["l3.intent.incomplete"]
         elif profile.intent_kind is L3IntentKind.NONE:

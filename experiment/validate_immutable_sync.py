@@ -69,6 +69,25 @@ int main(void) {
                       and all(levels.get("L"+str(i)) == "verified" for i in range(4))
                       and len(evidence) == 1 and evidence[0]["executions"] == (2 if stream else 22)
                       and evidence[0]["productionAcceptanceClaimed"] is False)
+                coverage = row["l3Coverage"]
+                counts = coverage.get("counts", {})
+                metric = "boundedImmutableStreamVerified" if stream else "boundedFenceIntentVerified"
+                paths = list((output / row["resultPath"]).parent.joinpath("work").rglob("*.l3-requirements.json"))
+                staged = json.loads(paths[0].read_bytes()) if len(paths) == 1 else {}
+                entries = staged.get("requirements", [])
+                entry = entries[0] if len(entries) == 1 else {}
+                print("L3", name, entry.get("intentKind"), entry.get("eligibilityStatus"),
+                      coverage.get("eligibilityCounts"), counts, coverage.get("error"))
+                ok = (ok and entry.get("eligibilityStatus") == "eligible"
+                      and entry.get("disposition") == "not_run"
+                      and entry.get("intentKind") == "execution_mechanism"
+                      and entry.get("requirementIdentity") == evidence[0]["requirementIdentity"]
+                      and staged.get("manifestIdentity") == coverage.get("requirementManifestIdentity")
+                      and coverage["eligibilityCounts"] == {"eligible": 1}
+                      and coverage["providerInvocationCounts"] == {"automatic": 1}
+                      and all(counts.get(k) == 1 for k in ("intentClassification", "eligibility",
+                              "attempted", "completeExecution", metric))
+                      and all(counts.get(k) == 0 for k in ("notRun", "inconclusive", "architecturalIntentVerified")))
             if not ok:
                 errors.append([output.name, name])
     summary = dict(allPassed=not errors, errors=errors)

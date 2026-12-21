@@ -85,6 +85,20 @@ class IsolatedFenceTests(unittest.TestCase):
             self.assertFalse(prove_barrier(replace(request, fragment_id="other")).approved)
             scope = env.closed_fence_context.scope()
             self.assertIn(scope["scopeIdentity"], proof.evidence.constraints_id)
+            from riscv2x86_py.l3_intent_requirements import classify_l3_requirements
+            facts = proof.l2_effect_proof_facts.to_dict()
+            approval = dict(orderingProofScope=scope, proofIdentity=facts["proofIdentity"],
+                            constraintsId=proof.evidence.constraints_id, planId=plan.plan_id,
+                            proofStatus="approved", rendererSemanticContractId=MFENCE,
+                            sourceFragmentId="fragment", shellSemanticsPreserved=True,
+                            l2EffectProofFacts=facts, replacementDigest="test")
+            finding = dict(fragment=dict(id="fragment", enclosingFunction="unit"),
+                           sourceDigest=scope["sourceDigest"], translationOutcome="emitted",
+                           machineCodeHex=((mask << 20) | 15).to_bytes(4, "little").hex(),
+                           approvalArtifact=approval)
+            row, = classify_l3_requirements({"findings": [finding]}).requirements
+            self.assertEqual(row["eligibilityStatus"], "eligible", order)
+            self.assertEqual(row["proofIdentity"], facts["proofIdentity"])
             relation, = [r for r in proof.l2_effect_proof_facts.relations if r.source_effect_id == "fence:0"]
             self.assertEqual(relation.relation_kind, "exact" if order == "rw_rw" else "strengthened")
             self.assertEqual(len(relation.ordering_requirements), len(scope["requiredPairs"]))

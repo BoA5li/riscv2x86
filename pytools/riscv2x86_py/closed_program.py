@@ -107,7 +107,10 @@ def factory(config):
 
     def validate(*, level, translation_artifact, source_program_artifact, target_program_artifact,
                  validation_plan, **kwargs):
+        receipt = {}
+
         def result(status, data):
+            data = {**data, **receipt}
             return ValidationLayerResult(level, status, identity(data), json.dumps(data, sort_keys=True))
 
         if (level.value != config["level"] or validation_plan.experiment_contract_id != CONTRACT
@@ -157,6 +160,20 @@ def factory(config):
                     if digest(p) != h:
                         raise ValueError("closed-program.observation-changed")
                     expected.append(p.read_bytes())
+                from .closed_program_intent import checked_row, invocation
+                payload = json.loads(read(report))
+                manifest = kwargs.get("l3_requirement_manifest")
+                if manifest is None:
+                    # Direct staged replay still uses the same pre-execution classifier.
+                    from .l3_intent_requirements import classify_l3_requirements
+                    manifest = classify_l3_requirements(payload).to_dict()
+                row = checked_row(payload, manifest)
+                if (row["fragmentId"] != translation_artifact.fragment_id
+                        or row["proofIdentity"] != translation_artifact.proof_identity
+                        or build["context"] != payload["findings"][0]["approvalArtifact"]["orderingProofScope"]
+                        or build["inputs"][str(report)] != digest(report)):
+                    raise ValueError("closed-program.intent-binding")
+                receipt = invocation(row, build, [r.evidence_identity for r in prior])
                 data = fence.execution_evidence(work, binaries, build["context"], tuple(expected),
                                                 config["sysroot"], config["backend"])
                 data = dict(data, requirementIdentity=build["requirementIdentity"],

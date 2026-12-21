@@ -73,6 +73,13 @@ def summarize_l3_case(evaluation: Mapping[str, object], fragments: Sequence[Mapp
                 continue
             fragment_id = attempt.get("fragmentId")
             if detail.get("providerInvoked") is True and isinstance(fragment_id, str):
+                from .closed_program import CONTRACT
+                if (evaluation.get("validationPlan") or {}).get("experimentContractId") == CONTRACT:
+                    from .closed_program_evidence import check_invocation
+                    row, = requirements
+                    if row["eligibilityStatus"] != "eligible" or row["fragmentId"] != fragment_id:
+                        raise ValueError("closed-program.unbound-invocation")
+                    check_invocation(row, validation["layers"], detail)
                 from .l3_evidence_closure import _sha
                 execution_id = detail.get("executionIdentity")
                 _sha(execution_id, "L3 invocation execution")

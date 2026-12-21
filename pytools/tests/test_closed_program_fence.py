@@ -24,10 +24,20 @@ class ClosedProgramTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.work = Path(tmp.name)
         self.report = self.work / "translated.json"
+        from riscv2x86_py.fence_context import ClosedFenceContext, MFENCE
+        source = cp.identity("source")
+        self.scope = ClosedFenceContext(source, "id", "independent", "rw_rw", ()).scope()
+        self.proof = cp.identity("proof")
+        facts = dict(complete=True, proofIdentity=self.proof, fragmentId="id", planIdentity="plan",
+                     constraintIdentity=self.scope["scopeIdentity"])
+        facts["factsIdentity"] = cp.identity(facts)
         self.report.write_text(json.dumps({"findings": [{
-            "fragment": {"enclosingFunction": "independent"},
-            "approvalArtifact": {"orderingProofScope": {"deploymentContract": ISOLATED},
-                                 "proofStatus": "approved"}}]}))
+            "fragment": {"id": "id", "enclosingFunction": "independent"},
+            "sourceDigest": source, "translationOutcome": "emitted", "machineCodeHex": "0f003003",
+            "approvalArtifact": dict(planId="plan", l2EffectProofFacts=facts, orderingProofScope=self.scope, sourceFragmentId="id",
+                proofIdentity=self.proof, proofStatus="approved", rendererSemanticContractId=MFENCE,
+                shellSemanticsPreserved=True, replacementDigest="marker",
+                constraintsId=self.scope["scopeIdentity"])}]}))
         self.plan = self.work / "plan.json"
         self.specs = cp.specs(self.plan, "clang", "/rootfs")
 
@@ -76,7 +86,7 @@ class ClosedProgramTests(unittest.TestCase):
         self.assertTrue(out.is_file())
         subprocess.run([out], check=True)
 
-    def dispatch(self, wrong_output=False):
+    def dispatch(self, wrong_output=False, timeout=False):
         variables = dict(WORK_DIR=str(self.work), TRANSLATED_REPORT=str(self.report),
                          ATTEMPT_ARCHIVE="archive", SOURCE_ROOT=str(self.work),
                          ATTEMPT_ID="attempt", FINDING_ID="finding")
@@ -93,7 +103,7 @@ class ClosedProgramTests(unittest.TestCase):
             programs.append(ProgramArtifact(side, str(binary), "executable", cp.digest(binary)))
         payload = ev._replace(self.specs["runtime_registry_template"], variables)
         registry = ev.validation_runtime_registry_from_dict(payload)
-        artifact = TranslationArtifact("id", "model", "plan", "constraint", "proof",
+        artifact = TranslationArtifact("id", "model", "plan", "constraint", self.proof,
                                        PreservationMode.ARCHITECTURE_EQUIVALENT, "shell",
                                        "", "", "", (), "barrier", "x86")
         environment = TargetEnvironment("test", "rv64gc", "lp64d", "x86_64", "sysv_amd64",
@@ -108,9 +118,10 @@ class ClosedProgramTests(unittest.TestCase):
                 (work / (name + "." + ch)).write_bytes(value)
             return output
 
-        with patch.object(cp.fence, "checked_scope", return_value={"fragmentId": "id"}), \
+        with patch.object(cp.fence, "checked_scope", return_value=self.scope), \
              patch.object(cp.fence, "execute", side_effect=simulate), \
-             patch.object(cp.fence, "execution_evidence", return_value={"method": "test"}) as trace:
+             patch.object(cp.fence, "execution_evidence", return_value={"method": "test"},
+                          side_effect=subprocess.TimeoutExpired("qemu", 1) if timeout else None) as trace:
             result = run_translation_validation(artifact, *programs, load_validation_plan(self.plan),
                                                 environment, registry)
             self.assertEqual(trace.call_count, int(not wrong_output))
@@ -152,7 +163,7 @@ class ClosedProgramTests(unittest.TestCase):
         aid = requirement["findingId"]
         attempt = SimpleNamespace(finding_id=aid, fragment_id="id", artifact_id="attempt",
                                   translation_outcome=TranslationOutcome.EMITTED)
-        artifact = TranslationArtifact("id", "model", "plan", "constraint", "proof",
+        artifact = TranslationArtifact("id", "model", "plan", "constraint", self.proof,
                                        PreservationMode.ARCHITECTURE_EQUIVALENT, "shell",
                                        "", "", "", (), "barrier", "x86")
 
@@ -189,7 +200,7 @@ class ClosedProgramTests(unittest.TestCase):
             stack.enter_context(patch.object(ev, "run_evaluation", side_effect=lambda *a, **kw:
                 original(*a, **kw, command_executor=build)))
             stack.enter_context(patch.object(interface, "factory", return_value=compiler))
-            stack.enter_context(patch.object(cp.fence, "checked_scope", return_value={"fragmentId": "id"}))
+            stack.enter_context(patch.object(cp.fence, "checked_scope", return_value=self.scope))
             stack.enter_context(patch.object(cp.fence, "execute", side_effect=output))
             stack.enter_context(patch.object(cp.fence, "execution_evidence", return_value={"method": "test"}))
             result = cp.evaluate_staged(source, self.work, "clang", "/")
@@ -212,3 +223,75 @@ class ClosedProgramTests(unittest.TestCase):
                         if isinstance(r, dict) and "request" in r]
             self.assertEqual(len(commands), 1)
             self.assertEqual("--closed-program" in commands[0], declared and main)
+
+    def test_classification_precedes_execution(self):
+        from riscv2x86_py.l3_intent_requirements import classify_l3_requirements as classify
+        from riscv2x86_py.closed_program_intent import checked_row
+        report = json.loads(self.report.read_bytes())
+        manifest = classify(report).to_dict()
+        row = checked_row(report, manifest)
+        self.assertEqual(row["eligibilityStatus"], "eligible")
+        self.assertEqual(row["disposition"], "not_run")
+        self.assertEqual(row["intentKind"], "execution_mechanism")
+        for key in ("proofIdentity", "sourceFragmentId", "constraintsId", "proofStatus"):
+            broken = json.loads(self.report.read_bytes())
+            broken["findings"][0]["approvalArtifact"][key] = "changed"
+            self.assertEqual(classify(broken).requirements[0]["eligibilityStatus"], "inconclusive")
+        report["findings"][0]["machineCodeHex"] = "0f002003"
+        with self.assertRaises(ValueError):
+            checked_row(report, manifest)
+
+    def test_attempt_counts_independent_of_success(self):
+        from riscv2x86_py.l3_coverage import summarize_l3_case
+        from riscv2x86_py.l3_intent_requirements import classify_l3_requirements
+        manifest = classify_l3_requirements(json.loads(self.report.read_bytes())).to_dict()
+        evaluation = dict(validationPlan=dict(experimentContractId=cp.CONTRACT),
+                          translationEvaluationLink=dict(l3Requirements=manifest))
+        counts = summarize_l3_case(evaluation, [])["counts"]
+        self.assertEqual((counts["eligibility"], counts["notRun"], counts["attempted"]), (1, 1, 0))
+        result = self.dispatch(timeout=True)
+        self.assertEqual(result.status, Status.INCONCLUSIVE)
+        layers = [dict(level=x.level.value, detail=x.detail, status=x.status.value,
+                       evidenceIdentity=x.evidence_identity) for x in result.layer_results]
+        evaluation["attempts"] = [dict(fragmentId="id", validation=dict(layers=layers))]
+        coverage = summarize_l3_case(evaluation, [])
+        self.assertEqual(coverage["eligibilityCounts"], {"eligible": 1})
+        self.assertEqual(coverage["providerInvocationCounts"], {"automatic": 1})
+        counts = coverage["counts"]
+        self.assertEqual((counts["attempted"], counts["inconclusive"], counts["notRun"]), (1, 1, 0))
+        self.assertEqual(counts["completeExecution"], 0)
+        data = json.loads(layers[-1]["detail"])
+        data["executionIdentity"] = cp.identity("other")
+        layers[-1].update(detail=json.dumps(data), evidenceIdentity=cp.identity(data))
+        with self.assertRaises(ValueError):
+            summarize_l3_case(evaluation, [])
+
+    def test_batch_audit_does_not_reclassify(self):
+        from riscv2x86_py import batch_evaluation_cli as batch, closed_program_evidence as evidence
+        from riscv2x86_py.l3_intent_requirements import classify_l3_requirements
+        manifest = classify_l3_requirements(json.loads(self.report.read_bytes())).to_dict()
+        result = self.dispatch()
+        layers = [dict(level=x.level.value, status=x.status.value, detail=x.detail,
+                       evidenceIdentity=x.evidence_identity) for x in result.layer_results]
+        evaluation = dict(status="verified", validationPlan=dict(experimentContractId=cp.CONTRACT),
+                          translationEvaluationLink=dict(l3Requirements=manifest),
+                          attempts=[dict(fragmentId="id", translationOutcome="emitted",
+                                         validation=dict(layers=layers))])
+        for name, error in (("accepted", None), ("corrupted", ValueError("trace-digest"))):
+            case = dict(caseId=name, descriptor=str(self.report), request={}, category="automatic",
+                        descriptorIdentity="descriptor")
+            with patch.object(batch, "evaluation_request_from_dict"), \
+                 patch.object(batch, "run_evaluation", return_value=evaluation), \
+                 patch.object(batch, "persist_evaluation_result"), \
+                 patch.object(batch, "_l2_coverage_diagnostics", return_value={}), \
+                 patch.object(evidence, "audit", side_effect=error,
+                              return_value=dict(claimScope="bounded_closed_program_fence")):
+                summary = batch._run_case(case, self.work)
+            coverage = summary["l3Coverage"]
+            self.assertEqual(coverage["eligibilityCounts"], {"eligible": 1})
+            self.assertEqual(coverage["counts"]["attempted"], 1)
+            self.assertEqual(coverage["counts"]["notRun"], 0)
+            self.assertEqual(coverage["counts"]["completeExecution"], int(not error))
+            self.assertEqual(coverage["counts"]["boundedFenceIntentVerified"], int(not error))
+            self.assertEqual(coverage["counts"]["inconclusive"], int(bool(error)))
+            self.assertEqual(summary["status"], "inconclusive" if error else "verified")

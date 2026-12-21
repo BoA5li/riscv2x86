@@ -4,7 +4,7 @@ from pathlib import Path
 
 from . import fence_program_validation as fence, l2_compiler_interface as interface
 from .closed_program import CONTRACT, SIDES, approved
-from .l3_intent_requirements import parse_l3_requirement_manifest
+from .closed_program_intent import checked_row, invocation
 from .l3_trace_support import digest, identity
 
 
@@ -37,6 +37,18 @@ def check_trace(directory, side, trace, build, outputs, sysroot):
     return count
 
 
+def check_invocation(row, layers, data):
+    require([x["level"] for x in layers] == ["L0", "L1", "L2", "L3"]
+            and all(x["status"] == "verified" for x in layers[:3]), "invocation-chain")
+    build = json.loads(layers[0]["detail"])
+    require(identity(build) == layers[0]["evidenceIdentity"]
+            and identity(data) == layers[3]["evidenceIdentity"]
+            and build["context"]["fragmentId"] == row["fragmentId"], "invocation-subject")
+    expected = invocation(row, build, [x["evidenceIdentity"] for x in layers[:3]])
+    require(data.get("providerInvoked") is True
+            and all(data.get(k) == v for k, v in expected.items()), "invocation")
+
+
 def audit(result, work):
     plan = result["validationPlan"]
     require(plan["experimentContractId"] == CONTRACT and plan["profile"] == "microarch"
@@ -62,11 +74,13 @@ def audit(result, work):
     report = Path(str(sidecar).removesuffix(".l3-requirements.json"))
     link = result["translationEvaluationLink"]
     raw = json.loads(sidecar.read_bytes())
-    row, = parse_l3_requirement_manifest(raw).requirements
-    require(raw == link["l3Requirements"] and row["eligibilityStatus"] == "inconclusive"
-            and row["fragmentId"] == scope["fragmentId"] == attempt["fragmentId"], "manifest")
     report_bytes = report.read_bytes()
     payload = json.loads(report_bytes)
+    row = checked_row(payload, raw)
+    require(raw == link["l3Requirements"] and digest(sidecar) == link["l3RequirementManifestDigest"]
+            and row["fragmentId"] == scope["fragmentId"] == attempt["fragmentId"]
+            and row["findingId"] == attempt["findingId"], "manifest")
+    check_invocation(row, layers, data)
     finding, = payload["findings"]
     approval = finding["approvalArtifact"]
     from . import immutable_sync as sync
@@ -98,7 +112,8 @@ def audit(result, work):
     counts = [check_trace(work / s, s, data["traces"][s], builds[s], outputs, build["sysroot"]) for s in SIDES]
     require(counts[0] == counts[1], "execution-count")
     return dict(status="verified", claimScope=("bounded_immutable_instruction_stream" if immutable else "bounded_closed_program_fence"),
-                fragmentId=row["fragmentId"], requirementIdentity=rid,
+                fragmentId=row["fragmentId"], requirementIdentity=row["requirementIdentity"],
+                buildRequirementIdentity=rid,
                 evidenceIdentity=layers[3]["evidenceIdentity"], executions=counts[0],
                 method=data["method"], productionAcceptanceClaimed=False,
                 physicalMemoryOrderMeasured=False)
