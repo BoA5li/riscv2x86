@@ -151,16 +151,24 @@ class InstructionStreamSyncRegistry:
 
 
 @dataclass(frozen=True)
+class ImmutableStreamContract:
+    """Closed local execution with an empty modified-code set."""
+    scope: dict
+    target_environment_id: str
+    target_cpu_profile_id: str
+
+
+@dataclass(frozen=True)
 class InstructionStreamSyncProof:
     approved: bool
     reason_code: str
-    contract: InstructionStreamSyncContract | None
+    contract: InstructionStreamSyncContract | ImmutableStreamContract | None
     obligations: tuple[str, ...] = ()
 
     @property
     def proof_payload(self) -> dict:
         from .helper_runtime_manifest import get_runtime_helper_contract
-        runtime = None if self.contract is None else get_runtime_helper_contract(self.contract.runtime_adapter_identity)
+        runtime = None if not isinstance(self.contract, InstructionStreamSyncContract) else get_runtime_helper_contract(self.contract.runtime_adapter_identity)
         implementation = None
         if runtime is not None:
             root = Path(__file__).resolve().parents[2]
@@ -180,11 +188,20 @@ class InstructionStreamSyncProof:
 
 
 def prove_instruction_stream_sync(
-    contract: InstructionStreamSyncContract | None, *, target_cpu_profile_id: str | None = None,
+    contract: InstructionStreamSyncContract | ImmutableStreamContract | None, *, target_cpu_profile_id: str | None = None,
 ) -> InstructionStreamSyncProof:
     """Phase-6D proof gate for the independent synchronization route."""
     if contract is None:
         return InstructionStreamSyncProof(False, "ISS_RUNTIME_CONTRACT_MISSING", None)
+    if isinstance(contract, ImmutableStreamContract):
+        from .immutable_sync import valid_scope
+        if (not target_cpu_profile_id or contract.target_cpu_profile_id != target_cpu_profile_id
+                or not contract.target_environment_id.endswith(":" + target_cpu_profile_id)
+                or not valid_scope(contract.scope)):
+            return InstructionStreamSyncProof(False, "ISS_IMMUTABLE_SCOPE_UNPROVED", contract)
+        return InstructionStreamSyncProof(True, "ISS_PROOF_APPROVED", contract, (
+            "scope.local-hart", "code.immutable-at-entry-and-during-execution",
+            "code.no-reachable-writer", "driver.content-bound"))
     if contract.domain_authority is not None:
         from .instruction_stream_domain import validate_domain
         try:

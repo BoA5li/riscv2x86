@@ -131,7 +131,20 @@ def factory(config):
                         or approval["replacementDigest"] != _approval_digest(
                             attempt.candidate_replacement)):
                     raise ValueError("l2.interface.approved-source-or-replacement-mismatch")
-            if approval.get("shellSemanticsPreserved") is False:
+            from . import immutable_sync as sync
+            if approval.get("artifactVersion") == sync.VERSION:
+                sync.check(approval, attempt.candidate_replacement)
+                scope = approval["orderingProofScope"]
+                if (fragment.get("isVolatile") is not True or fragment.get("gotoLabels")
+                        or fragment.get("hasAsmGoto") or fragment.get("hasExternalControlFlow")
+                        or fragment.get("clobbers") != ["memory"] or fragment.get("inputs") or fragment.get("outputs")
+                        or bytes.fromhex(finding["machineCodeHex"]) != sync.CODE
+                        or scope["fragmentId"] != fragment["id"] or scope["sourceDigest"] != finding["sourceDigest"]
+                        or approval.get("shellSemanticsPreserved") is not True):
+                    raise ValueError("l2.interface.immutable-shell-mismatch")
+                shell_identity = identity(approval["proofPayload"])
+                status = ValidationStatus.VERIFIED
+            elif approval.get("shellSemanticsPreserved") is False:
                 status = ValidationStatus.FAILED
                 reasons.append("l2.interface.shell-not-preserved")
             elif approval.get("shellSemanticsPreserved") is not True or not facts_raw:

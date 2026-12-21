@@ -16,6 +16,7 @@ def mechanism(code,machine):
                 pred=mask((word>>24)&15);succ=mask((word>>20)&15)
                 kind='ordinary-rw-fence' if pred==succ==['R','W'] else 'partial-or-io-fence'
                 pairs=[[a,b] for a in pred for b in succ]
+            elif raw==bytes.fromhex("0f100000"):kind="instruction-stream-sync"
             elif raw==bytes.fromhex('13000000'):kind='nop'
         elif raw==bytes.fromhex('0100'):kind='nop'
     elif machine==62:

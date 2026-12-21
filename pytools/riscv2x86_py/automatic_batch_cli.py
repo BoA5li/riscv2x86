@@ -1777,6 +1777,13 @@ def prepare_automatic_inventory(
                 route=validators['L3']['config'];route['clang']=str(Path(shutil.which('clang') or 'clang').resolve())
                 validators['L3']={'type':'l3-mechanism-route','config':{'schemaVersion':'riscv2x86.l3-mechanism-route.v1',
                     'selectionPath':str(Path(l3_mechanism_selections).resolve()),'selectionDigest':_digest(Path(l3_mechanism_selections)),'routeConfig':route}}
+        from .immutable_sync import DOMAIN
+        if (closed_program and explicit and explicit["inputDomainId"] == DOMAIN):
+            if (has_main or project_contract or "L3" in validators or allow_functional_fallbacks
+                    or explicit_l2_providers or "--instruction-stream-sync-registry" in translation):
+                raise ValueError("ISS_IMMUTABLE_CONFLICTING_ENVIRONMENT")
+            translation.extend(["--closed-program", "--inspection-sysroot", _sysroot(),
+                                "--immutable-driver", json.dumps(explicit, sort_keys=True)])
         if (closed_program and mode == "main" and not inspection_error
                 and project_contract is None and "L3" not in validators
                 and not allow_functional_fallbacks):
@@ -1969,7 +1976,7 @@ def main() -> int:
     parser = argparse.ArgumentParser("riscv2x86-auto-evaluate")
     parser.add_argument("--input", required=True, help="C file or corpus directory")
     parser.add_argument("--closed-program", action="store_true",
-                        help="Declare private ordinary WB memory, trusted libc and no async observers for standalone mains")
+                        help="Declare private ordinary WB memory and trusted libc without async observers. With an explicit immutable-code-single-thread-static-text-v1 driver, also declare initially coherent immutable executable text and no external writers")
     parser.add_argument("--frontend", required=True)
     parser.add_argument("--output-directory", required=True)
     parser.add_argument("--jobs", type=int, default=1)

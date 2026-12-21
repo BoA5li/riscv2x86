@@ -63,6 +63,11 @@ def build(source, side, cc, directory, function):
 
 
 def verify_machine(src, dst, scope):
+    from .immutable_sync import DOMAIN, CODE
+    if scope.get("deploymentContract") == DOMAIN:
+        if src != mechanism(CODE, 243) or dst != mechanism(b"\x90", 62):
+            raise ValueError("fence.machine.order-mismatch")
+        return
     from .fence_context import CLOSED_ORDERS
     order = "_".join("".join(src[k]).lower() for k in ("predecessors", "successors"))
     if (order not in CLOSED_ORDERS or order != scope["sourceOrdering"]
@@ -270,6 +275,17 @@ def checked_scope(source, target, report_path, clang, sysroot):
     approval = finding["approvalArtifact"]
     f = SimpleNamespace(**finding)
     f.fragment = SimpleNamespace(**f.fragment)
+    from . import immutable_sync as sync
+    if approval.get("artifactVersion") == sync.VERSION:
+        scope = approval["orderingProofScope"]
+        sync.check(approval, sync.MARKER)
+        if bytes.fromhex(f.machineCodeHex) != sync.CODE or sync.bind(
+                source, f, scope["driver"], clang, sysroot).scope != scope:
+            raise ValueError("ISS_SCOPE_CHANGED")
+        calls = sync.inspect(target, f, scope["driver"], clang, sysroot, target=True)
+        if list(map(list, calls)) != scope["reachableCalls"]:
+            raise ValueError("ISS_CALLS_CHANGED")
+        return scope
     ctx = bind_context(source, f, clang, sysroot, bytes.fromhex(f.machineCodeHex))
     if (not ctx or approval.get("orderingProofScope") != ctx.scope()
             or approval.get("rendererSemanticContractId") != MFENCE
@@ -292,6 +308,10 @@ def checked_regions(dest, binaries, scope):
         if (plain.type != 2 or plain.machine != (243 if side == "source" else 62)
                 or plain.execution_image() != marked.execution_image()):
             raise ValueError("fence.region.inconsistent-linked-image")
+        from .immutable_sync import DOMAIN
+        if scope.get("deploymentContract") == DOMAIN and any(
+                segment["flags"] & 3 == 3 for segment in plain.execution_image()["segments"]):
+            raise ValueError("ISS_WRITABLE_EXECUTABLE_IMAGE")
         region = marked.region(scope["function"])
         builds[side] = binary, region, region_mechanism(plain, region)
     verify_machine(builds["source"][2], builds["target"][2], scope)

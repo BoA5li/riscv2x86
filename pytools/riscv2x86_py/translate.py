@@ -3148,6 +3148,16 @@ def _render_instruction_stream_sync(
 ) -> tuple[TranslationOutput | None, str]:
     """Resolve, prove (6D), then render an independent sync contract."""
     environment_id = instruction_stream_environment_id(target_environment)
+    if registry is None:
+        from .immutable_sync import approve, MARKER
+        scoped = approve(context, target_environment, machine_code)
+        if scoped is not None:
+            return _output(kind="instruction_stream_elision", replacement=MARKER, context=context,
+                           route="approved_instruction_stream_sync_contract",
+                           notes=["Immutable executable image under bound common driver only"],
+                           reason_codes=["TR_INSTRUCTION_STREAM_SYNC_APPROVED"],
+                           build_family="x86_gnu_c", requires_build_check=True,
+                           metadata={"approvalArtifact": scoped}), "ISS_PROOF_APPROVED"
     contract = None if registry is None else registry.resolve(context.fragment.id, environment_id)
     proof = prove_instruction_stream_sync(
         contract, target_cpu_profile_id=target_environment.target_cpu_profile_id,

@@ -975,6 +975,13 @@ def _phase7_shell_semantics_blockers(f: Finding, tr) -> List[str]:
     # certificate into an approved artifact.
     if kind in {"instruction_stream_elision", "runtime_c"}:
         artifact = dict(getattr(tr, "metadata", {}).get("approvalArtifact", {}) or {})
+        from .immutable_sync import VERSION, check
+        if artifact.get("artifactVersion") == VERSION:
+            try:
+                check(artifact, replacement)
+            except (KeyError, TypeError, ValueError) as exc:
+                reasons.append("immutable instruction-stream binding rejected: " + str(exc))
+            return reasons
         if artifact.get("artifactVersion") == "phase6-instruction-stream-sync-v3":
             from .l2_instruction_stream import validate_instruction_stream_approval
             from dataclasses import asdict
@@ -1318,9 +1325,12 @@ def run(
     validation_runner: PipelineValidationRunner | None = None,
     assume_ordinary_wb_read_order: bool = False,
     assume_ordinary_wb_scalar_order: bool = False,
-    closed_program_source=None, isolated_fence_source=None, fence_clang="clang-10", fence_sysroot="/usr/riscv64-linux-gnu",
+    closed_program_source=None, immutable_driver=None, isolated_fence_source=None, fence_clang="clang-10", fence_sysroot="/usr/riscv64-linux-gnu",
 ) -> dict:
     findings: List[Finding] = load_report(in_json)
+    if immutable_driver is not None and (verify_enabled or closed_program_source is None
+            or instruction_stream_sync_registry is not None or isolated_fence_source is not None):
+        raise ValueError("ISS_BOUND_EXTERNAL_EVALUATION_REQUIRED")
     context_diagnostics = {}
     architecture_profiles={}
     if csr_architecture_profile is not None:
@@ -1906,7 +1916,17 @@ def run(
         )
 
         environment = public_environment
-        if closed_program_source is not None and len(findings) == 1 and xlen == 64:
+        if immutable_driver is not None:
+            from .immutable_sync import CODE, bind
+            import subprocess
+            if (closed_program_source is not None and len(findings) == 1 and xlen == 64
+                    and instruction_stream_sync_registry is None and ar.machine_code == CODE):
+                try:
+                    bound = bind(closed_program_source, f, immutable_driver, fence_clang, fence_sysroot)
+                    environment = replace(public_environment, closed_fence_context=bound)
+                except (KeyError, ValueError, OSError, TypeError, AttributeError, subprocess.SubprocessError) as exc:
+                    context_diagnostics[id(f)] = dict(status="context_unproved", reason=str(exc))
+        elif closed_program_source is not None and len(findings) == 1 and xlen == 64:
             from .fence_context import try_bind_context
             diagnostic = {}
             closed = try_bind_context(closed_program_source, f, fence_clang, fence_sysroot,

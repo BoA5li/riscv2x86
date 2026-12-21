@@ -332,6 +332,7 @@ def _run_case(case: Mapping[str, object], output: Path) -> dict[str, object]:
     l3_bounded_programs = []
     from .closed_program import CONTRACT
     fence_results = []
+    stream_results = []
     if (result.get("validationPlan") or {}).get("experimentContractId") == CONTRACT:
         from .closed_program_evidence import audit
         from struct import error as StructError
@@ -341,13 +342,16 @@ def _run_case(case: Mapping[str, object], output: Path) -> dict[str, object]:
                 if l3_fragments or any(v != "verified" for v in program_levels.values()):
                     raise ValueError("closed-program.conflicting-evidence")
                 evidence = audit(result, case_root / "work")
-                fence_results.append(evidence)
+                stream = evidence["claimScope"] == "bounded_immutable_instruction_stream"
+                (stream_results if stream else fence_results).append(evidence)
                 l3_coverage["initialEligibilityCounts"] = l3_coverage["eligibilityCounts"]
                 l3_coverage["eligibilityCounts"] = {"eligible": 1}
                 l3_coverage["contractSchemaVersions"] = [CONTRACT]
                 l3_coverage["providerInvocationCounts"] = {"automatic": 1}
                 l3_coverage["counts"].update(intentClassification=1, eligibility=1, attempted=1,
-                                             completeExecution=1, boundedFenceIntentVerified=1)
+                                             completeExecution=1)
+                metric = "boundedImmutableStreamVerified" if stream else "boundedFenceIntentVerified"
+                l3_coverage["counts"][metric] = 1
         except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, StructError) as exc:
             if program_levels["L3"] == "verified":
                 program_levels["L3"] = "inconclusive"
@@ -453,6 +457,7 @@ def _run_case(case: Mapping[str, object], output: Path) -> dict[str, object]:
         "l3FragmentResults": l3_fragments,
         "l3ProgramResults": l3_programs,
         "l3BoundedFenceResults": fence_results,
+        "l3ImmutableStreamResults": stream_results,
         "l3BoundedSystemResults": l3_bounded_programs,
         "l3Coverage": l3_coverage,
         "l2PrivilegedFragmentClaimCounts": _privileged_claim_counts(result.get("attempts", [])),
@@ -930,6 +935,8 @@ def run_batch_evaluation(
             "l3ConcurrencyCampaignSampleCount": 0,
             "l3StatisticalExperimentSampleCount": 0,
             "l3SpecializedExperimentSampleCount": 0,
+            "l3ImmutableStreamVerifiedProgramCount": sum(
+                bool(item.get("l3ImmutableStreamResults")) for item in completed),
             "l3BoundedFenceVerifiedProgramCount": sum(
                 bool(item.get("l3BoundedFenceResults")) for item in completed),
             "l3BoundedSystemVerifiedProgramCount": sum(

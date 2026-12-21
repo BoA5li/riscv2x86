@@ -7,6 +7,7 @@ import sys
 
 from . import fence_program_validation as fence
 from .fence_context import ISOLATED
+from .immutable_sync import DOMAIN, combined
 from .l3_trace_support import digest, identity, save
 
 CONTRACT = "bounded-closed-program-fence.v1"
@@ -24,7 +25,7 @@ def approved(report):
 def approved_findings(findings):
     """Use the same contract selection before staging and at request resolution."""
     scoped = [f for f in findings if ((f.get("approvalArtifact") or {}).get(
-        "orderingProofScope") or {}).get("deploymentContract") == ISOLATED]
+        "orderingProofScope") or {}).get("deploymentContract") in (ISOLATED, DOMAIN)]
     if not scoped:
         return False
     if len(findings) != 1 or scoped[0]["approvalArtifact"].get("proofStatus") != "approved":
@@ -65,6 +66,12 @@ def resolve_request(request, report, replay):
             or "L3" in request.runtime_registry_template["validators"]):
         raise ValueError("closed-program.conflicting-contract")
     cmd = request.translation_command
+    finding, = json.loads(read(report))["findings"]
+    scope = finding["approvalArtifact"]["orderingProofScope"]
+    if scope.get("deploymentContract") == DOMAIN:
+        if ("--closed-program" not in cmd or cmd.count("--immutable-driver") != 1
+                or json.loads(cmd[cmd.index("--immutable-driver") + 1]) != scope["driver"]):
+            raise ValueError("ISS_DRIVER_REQUEST_MISMATCH")
     root = cmd[cmd.index("--inspection-sysroot") + 1]
     timeout = json.loads(read(request.validation_plan))["timeoutSeconds"]
     return replace(request, **specs(replay / "closed-plan.json", "clang", root, timeout=timeout))
@@ -118,6 +125,10 @@ def factory(config):
                                             config["clang"], config["sysroot"])
                 if scope["fragmentId"] != translation_artifact.fragment_id:
                     raise ValueError("closed-program.fragment-mismatch")
+                if scope.get("deploymentContract") == DOMAIN:
+                    for side in SIDES:
+                        if (work / side / "with-driver.c").read_bytes() != combined(paths[side], scope["driver"]):
+                            raise ValueError("ISS_DRIVER_SOURCE_CHANGED")
                 data = {"context": scope, "sysroot": config["sysroot"], "inputs": {str(p): digest(p) for p in (*paths.values(), report)},
                         "binaryDigests": {s: a.artifact_digest for s, a in artifacts.items()}}
                 for side in SIDES:
@@ -170,13 +181,20 @@ if __name__ == "__main__":
         evaluate_staged(*sys.argv[2:])
         sys.exit(0)
     side, path, report, output = sys.argv[1:]
+    original_path = path
     binding = {"input": digest(path), "report": digest(report)}
     finding, = json.loads(read(report))["findings"]
     dest = Path(output)
     cc = {"source": "riscv64-linux-gnu-gcc", "target": "gcc"}[side]
+    scope = (finding.get("approvalArtifact") or {}).get("orderingProofScope") or {}
+    if scope.get("deploymentContract") == DOMAIN:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        unit = dest.parent / "with-driver.c"
+        unit.write_bytes(combined(path, scope["driver"]))
+        path = unit
     binary, _, _ = fence.build(Path(path), side, cc, dest.parent.parent,
                                finding["fragment"]["enclosingFunction"])
-    if digest(path) != binding["input"] or digest(report) != binding["report"]:
+    if digest(original_path) != binding["input"] or digest(report) != binding["report"]:
         raise ValueError("closed-program.build-input-changed")
     save(dest.parent / "binding.json", dict(binding, binary=digest(binary)))
     if Path(binary) != dest:

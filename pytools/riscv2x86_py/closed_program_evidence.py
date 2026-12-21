@@ -69,8 +69,14 @@ def audit(result, work):
     payload = json.loads(report_bytes)
     finding, = payload["findings"]
     approval = finding["approvalArtifact"]
+    from . import immutable_sync as sync
+    immutable = scope.get("deploymentContract") == sync.DOMAIN
+    if immutable:
+        sync.check(approval, sync.MARKER)
+        for key in ("manifest", "harness"):
+            require(digest(scope["driver"][key+"Path"]) == scope["driver"][key+"Digest"], "driver")
     require(approved(report) and approval["orderingProofScope"] == scope
-            and approval["rendererSemanticContractId"] == fence.MFENCE
+            and approval["rendererSemanticContractId"] == (sync.SEMANTIC if immutable else fence.MFENCE)
             and scope["scopeIdentity"] in approval["constraintsId"]
             and finding["fragment"]["id"] == row["fragmentId"]
             and finding["translationOutcome"] == "emitted", "approval")
@@ -91,7 +97,7 @@ def audit(result, work):
     builds = fence.checked_regions(work, binaries, scope)
     counts = [check_trace(work / s, s, data["traces"][s], builds[s], outputs, build["sysroot"]) for s in SIDES]
     require(counts[0] == counts[1], "execution-count")
-    return dict(status="verified", claimScope="bounded_closed_program_fence",
+    return dict(status="verified", claimScope=("bounded_immutable_instruction_stream" if immutable else "bounded_closed_program_fence"),
                 fragmentId=row["fragmentId"], requirementIdentity=rid,
                 evidenceIdentity=layers[3]["evidenceIdentity"], executions=counts[0],
                 method=data["method"], productionAcceptanceClaimed=False,

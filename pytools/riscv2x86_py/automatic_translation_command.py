@@ -306,6 +306,7 @@ def prepare_l2_authority(translated, compiler_functions, frontend, *, closed_pro
 def main() -> int:
     parser = argparse.ArgumentParser("riscv2x86-automatic-translation")
     parser.add_argument("--frontend", required=True)
+    parser.add_argument("--immutable-driver")
     parser.add_argument("--closed-program", action="store_true")
     parser.add_argument("--inspection-sysroot")
     parser.add_argument("--source", required=True)
@@ -505,6 +506,8 @@ def main() -> int:
     if args.closed_program:
         if project_contract is not None or args.inspection_sysroot != sysroot:
             raise ValueError("closed-program.inspection-context-mismatch")
+        if args.immutable_driver:
+            backend.extend(["--immutable-driver", args.immutable_driver])
         backend.extend(["--closed-program-source", args.source, "--fence-clang", "clang",
                         "--fence-sysroot", sysroot])
     if args.privileged_environment_sidecar:
