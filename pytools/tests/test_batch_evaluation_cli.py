@@ -98,7 +98,9 @@ def test_batch_runs_all_cases_and_persists_summary(tmp_path):
     assert result["l2RequirementDenominator"] == 0
     assert result["l2CoverageDiagnostics"] == {
         "schemaVersion": "riscv2x86.l2-coverage-diagnostics.v4",
+        "interfaceCheckCounts": {},
         "statisticalUnits": {
+            "interfaceCheckCounts": "static interface property per finding, invalid counts malformed records",
             "caseCounts": "case",
             "fragmentCounts": "required fragment, including precondition-blocked",
             "requiredDimensionCounts": "required fragment-dimension, including precondition-blocked",
@@ -132,6 +134,21 @@ def test_batch_runs_all_cases_and_persists_summary(tmp_path):
     header = (output / "batch-summary.csv").read_text().splitlines()[0]
     assert header == ("case_id,category,status,translation_outcomes,evaluation_disposition,"
                       "l0,l1,l2,l3,evaluation_identity,reason_codes")
+
+
+def test_batch_static_interface_counts_are_separate_from_fragment_and_runtime_counts():
+    cases = [
+        {"l2CoverageDiagnostics": {"interfaceCheckCounts": {"required": 2, "verified": 2}}},
+        {"l2CoverageDiagnostics": {"interfaceCheckCounts": {"required": 2, "verified": 1, "not_run": 1}}},
+        {"l2CoverageDiagnostics": {"interfaceCheckCounts": {"invalid": 1}}},
+        {"l2CoverageDiagnostics": {}},
+    ]
+    merged = _merge_l2_coverage(cases)
+    assert merged["interfaceCheckCounts"] == {
+        "required": 4, "verified": 3, "not_run": 1, "invalid": 1,
+    }
+    assert merged["fragmentCounts"] == {}
+    assert merged["providerInvocationCounts"] == {"automatic": {}, "explicit": {}, "runtime_adapter": {}}
 
 
 def test_final_l2_member_disposition_replaces_manifest_not_run():
