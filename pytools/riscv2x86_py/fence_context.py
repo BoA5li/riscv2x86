@@ -141,12 +141,21 @@ def inspect_program(path, finding, clang, sysroot, *, target=False):
     return closed_calls(json.loads(result.stdout), finding.fragment.enclosingFunction, begin)
 
 
-def bind_context(path, finding, clang, sysroot, machine_code):
+def _directional_order(machine_code):
     from .l3_fence_machine import mechanism
     decoded = mechanism(machine_code, 243)
     ordering = "_".join("".join(decoded[k]).lower() for k in ("predecessors", "successors"))
-    if ordering not in DIRECTIONAL:
+    return ordering if ordering in DIRECTIONAL else None
+
+
+def bind_context(path, finding, clang, sysroot, machine_code):
+    ordering = _directional_order(machine_code)
+    if ordering is None:
         return None
+    return _bind_order(path, finding, clang, sysroot, ordering)
+
+
+def _bind_order(path, finding, clang, sysroot, ordering):
     calls = inspect_program(path, finding, clang, sysroot)
     return ClosedFenceContext(finding.sourceDigest, finding.fragment.id,
                               finding.fragment.enclosingFunction, ordering, calls)
@@ -164,9 +173,27 @@ def eligible(source, env):
             and env.compiler_family == "gnu" and "x86:hardware_fence" in env.available_features)
 
 
-def try_bind_context(path, finding, clang, sysroot, machine_code):
-    """An optional context proof cannot authorize a candidate on failure."""
+def try_bind_context(path, finding, clang, sysroot, machine_code, *, diagnostic=None):
+    """Record why an optional proof was unavailable without granting a fallback."""
+    info = diagnostic if diagnostic is not None else {}
     try:
-        return bind_context(path, finding, clang, sysroot, machine_code)
-    except (ValueError, OSError, TypeError, KeyError, AttributeError, subprocess.SubprocessError):
-        return None
+        order = _directional_order(machine_code)
+        if order is None:
+            return None
+        join = finding.fragment.compilerFragmentJoin or {}
+        if (join.get("disposition") != "matched" or join.get("fragmentId") != finding.fragment.id
+                or not join.get("candidateIdentity") or not join.get("closureIdentity")):
+            info.update(status="fragment_binding_missing",
+                        reason=join.get("reasonCode") or "compiler.fragment-binding-missing")
+            return None
+        ctx = _bind_order(path, finding, clang, sysroot, order)
+        info.update(status="proved", reason=order)
+        return ctx
+    except ValueError as exc:
+        reason = str(exc)
+        status = ("source_binding_invalid" if reason == "fence.context.source-binding" else
+                  "context_unproved" if reason.startswith("fence.context.") else "analysis_error")
+        info.update(status=status, reason=reason)
+    except (OSError, TypeError, KeyError, AttributeError, subprocess.SubprocessError) as exc:
+        info.update(status="analysis_error", reason=f"{type(exc).__name__}: {exc}")
+    return None

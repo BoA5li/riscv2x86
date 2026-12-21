@@ -213,9 +213,40 @@ def compiler_authority_report(report, source, functions, *, source_bytes=None):
     return report, joins
 
 
-def _inject_compiler_fragment_authority(raw_report, source, functions):
-    report, joins = compiler_authority_report(
-        json.loads(raw_report.read_text(encoding='utf-8')), source, functions)
+def translation_functions(source, flags, project_contract=None):
+    """Export compiler facts for translation independent of L1 harness eligibility."""
+    if project_contract is not None:
+        # Project-owned acquisition has its own dependency and compiler contract.
+        return inspect_entry_points(source, project_contract=project_contract)[1]
+    return inspect_entry_points(source, inspection_flags=tuple(flags), translation_only=True)[1]
+
+
+def bind_source_identity(report, source, data):
+    """A verified file/slice identity never supplies a missing compiler join."""
+    digest = "sha256:" + sha256(data).hexdigest()
+    for finding in report if isinstance(report, list) else report["findings"]:
+        fragment = finding.get("fragment") or {}
+        files = [name for name in (fragment.get("fileName"), finding.get("fileName"),
+                                   finding.get("file")) if name]
+        if not files or any(Path(name).resolve() != source.resolve() for name in files):
+            continue
+        start, end = finding.get("rewriteBeginOffset"), finding.get("rewriteEndOffset")
+        text = finding.get("rawSourceText")
+        if not (type(start) is int and type(end) is int and 0 <= start < end <= len(data)
+                and isinstance(text, str) and data[start:end] == text.encode("utf-8")):
+            continue
+        if finding.get("sourceDigest") and finding["sourceDigest"] != digest:
+            raise ValueError("compiler.source-digest-mismatch")
+        finding["sourceDigest"] = digest
+
+
+def _inject_compiler_fragment_authority(raw_report, source, functions, *, source_bytes=None):
+    raw = json.loads(raw_report.read_text(encoding="utf-8"))
+    if source_bytes is not None:
+        if source.read_bytes() != source_bytes:
+            raise ValueError("compiler.source-changed")
+        bind_source_identity(raw, source, source_bytes)
+    report, joins = compiler_authority_report(raw, source, functions, source_bytes=source_bytes)
     atomic_json(raw_report.with_name('compiler-fragment-joins.json'), {
         'schemaVersion': 'riscv2x86.compiler-fragment-joins.v1', 'joins': joins})
     atomic_json(raw_report, report)
@@ -343,6 +374,7 @@ def main() -> int:
                      '-std=gnu11','-march=rv64gc','-mabi=lp64d']
         front_cwd=None
     try:
+        source_snapshot = Path(args.source).read_bytes()
         front_command=(args.frontend,'--analysis-only','-o',str(report.with_name('dummy')),
             '--src-root',str(Path(args.source_root).resolve()),'--report-json',str(raw),
             str(Path(args.source).resolve()),'--',*front_flags)
@@ -373,11 +405,12 @@ def main() -> int:
         # Preserve both independent compiler inputs before any enrichment.
         atomic_json(raw.with_name("frontend-report.json"),
                     json.loads(raw.read_text(encoding="utf-8")))
-        _, compiler_functions = (inspect_entry_points(Path(args.source).resolve(),project_contract=project_contract)
-                                 if project_contract is not None else inspect_entry_points(Path(args.source).resolve()))
+        compiler_functions = translation_functions(Path(args.source).resolve(), front_flags, project_contract)
+        if Path(args.source).read_bytes() != source_snapshot:
+            raise ValueError("compiler.source-changed")
         snapshot = {
             "schemaVersion": "riscv2x86.compiler-candidates.v1",
-            "sourceDigest": "sha256:" + sha256(Path(args.source).read_bytes()).hexdigest(),
+            "sourceDigest": "sha256:" + sha256(source_snapshot).hexdigest(),
             "frontendReportIdentity": _identity(json.loads(raw.read_text(encoding="utf-8"))),
             "functions": list(compiler_functions),
         }
@@ -391,7 +424,8 @@ def main() -> int:
         atomic_json(raw.with_name("compiler-candidates.json"), snapshot)
         preflight_stage = "compiler_fragment_closure"
         _inject_compiler_fragment_authority(raw, Path(args.source).resolve(),
-                                            compiler_functions)
+                                            compiler_functions, source_bytes=(
+                                                source_snapshot if project_contract is None else None))
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         reason=getattr(exc, "reason_code", "evaluation.translation-compiler-authority-invalid")
         if project_contract is not None and preflight_stage=='compiler_inspection' and isinstance(exc,ValueError):

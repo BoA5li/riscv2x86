@@ -1321,6 +1321,7 @@ def run(
     closed_program_source=None, isolated_fence_source=None, fence_clang="clang-10", fence_sysroot="/usr/riscv64-linux-gnu",
 ) -> dict:
     findings: List[Finding] = load_report(in_json)
+    context_diagnostics = {}
     architecture_profiles={}
     if csr_architecture_profile is not None:
         from .csr_architecture_profile import profiles_from_payload
@@ -1907,7 +1908,11 @@ def run(
         environment = public_environment
         if closed_program_source is not None and len(findings) == 1 and xlen == 64:
             from .fence_context import try_bind_context
-            closed = try_bind_context(closed_program_source, f, fence_clang, fence_sysroot, ar.machine_code)
+            diagnostic = {}
+            closed = try_bind_context(closed_program_source, f, fence_clang, fence_sysroot,
+                                      ar.machine_code, diagnostic=diagnostic)
+            if diagnostic:
+                context_diagnostics[id(f)] = diagnostic
             if closed is not None:
                 environment = replace(public_environment, closed_fence_context=closed)
         elif isolated_fence_source is not None:
@@ -2483,6 +2488,11 @@ def run(
         findings.extend(whole_function_findings)
         stats["whole_function_rewrites"] += len(whole_function_findings)
     _complete_non_candidate_evaluation_states(findings)
+    for finding in findings:
+        diag = context_diagnostics.get(id(finding))
+        if diag:
+            finding.verificationDetail = (finding.verificationDetail or "") + (
+                f"; closed-program.{diag['status']}: {diag['reason']}")
     attempt_archive_path = str(out_json) + ".attempts.json"
     attempt_archive = save_translation_attempt_archive(
         tuple(
