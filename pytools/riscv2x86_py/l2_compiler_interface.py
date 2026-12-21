@@ -179,3 +179,50 @@ def factory(config):
         return ValidationLayerResult(level, status, identity(body), json.dumps(body, sort_keys=True))
 
     return validate
+
+
+def audit_checks(result, requirements):
+    """Count static interface properties independently of runtime providers."""
+    from collections import Counter
+    counts = Counter()
+    seen = set()
+    for row in requirements:
+        try:
+            fid = row["findingId"]
+            names = row["requiredChecks"]
+            if (fid in seen or not fid or not row["fragmentId"]
+                    or identity({k: v for k, v in row.items() if k != "requirementIdentity"})
+                    != row["requirementIdentity"]):
+                raise ValueError("invalid requirement")
+            seen.add(fid)
+            if row["disposition"] == "not_applicable" and names == []:
+                counts["not_applicable"] += 1
+                continue
+            if (row["disposition"] != "required" or not isinstance(names, list)
+                    or "compiler_visibility" not in names or len(names) != len(set(names))):
+                raise ValueError("invalid checks")
+            counts["required"] += len(names)
+            counts["requiredFragments"] += 1
+            attempt, = [a for a in result["attempts"] if a["findingId"] == fid]
+            layers = (attempt.get("validation") or {}).get("layers", [])
+            matches = [layer for layer in layers if layer["level"] == "L2"]
+            if not matches:
+                counts["not_run"] += len(names)
+                continue
+            layer, = matches
+            body = json.loads(layer["detail"])
+            status = layer["status"]
+            if (body["schemaVersion"] != RESULT or body["scope"] != "compiler-and-c-interface"
+                    or identity(body) != layer["evidenceIdentity"]
+                    or any(body[k] != row[k] for k in ("fragmentId", "findingId", "requirementIdentity"))
+                    or not body["attemptId"] or body["attemptId"] != attempt["attemptArtifactId"]
+                    or not body["candidateManifestId"] or body["candidateManifestId"] != result["candidateManifestId"]
+                    or status not in {"verified", "failed", "inconclusive"} or body["status"] != status
+                    or (status == "verified" and (not body["shellRelationIdentity"] or body["reasonCodes"]))
+                    or body["checks"] != [{"property": name, "status": status} for name in names]):
+                raise ValueError("interface evidence mismatch")
+            counts[status] += len(names)
+            counts["resultFragments"] += 1
+        except (TypeError, ValueError, KeyError, AttributeError):
+            counts["invalid"] += 1
+    return counts

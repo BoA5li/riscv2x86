@@ -9,6 +9,8 @@ from .l3_experiment_runner import EXPERIMENT_CONTRACT_SPECIALIZED_SCHEMA
 
 
 DEFINITIONS = {
+    "boundedFenceIntentVerified": {"unit": "fragment", "denominator": "L3 eligible fragments",
+        "numerator": "approved closed-program fence fragments with audited bounded execution"},
     "intentClassification": {"unit": "fragment", "denominator": "independently recognized corpus fragments",
                              "numerator": "fragments with complete authoritative L3 classification"},
     "eligibility": {"unit": "fragment", "denominator": "independently recognized corpus fragments",

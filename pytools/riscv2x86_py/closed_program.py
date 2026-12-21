@@ -114,7 +114,7 @@ def factory(config):
                                             config["clang"], config["sysroot"])
                 if scope["fragmentId"] != translation_artifact.fragment_id:
                     raise ValueError("closed-program.fragment-mismatch")
-                data = {"context": scope, "inputs": {str(p): digest(p) for p in (*paths.values(), report)},
+                data = {"context": scope, "sysroot": config["sysroot"], "inputs": {str(p): digest(p) for p in (*paths.values(), report)},
                         "binaryDigests": {s: a.artifact_digest for s, a in artifacts.items()}}
                 for side in SIDES:
                     expected = {"input": data["inputs"][str(paths[side])],
@@ -122,6 +122,7 @@ def factory(config):
                                 "binary": data["binaryDigests"][side]}
                     if json.loads(read(work / side / "binding.json")) != expected:
                         raise ValueError("closed-program.build-binding-changed")
+                data["requirementIdentity"] = identity({"contract": CONTRACT, "build": data})
                 save(work / "closed-build.json", data)
             elif level.value == "L1":
                 original = fence.execute(work, "rv64", ["qemu-riscv64", "-L", config["sysroot"], binaries["source"]])
@@ -143,6 +144,8 @@ def factory(config):
                     expected.append(p.read_bytes())
                 data = fence.execution_evidence(work, binaries, build["context"], tuple(expected),
                                                 config["sysroot"], config["backend"])
+                data = dict(data, requirementIdentity=build["requirementIdentity"],
+                            priorEvidence=[r.evidence_identity for r in prior])
                 if (any(digest(p) != h for p, h in build["inputs"].items())
                         or any(digest(binaries[s]) != a.artifact_digest for s, a in artifacts.items())):
                     raise ValueError("closed-program.artifact-changed")

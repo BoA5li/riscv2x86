@@ -107,6 +107,11 @@ class ClosedProgramTests(unittest.TestCase):
         result = self.dispatch()
         self.assertEqual(result.status, Status.VERIFIED)
         self.assertEqual(result.completed_levels, tuple(ValidationLevel))
+        layers = result.layer_results
+        build = json.loads(layers[0].detail)
+        trace = json.loads(layers[-1].detail)
+        self.assertEqual(trace["requirementIdentity"], build["requirementIdentity"])
+        self.assertEqual(trace["priorEvidence"], [x.evidence_identity for x in layers[:3]])
 
     def test_stop_at_mismatch(self):
         result = self.dispatch(True)

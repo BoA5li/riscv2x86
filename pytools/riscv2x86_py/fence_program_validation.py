@@ -239,7 +239,7 @@ def checked_scope(source, target, report_path, clang, sysroot):
     return ctx.scope()
 
 
-def execution_evidence(dest, binaries, scope, original, sysroot, backend_path):
+def checked_regions(dest, binaries, scope):
     builds = {}
     for side, binary in binaries.items():
         plain = Elf(binary)
@@ -250,6 +250,11 @@ def execution_evidence(dest, binaries, scope, original, sysroot, backend_path):
         region = marked.region(scope["function"])
         builds[side] = binary, region, region_mechanism(plain, region)
     verify_machine(builds["source"][2], builds["target"][2], scope)
+    return builds
+
+
+def execution_evidence(dest, binaries, scope, original, sysroot, backend_path):
+    builds = checked_regions(dest, binaries, scope)
     backend = None
     if backend_path:
         from .l3_fence_backend import validate

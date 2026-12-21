@@ -330,7 +330,31 @@ def _run_case(case: Mapping[str, object], output: Path) -> dict[str, object]:
     from .l3_coverage import summarize_l3_case
     l3_programs = []
     l3_bounded_programs = []
-    if system_candidate(result):
+    from .closed_program import CONTRACT
+    fence_results = []
+    if (result.get("validationPlan") or {}).get("experimentContractId") == CONTRACT:
+        from .closed_program_evidence import audit
+        from struct import error as StructError
+        try:
+            l3_coverage = summarize_l3_case(result, [])
+            if program_levels["L3"] == "verified":
+                if l3_fragments or any(v != "verified" for v in program_levels.values()):
+                    raise ValueError("closed-program.conflicting-evidence")
+                evidence = audit(result, case_root / "work")
+                fence_results.append(evidence)
+                l3_coverage["initialEligibilityCounts"] = l3_coverage["eligibilityCounts"]
+                l3_coverage["eligibilityCounts"] = {"eligible": 1}
+                l3_coverage["contractSchemaVersions"] = [CONTRACT]
+                l3_coverage["providerInvocationCounts"] = {"automatic": 1}
+                l3_coverage["counts"].update(intentClassification=1, eligibility=1, attempted=1,
+                                             completeExecution=1, boundedFenceIntentVerified=1)
+        except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, StructError) as exc:
+            if program_levels["L3"] == "verified":
+                program_levels["L3"] = "inconclusive"
+            l3_coverage = {"error": "l3.coverage.evidence-invalid: " + str(exc),
+                           "recognizedFragmentCount": len(result.get("attempts", [])),
+                           "eligibilityCounts": {"inconclusive": len(result.get("attempts", []))}}
+    elif system_candidate(result):
         try:
             l3_coverage = summarize_l3_case(result, l3_fragments)
             bounded = l3_coverage["boundedSystemEvidence"]
@@ -428,6 +452,7 @@ def _run_case(case: Mapping[str, object], output: Path) -> dict[str, object]:
         "l3SpecializedExperimentResults": l3_specialized,
         "l3FragmentResults": l3_fragments,
         "l3ProgramResults": l3_programs,
+        "l3BoundedFenceResults": fence_results,
         "l3BoundedSystemResults": l3_bounded_programs,
         "l3Coverage": l3_coverage,
         "l2PrivilegedFragmentClaimCounts": _privileged_claim_counts(result.get("attempts", [])),
@@ -453,7 +478,9 @@ def _l2_coverage_diagnostics(result: Mapping[str, object], case_root: Path) -> d
     eligible_pairs: set[tuple[str, str]] = set()
     eligible_fragments: set[str] = set()
     eligibility_counts: Counter[str] = Counter()
-    if isinstance(requirements, list):
+    from . import l2_compiler_interface as interface
+    static = isinstance(manifest, Mapping) and manifest.get("schemaVersion") == interface.REQUIREMENTS
+    if not static and isinstance(requirements, list):
         for requirement in requirements:
             if not isinstance(requirement, Mapping):
                 continue
@@ -499,7 +526,7 @@ def _l2_coverage_diagnostics(result: Mapping[str, object], case_root: Path) -> d
                     if isinstance(dimension, str) and isinstance(value, Mapping):
                         dimension_results[(fragment_id, dimension)] = value
     planned_fragments: set[str] = set()
-    for path in sorted(case_root.rglob("*-l2-resolved-plan.json")):
+    for path in (() if static else sorted(case_root.rglob("*-l2-resolved-plan.json"))):
         try:
             plan = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
@@ -610,9 +637,21 @@ def _l2_coverage_diagnostics(result: Mapping[str, object], case_root: Path) -> d
         provider_executions[kind]["executed_" + outcome] += 1
 
     from .l2_provider_artifacts import provider_audit_counts
-    audited_counts = provider_audit_counts(result, case_root)
+    checks = interface.audit_checks(result, requirements or []) if static else Counter()
+    audited_counts = ({
+        "interfaceCheckCounts": {k: v for k, v in checks.items() if not k.endswith("Fragments")},
+        "providerArtifactAuditCounts": {},
+        "providerInvocationCounts": {k: {} for k in provider_executions},
+        "auditedProviderExecutionCounts": {k: {} for k in provider_executions},
+    } if static else provider_audit_counts(result, case_root))
     case_counts = Counter({"total": 1})
-    if required_pairs:
+    if static and checks["invalid"]:
+        case_counts["l2_classification_incomplete"] += 1
+    elif static and checks["required"]:
+        case_counts["l2_required"] += 1
+    elif static and checks["not_applicable"]:
+        case_counts["l2_not_applicable"] += 1
+    elif required_pairs:
         case_counts["l2_required"] += 1
         if required_pairs - eligible_pairs:
             case_counts["l2_precondition_blocked"] += 1
@@ -624,6 +663,7 @@ def _l2_coverage_diagnostics(result: Mapping[str, object], case_root: Path) -> d
         "schemaVersion": "riscv2x86.l2-coverage-diagnostics.v4",
         "statisticalUnits": {
             "caseCounts": "case",
+            "interfaceCheckCounts": "static interface property per finding, invalid counts malformed records",
             "fragmentCounts": "required fragment, including precondition-blocked",
             "requiredDimensionCounts": "required fragment-dimension, including precondition-blocked",
             "providerExecutionCounts": "legacy inference from dimension results and plans",
@@ -633,7 +673,8 @@ def _l2_coverage_diagnostics(result: Mapping[str, object], case_root: Path) -> d
         "caseCounts": dict(sorted(case_counts.items())),
         "fragmentCounts": {
             "planned": len(required_fragments & planned_fragments),
-            "required": len(required_fragments),
+            "required": checks["requiredFragments"] if static else len(required_fragments),
+            **({"with_interface_result": checks["resultFragments"]} if static else {}),
             "with_dimension_result": len(required_fragments & {pair[0] for pair in result_required_pairs}),
         },
         "requiredDimensionCounts": {
@@ -654,7 +695,7 @@ def _l2_coverage_diagnostics(result: Mapping[str, object], case_root: Path) -> d
 
 
 def _merge_l2_coverage(items: object) -> dict[str, object]:
-    fields = ("caseCounts", "fragmentCounts", "requiredDimensionCounts",
+    fields = ("interfaceCheckCounts", "caseCounts", "fragmentCounts", "requiredDimensionCounts",
               "missingCapabilityCounts",
               "authorityMaterializationCounts", "observationProductionCounts",
               "relationApprovalCounts")
@@ -689,6 +730,7 @@ def _merge_l2_coverage(items: object) -> dict[str, object]:
         "schemaVersion": "riscv2x86.l2-coverage-diagnostics.v4",
         "statisticalUnits": {
             "caseCounts": "case",
+            "interfaceCheckCounts": "static interface property per finding, invalid counts malformed records",
             "fragmentCounts": "required fragment, including precondition-blocked",
             "requiredDimensionCounts": "required fragment-dimension, including precondition-blocked",
             "providerExecutionCounts": "legacy inference from dimension results and plans",
@@ -888,6 +930,8 @@ def run_batch_evaluation(
             "l3ConcurrencyCampaignSampleCount": 0,
             "l3StatisticalExperimentSampleCount": 0,
             "l3SpecializedExperimentSampleCount": 0,
+            "l3BoundedFenceVerifiedProgramCount": sum(
+                bool(item.get("l3BoundedFenceResults")) for item in completed),
             "l3BoundedSystemVerifiedProgramCount": sum(
                 1 for item in completed for bounded in item.get("l3BoundedSystemResults", [])
                 if bounded["status"] == "verified"),
