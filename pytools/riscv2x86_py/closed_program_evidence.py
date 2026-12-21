@@ -20,9 +20,7 @@ def check_trace(directory, side, trace, build, outputs, sysroot):
     argv = command["command"]
     tracefile = directory / "pc.log"
     prefix = [argv[0], argv[1], "-d", "exec,nochain", "-D", str(tracefile)]
-    if side == "source":
-        prefix += ["-dfilter", hex(region["start"]) + ".." + hex(region["end"])]
-    else:
+    if side == "target":
         require(trace["cpu"] == fence.X86_TRACE_CPU, "cpu")
     expected = fence.trace_command(side, binary, sysroot)
     require(command["returncode"] == 0 and argv[0] == expected[0]
@@ -32,7 +30,9 @@ def check_trace(directory, side, trace, build, outputs, sysroot):
         require(digest(directory / ("trace." + ch)) == outputs[ch], "output")
     require(digest(tracefile) == trace["traceDigest"], "trace-digest")
     with tracefile.open(errors="replace") as stream:
-        count = fence.hits(stream, region, report={"unfiltered": side == "target"})
+        report = {"unfiltered": True}
+        count = fence.hits(stream, region, report=report, binary=binary)
+    require(type(trace.get("bypasses")) is int and trace["bypasses"] == report["bypasses"], "bypass-count")
     require(type(trace["executions"]) is int and count == trace["executions"] and count > 0, "hits")
     return count
 

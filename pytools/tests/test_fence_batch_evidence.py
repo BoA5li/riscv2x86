@@ -51,9 +51,13 @@ class BatchEvidenceTests(unittest.TestCase):
                 outputs[channel] = digest(path)
             region = dict(start=0x400990, end=0x400993)
             trace = dict(region=region, mechanism={}, cpu=audit.fence.X86_TRACE_CPU,
-                         traceDigest=digest(pc), executions=1)
+                         traceDigest=digest(pc), executions=1, bypasses=0)
             args = (work, "target", trace, (binary, region, {}), outputs, "/")
             self.assertEqual(audit.check_trace(*args), 1)
+            trace["bypasses"] = 1
+            with self.assertRaisesRegex(ValueError, "bypass-count"):
+                audit.check_trace(*args)
+            trace["bypasses"] = 0
             pc.write_text(pc.read_text().splitlines()[0])
             with self.assertRaisesRegex(ValueError, "trace-digest"):
                 audit.check_trace(*args)

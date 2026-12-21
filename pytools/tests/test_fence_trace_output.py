@@ -21,6 +21,44 @@ class FenceTraceOutputTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.work = Path(tmp.name)
 
+    def test_direct_skip_encodings(self):
+        for machine, raw, size in ((62, "7403", 3), (62, "0f8503000000", 3),
+                                   (243, "63840500", 4), (243, "9981", 4),
+                                   (243, "99c1", 4), (243, "99e1", 4)):
+            code = bytes.fromhex(raw)
+            start = 16 + len(code)
+            with self.subTest(raw=raw):
+                self.assertEqual(fence.skips_fence(machine, code, 16, start, start+size),
+                                 raw != "9981")
+                self.assertFalse(fence.skips_fence(machine, code, 16, start, start+size+2))
+        for raw in ("eb03", "9090", "7402"):
+            self.assertFalse(fence.skips_fence(62, bytes.fromhex(raw), 16, 18, 21))
+
+    def test_shared_successor_requires_dynamic_and_static_edge(self):
+        for machine, raw, size in ((62, "7403", 3), (243, "63840500", 4), (243, "99c1", 4)):
+            code = bytes.fromhex(raw)
+            start = 16 + len(code)
+            end = start + size
+            region = dict(start=start, end=end, function="conditional",
+                          functionStart=16, functionSize=16)
+            elf = SimpleNamespace(machine=machine, symbol=lambda _: (16, 16, 0, 2),
+                                  code=lambda _: code + bytes(16-len(code)))
+            def replay(pcs, report):
+                return fence.hits((f"Trace 0: 0xab [0/{pc:x}/0/0]" for pc in pcs),
+                                  region, report=report, binary="plain")
+            with patch.object(fence, "Elf", return_value=elf):
+                valid = [16, end, 16, start, end] * 2
+                info = {"unfiltered": True}
+                self.assertEqual(replay(valid, info), 2)
+                self.assertEqual((info["bypasses"], info["successors"]), (2, 4))
+                with self.assertRaises(ValueError):
+                    replay(valid, {"unfiltered": False})
+                for pcs in ([16, end], [end, start, end], [16, 0xff, end, start, end],
+                            [16, start, end, end], [16, end, start], [start, 16, end],
+                            [start, start, end], [16, start+1, end]):
+                    with self.assertRaises(ValueError):
+                        replay(pcs, {"unfiltered": True})
+
     def test_cpu_scope(self):
         self.assertEqual(fence.trace_command("source", "guest", "/rootfs"),
                          ["qemu-riscv64", "-L", "/rootfs", "guest"])

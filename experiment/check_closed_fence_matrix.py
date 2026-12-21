@@ -8,13 +8,14 @@ import sys
 
 
 def programs():
-    for i, (before, after) in enumerate(product(("r", "w", "rw"), repeat=2)):
-        name = f"observe_{before}_{after}"
+    for before, after, kind in product(("r", "w", "rw"), ("r", "w", "rw"),
+                                       ("plain", "memory", "conditional")):
+        name = f"observe_{before}_{after}_{kind}"
         asm = f'__asm__ volatile ("fence {before},{after}" ::: "memory");'
-        if i % 3 == 0:
+        if kind == "plain":
             function = f"void {name}(void) {{ {asm} }}"
             call = f"{name}();"
-        elif i % 3 == 1:
+        elif kind == "memory":
             function = f"void {name}(unsigned *p) {{ *p += 3U; {asm} *p ^= 2U; }}"
             call = f"{name}(&value);"
         else:
@@ -25,7 +26,7 @@ def programs():
                   '\nint main(void) { unsigned value = 1U; '
                   'for (unsigned i = 0; i < 4U; ++i) { ' + call +
                   ' printf("%u\\n", value); } return 0; }\n')
-        yield name, before, after, source, (2 if i % 3 == 2 else 4)
+        yield name, before, after, source, (2 if kind == "conditional" else 4)
 
 
 def main():
@@ -55,9 +56,16 @@ def main():
         record = dict(case=name, status=case["status"], reasons=case.get("reasonCodes"),
                       levels=case["programValidationLevels"], passed=False)
         records.append(record)
-        if case["status"] != "verified":
-            continue
         result = json.loads((out / case["resultPath"]).read_bytes())
+        if case["status"] != "verified":
+            record["detail"] = result.get("detail")
+            record["l3Details"] = [layer.get("detail") for a in result.get("attempts", [])
+                                   for layer in (a.get("validation") or {}).get("layers", [])
+                                   if layer["level"] == "L3"]
+            work = (out / case["resultPath"]).parent / "work"
+            record["tracePC"] = {p.parent.name: json.loads(p.read_bytes())
+                                 for p in work.glob("*/trace-pc.json")}
+            continue
         attempt, = result["attempts"]
         layers = attempt["validation"]["layers"]
         data = {x["level"]: json.loads(x["detail"]) for x in layers}
@@ -66,6 +74,7 @@ def main():
         finding, = json.loads(report.read_bytes())["findings"]
         approval = finding["approvalArtifact"]
         counts = [data["L3"]["traces"][side]["executions"] for side in ("source", "target")]
+        record["bypasses"] = [data["L3"]["traces"][s].get("bypasses") for s in ("source", "target")]
         record.update(executions=counts, expectedExecutions=expected_count,
                       legacyReason=approval.get("l2AuthorityMaterializationReasonCode"))
         record["passed"] = (

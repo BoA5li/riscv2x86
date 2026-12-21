@@ -83,13 +83,44 @@ _TRACE = re.compile(
     r"(?:/(?:0x)?[0-9a-f]+)*|(?:[0-9]+:\s*)?((?:0x)?[0-9a-f]+))\s*\]", re.I)
 
 
-def hits(lines, region, *, report=None):
+def skips_fence(machine, code, pc, start, end):
+    """Accept only a conditional branch with fall-through=start and taken=end."""
+    if pc + len(code) != start or start >= end:
+        return False
+    if machine == 62:
+        if len(code) == 2 and 0x70 <= code[0] <= 0x7f:
+            displacement = code[1:]
+        elif len(code) == 6 and code[0] == 0x0f and 0x80 <= code[1] <= 0x8f:
+            displacement = code[2:]
+        else:
+            return False
+        return start + int.from_bytes(displacement, "little", signed=True) == end
+    if machine != 243 or pc % 2:
+        return False
+    word = int.from_bytes(code, "little")
+    if (len(code) == 4 and word & 0x7f == 0x63 and (word >> 12) & 7 in (0, 1, 4, 5, 6, 7)):
+        offset = (((word >> 31) << 12) | (((word >> 7) & 1) << 11)
+                  | (((word >> 25) & 63) << 5) | (((word >> 8) & 15) << 1))
+        bits = 13
+    elif len(code) == 2 and word & 0xe003 in (0xc001, 0xe001):
+        offset = ((((word >> 12) & 1) << 8) | (((word >> 10) & 3) << 3)
+                  | (((word >> 5) & 3) << 6) | (((word >> 3) & 3) << 1)
+                  | (((word >> 2) & 1) << 5))
+        bits = 9
+    else:
+        return False
+    return pc + (offset if offset < 1 << (bits - 1) else offset - (1 << bits)) == end
+
+
+def hits(lines, region, *, report=None, binary=None):
     start, end = region["start"], region["end"]
     if start >= end:
         raise ValueError("fence.trace.invalid-region")
     info = report if report is not None else {}
     info.update(start=hex(start), end=hex(end), traceRows=0, parsed=0,
                 starts=0, successors=0, examples=[], regionPCs=[])
+    info["bypasses"] = 0
+    previous = guard = None
     pending = invalid = False
     for line in lines:
         if not re.match(r"^\s*Trace\s", line, re.I):
@@ -102,6 +133,7 @@ def hits(lines, region, *, report=None):
             continue
         pc = int(match[1] or match[2], 16)
         info["parsed"] += 1
+        prior, previous = previous, pc
         if not start <= pc <= end:
             # In an unfiltered stream the next PC must be the fall-through.
             if pending and info.get("unfiltered"):
@@ -111,6 +143,22 @@ def hits(lines, region, *, report=None):
             info["regionPCs"].append(hex(pc))
         info["starts"] += int(pc == start)
         info["successors"] += int(pc == end)
+        if (pc == end and not pending and info.get("unfiltered") and binary is not None
+                and prior is not None and 0 < start - prior <= 6
+                and region.get("functionStart", start) <= prior):
+            if guard is None:
+                elf = Elf(binary)
+                name = region["function"]
+                base, size, _, _ = elf.symbol(name)
+                if (base == region["functionStart"] and size == region["functionSize"]
+                        and base <= prior < start < end < base + size
+                        and skips_fence(elf.machine, elf.code(name)[prior-base:start-base],
+                                        prior, start, end)):
+                    guard = prior
+                    info["guardPC"] = hex(guard)
+            if prior == guard:
+                info["bypasses"] += 1
+                continue
         if pc != (end if pending else start):
             invalid = True
         pending = pc == start
@@ -175,23 +223,20 @@ def trace(work, command, region, expected, *, side):
     help_text = subprocess.run([tool, "-help"], capture_output=True, timeout=10).stdout
     step = "-one-insn-per-tb" if b"-one-insn-per-tb" in help_text else "-singlestep"
     tracefile = work / "pc.log"
-    span = hex(region["start"]) + ".." + hex(region["end"])
-    # Avoid dependence on x86 TCG address filtering. Stream the log and
-    # retain only bounded diagnostics, never register dumps.
-    options = [] if side == "target" else ["-dfilter", span]
+    # Both guests need the immediate predecessor of a shared successor.
     tracefile.unlink(missing_ok=True)
     output = execute(work, "trace", [tool, step, "-d", "exec,nochain", "-D", tracefile,
-                                     *options, *command[1:]])
+                                     *command[1:]])
     compare_trace_output(work, side, expected, output)
-    report = {"side": side, "unfiltered": not options, "step": step}
+    report = {"side": side, "unfiltered": True, "step": step}
     try:
         with tracefile.open(errors="replace") as lines:
-            count = hits(lines, region, report=report)
+            count = hits(lines, region, report=report, binary=command[-1])
         checksum = sha256()
         with tracefile.open("rb") as stream:
             for block in iter(lambda: stream.read(1048576), b""):
                 checksum.update(block)
-        return {"executions": count, "traceDigest": "sha256:" + checksum.hexdigest()}
+        return {"executions": count, "bypasses": report["bypasses"], "traceDigest": "sha256:" + checksum.hexdigest()}
     finally:
         save(work / "trace-pc.json", report)
 
