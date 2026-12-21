@@ -18,7 +18,11 @@ def read(path):
 
 
 def approved(report):
-    findings = json.loads(read(report))["findings"]
+    return approved_findings(json.loads(read(report))["findings"])
+
+
+def approved_findings(findings):
+    """Use the same contract selection before staging and at request resolution."""
     scoped = [f for f in findings if ((f.get("approvalArtifact") or {}).get(
         "orderingProofScope") or {}).get("deploymentContract") == ISOLATED]
     if not scoped:

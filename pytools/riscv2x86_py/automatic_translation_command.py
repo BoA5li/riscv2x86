@@ -290,6 +290,19 @@ def _inject_csr_authority(raw_report: Path, source: Path, sidecar: Path) -> None
 
 
 @timed('translation.command')
+def prepare_l2_authority(translated, compiler_functions, frontend, *, closed_program):
+    # The compiler interface validator consumes the approved edit and shell proof.
+    # Runtime harness authority belongs to other evaluation contracts.
+    if closed_program:
+        from .closed_program import approved_findings
+        findings = translated["findings"]
+        if (len(findings) == 1 and findings[0].get("translationOutcome") == "emitted"
+                and approved_findings(findings)):
+            return
+    materialize_automatic_l2_authority(
+        translated, tuple(item for item in compiler_functions if isinstance(item, dict)), frontend)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser("riscv2x86-automatic-translation")
     parser.add_argument("--frontend", required=True)
@@ -582,11 +595,8 @@ def main() -> int:
                 validate_project(project_contract,source=args.source)
                 translated['projectBuildContract']=project_contract
                 translated['projectCompilerCompatibility']=project_compatibility
-            materialize_automatic_l2_authority(
-                translated, tuple(item for item in compiler_functions
-                                  if isinstance(item, dict)),
-                args.frontend,
-            )
+            prepare_l2_authority(translated, compiler_functions, args.frontend,
+                                 closed_program=args.closed_program)
             from .contract_consumption import consumption_receipt
             atomic_json(report.with_name('contract-consumption.json'),consumption_receipt(
                 args.source,translated,csr=csr_environment,sync=sync_registry,

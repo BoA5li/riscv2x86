@@ -60,7 +60,14 @@ def candidate(order):
 
 class IsolatedFenceTests(unittest.TestCase):
     def test_constraints_proof_and_recipe(self):
-        for order, mask in (("rw_rw", 0x33), ("r_r", 0x22), ("w_w", 0x11), ("w_r", 0x12), ("rw_r", 0x32), ("w_rw", 0x13)):
+        from riscv2x86_py.fence_context import _closed_order
+        masks = {"w": 1, "r": 2, "rw": 3}
+        self.assertEqual(len(SourceFenceOrdering), 9)
+        for member in SourceFenceOrdering:
+            order = member.value
+            before, after = order.split("_")
+            mask = masks[before] * 16 + masks[after]
+            self.assertEqual(_closed_order(((mask << 20) | 15).to_bytes(4, "little")), order)
             model, plan, env = candidate(order)
             derived = derive_x86_barrier_constraints(model, plan, env)
             self.assertTrue(derived.success)
@@ -120,6 +127,28 @@ class IsolatedFenceTests(unittest.TestCase):
                 closed_calls(ast, "unit", 12)
         with self.assertRaises(ValueError):
             closed_calls(tree(), "unit", 10)
+
+    def test_all_masks(self):
+        from riscv2x86_py.fence_context import _closed_order
+        for mask in range(256):
+            code = ((mask << 20) | 15).to_bytes(4, "little")
+            admitted = 1 <= mask >> 4 <= 3 and 1 <= (mask & 15) <= 3
+            self.assertEqual(_closed_order(code) is not None, admitted, hex(mask))
+
+    def test_conditional_site_and_nonordinary_access(self):
+        ast = tree()
+        body = ast["inner"][1]["inner"][0]["inner"]
+        site = body.pop()
+        body.append(dict(kind="IfStmt", inner=[site]))
+        self.assertIn(("main", "unit"), closed_calls(ast, "unit", 12))
+        for node in (site, dict(kind="AtomicExpr"), dict(kind="CallExpr", inner=[dict(kind="DeclRefExpr")]),
+                     dict(kind="UnaryOperator", type=dict(qualType="volatile unsigned long")),
+                     dict(kind="DeclRefExpr", type=dict(qualType="Cell", desugaredQualType="_Atomic(int)"))):
+            with self.subTest(node=node):
+                body.append(node)
+                with self.assertRaises(ValueError):
+                    closed_calls(ast, "unit", 12)
+                body.pop()
 
     def test_trace(self):
         row = lambda pc: f"Trace 0: 0xabcdef [00000000/{pc:x}/00000000/00000000]"

@@ -16,9 +16,8 @@ from .l3_trace_support import identity
 
 MFENCE = "x86.gnu-att.mfence.ordinary-rw.v2"
 ISOLATED = "isolated-main-private-wb-no-asynchronous-observers.v1"
-DIRECTIONAL = {"w_r", "rw_r", "w_rw"}
-# Shared by context admission, candidate approval and linked-image checking.
-CLOSED_ORDERS = frozenset(DIRECTIONAL | {"rw_rw", "r_r", "w_w"})
+# Only nonempty ordinary-memory masks. Decoding also excludes nonzero fm and FENCE.I.
+CLOSED_ORDERS = frozenset(f"{a}_{b}" for a in ("r", "w", "rw") for b in ("r", "w", "rw"))
 
 
 @dataclass(frozen=True)
@@ -103,6 +102,11 @@ def closed_calls(tree, owner, offset):
             kind = n.get("kind", "")
             if kind in {"CleanupAttr", "AsmLabelAttr"}:
                 raise ValueError("fence.context.implicit-call")
+            if kind in {"DeclRefExpr", "MemberExpr", "ArraySubscriptExpr", "UnaryOperator"}:
+                ty = n.get("type") or {}
+                spelling = ty.get("desugaredQualType") or ty.get("qualType", "")
+                if re.search(r"\b(?:volatile|_Atomic)\b", spelling):
+                    raise ValueError("fence.context.nonordinary-access")
             if kind == "GCCAsmStmt":
                 sites.append((name, n["range"]["begin"].get("offset")))
             if kind in {"AtomicExpr", "MSAsmStmt", "IndirectGotoStmt"} or kind.startswith("OMP"):
@@ -146,6 +150,8 @@ def inspect_program(path, finding, clang, sysroot, *, target=False):
 def _closed_order(machine_code):
     from .l3_fence_machine import mechanism
     decoded = mechanism(machine_code, 243)
+    if decoded["kind"] not in {"ordinary-rw-fence", "partial-or-io-fence"}:
+        return None
     ordering = "_".join("".join(decoded[k]).lower() for k in ("predecessors", "successors"))
     return ordering if ordering in CLOSED_ORDERS else None
 

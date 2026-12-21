@@ -43,6 +43,21 @@ class ClosedProgramTests(unittest.TestCase):
         self.report.write_text('{"findings":[{}]}')
         self.assertIs(cp.resolve_request(req, self.report, self.work), req)
 
+    def test_interface_contract_avoids_runtime_harness(self):
+        from riscv2x86_py import automatic_translation_command as command
+        report = json.loads(self.report.read_text())
+        item, = report["findings"]
+        item["translationOutcome"] = "emitted"
+        with patch.object(command, "materialize_automatic_l2_authority") as runtime:
+            command.prepare_l2_authority(report, (), "frontend", closed_program=True)
+            runtime.assert_not_called()
+            command.prepare_l2_authority(report, (), "frontend", closed_program=False)
+            runtime.assert_called_once()
+            runtime.reset_mock()
+            item["approvalArtifact"].pop("orderingProofScope")
+            command.prepare_l2_authority(report, (), "frontend", closed_program=True)
+            runtime.assert_called_once()
+
     def test_no_context_on_missing_evidence(self):
         self.assertIsNone(try_bind_context("x", None, "clang", "/", bytes.fromhex("13000000")))
         with patch("riscv2x86_py.fence_context.inspect_program", side_effect=ValueError("observer")):
