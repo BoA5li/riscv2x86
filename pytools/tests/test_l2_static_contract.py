@@ -141,6 +141,76 @@ class StaticInterfaceTests(unittest.TestCase):
         approval[static.DRAFT] = static.export(*self.models, approval, fragment)
         return approval, fragment
 
+    def frame_fixture(self, width=32, signed=True):
+        from riscv2x86_py.l2_private_frame import SCALAR
+        from riscv2x86_py.phase6f_renderer import VirtualPrivateFrameRecipe, render_scalar_frame
+        from riscv2x86_py.virtual_private_frame import (TargetVirtualPrivateFrameAccess,
+                                                       TargetVirtualPrivateFrameConstraint)
+        from riscv2x86_py.source_model import SourcePrivateFrameAccess, SourceVirtualPrivateFrameModel
+        from riscv2x86_py.pcode_ir import StackAccessKind
+        source, target, renderer = self.models
+        self.fragment.update(isVolatile=False, clobbers=[])
+        self.fragment["inputs"][0]["constraint"] = "r"
+        source.shell.is_volatile = source.shell.has_memory_clobber = False
+        source.operands.operands[1].tied_to_source_operand_index = None
+        self.shell.tied_operands = self.shell.constraints = []
+        target.operand_constraints = []
+        accesses = tuple(SourcePrivateFrameAccess(
+            16, i + 1, -8, 8, width, width // 8, kind, signed if i else None,
+            1 - i, bool(i), True) for i, kind in enumerate((StackAccessKind.STORE, StackAccessKind.LOAD)))
+        private = SourceVirtualPrivateFrameModel(16, 16, -16, 0, accesses, True, True, True, True, True, True)
+        source.stack_frame = NS(virtual_private_frame=private, virtual_private_frame_eligible=True,
+                                scalar_effects_closed=True, net_stack_delta_bytes=0)
+        target.virtual_private_frame_constraint = TargetVirtualPrivateFrameConstraint(
+            16, 16, tuple(TargetVirtualPrivateFrameAccess(
+                a.source_block_address, a.source_operation_index, a.virtual_offset_bytes,
+                a.width_bits, a.access, a.value_operand_index, a.signed_load) for a in accesses),
+            scalar_effects_closed=True)
+        renderer.contracts_by_plan_id["plan"].payload = VirtualPrivateFrameRecipe(
+            SCALAR, 16, 16, required_header="", bound_scalar_storage=True)
+        self.approval.update(replacementKind="virtual_private_frame", rendererSemanticContractId=SCALAR,
+                             proofStatus="approved", architectureSemanticsPreserved=True)
+        return render_scalar_frame("__rv2x86_frame", 16, 16, 8, width, signed, "out", "old")
+
+    def test_frame_static_replay(self):
+        for width, signed in ((32, True), (32, False), (64, False)):
+            replacement = self.frame_fixture(width, signed)
+            draft, frag = self.draft("frame", replacement)
+            final = static.finalize(draft, frag, "source", replacement)
+            self.assertEqual(static.replay(self.fragment, final, "src", self.shell,
+                                           replacement=replacement), final[static.FIELD]["contractIdentity"])
+            with self.assertRaisesRegex(ValueError, "frame-replacement"):
+                static.replay(self.fragment, final, "src", self.shell,
+                              replacement=replacement.replace("(old)", "(out)"))
+
+    def test_frame_requires_matching_target_and_closed_source(self):
+        from dataclasses import replace
+        replacement = self.frame_fixture()
+        source, target, _ = self.models
+        original = target.virtual_private_frame_constraint
+        store, load = original.accesses
+        for changed in (replace(load, signed_load=False), replace(load, byte_offset=12),
+                        replace(load, value_operand_index=1), replace(load, width_bits=64)):
+            target.virtual_private_frame_constraint = replace(original, accesses=(store, changed))
+            with self.assertRaisesRegex(ValueError, "frame-layout"):
+                self.draft("frame", replacement)
+        target.virtual_private_frame_constraint = original
+        source.stack_frame.net_stack_delta_bytes = 16
+        with self.assertRaisesRegex(ValueError, "frame-source"):
+            self.draft("frame", replacement)
+
+    def test_frame_structured_flag_is_insufficient(self):
+        replacement = self.frame_fixture()
+        draft, frag = self.draft("frame", replacement)
+        final = static.finalize(draft, frag, "source", replacement)
+        contract = final[static.FIELD]
+        contract.pop("privateFrame")
+        contract["structured"] = True
+        contract.pop("contractIdentity")
+        contract["contractIdentity"] = identity(contract)
+        with self.assertRaisesRegex(ValueError, "frame-layout"):
+            static.replay(self.fragment, final, "src", self.shell, replacement=replacement)
+
     def test_template_to_source_finalization(self):
         from riscv2x86_py.translate import _approval_digest
         draft, frag = self.draft()

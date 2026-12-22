@@ -222,7 +222,8 @@ def factory(config):
                     from .l2_asm_goto import validate_asm_goto_proof_facts
                     validate_asm_goto_proof_facts(approval.get("l2AsmGotoProofFacts"), fragment, approval)
                 shell = _shell(facts_raw, approved, approval, fragment)
-                shell_identity = replay(fragment, approval, edits[0].before_file_digest, shell)
+                shell_identity = replay(fragment, approval, edits[0].before_file_digest, shell,
+                                        replacement=attempt.candidate_replacement)
                 status = ValidationStatus.VERIFIED
             elif approval.get("shellSemanticsPreserved") is not True or not facts_raw:
                 reasons.append("l2.interface.proof-unavailable")

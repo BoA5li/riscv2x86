@@ -43,6 +43,10 @@ def export(source, target, renderer, approval, fragment):
                         for x in getattr(recipe, "label_bindings", ())],
                 fallthrough=shell.asm_goto_fallthrough_continuation_id,
                 binding=_binding(approval))
+    frame = getattr(target, "virtual_private_frame_constraint", None)
+    if frame is not None:
+        from .l2_private_frame import capture
+        body["privateFrame"] = capture(source.stack_frame, frame, recipe)
     return dict(body, contractIdentity=identity(body))
 
 
@@ -145,7 +149,7 @@ def _compiler_bindings(fragment, digest):
     return candidate["operandBindings"]
 
 
-def check_operands(fragment, contract, bindings):
+def check_operands(fragment, contract, bindings, *, approval=None, replacement=None):
     from .gnu_operand_relations import derive
     outputs, inputs = fragment["outputs"], fragment["inputs"]
     operands = outputs + inputs
@@ -153,7 +157,11 @@ def check_operands(fragment, contract, bindings):
     count = len(operands)
     source = _indexed(contract["source"], count)
     target = _indexed(contract["target"], count) if contract["target"] else {}
-    require(not count or target or contract.get("structured") is True, "target-missing")
+    from . import l2_private_frame
+    if "privateFrame" in contract or l2_private_frame.applies(approval or {}):
+        l2_private_frame.check(contract, approval or {}, source, replacement)
+    else:
+        require(not count or target or contract.get("structured") is True, "target-missing")
     if contract["gnuOutputs"] is not None:
         require(sorted(contract["gnuOutputs"]) == list(range(len(outputs)))
                 and sorted(contract["gnuInputs"]) == list(range(len(outputs), count))
@@ -217,14 +225,14 @@ def check_proof(contract, shell):
             "operand-proof-mismatch")
 
 
-def replay(fragment, approval, digest, shell):
+def replay(fragment, approval, digest, shell, *, replacement=None):
     require(DRAFT not in approval, "unfinalized-contract")
     contract, key = _validate_contract(approval.get(FIELD), approval)
     require(contract["authority"] and contract["authority"] == fragment["compilerFragmentAuthority"]["authorityIdentity"],
             "authority-mismatch")
     bindings = _compiler_bindings(fragment, digest)
     check_proof(contract, shell)
-    check_operands(fragment, contract, bindings)
+    check_operands(fragment, contract, bindings, approval=approval, replacement=replacement)
     check_control(fragment, contract)
     require(sorted(fragment["clobbers"]) == contract["sourceClobbers"], "clobbers")
     for name, present in (("volatile", fragment["isVolatile"]),

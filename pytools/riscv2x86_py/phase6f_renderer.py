@@ -458,6 +458,25 @@ def _render_gnu(request: Phase6FRenderRequest, recipe: GnuInlineAsmRecipe, *, is
     return RenderedReplacement(RenderedReplacementKind.GNU_ASM_GOTO if is_goto else RenderedReplacementKind.GNU_INLINE_ASM, node, _serialize_asm(node, is_goto=is_goto), (), a.source_model_id, a.plan.plan_id, ctx.renderer_id, ctx.renderer_version)
 
 
+def render_scalar_frame(storage_identifier, size, alignment, offset, width, signed_load, left, right):
+    """Serialize the checked scalar slot, capturing input before writing output."""
+    base = storage_identifier
+    while base in left or base in right:
+        base += "_"
+    value = base + "_value"
+    byte_count = width // 8
+    result = value
+    if width == 32 and signed_load:
+        result = f"(((__UINT64_TYPE__){value} ^ 0x80000000ULL) - 0x80000000ULL)"
+    return (
+        f'{{ __attribute__((aligned({alignment}))) unsigned char '
+        f'{base}[{size}]; __UINT{width}_TYPE__ {value} = ({right}); '
+        f'__builtin_memcpy({base} + {offset}, &{value}, {byte_count}); '
+        f'__builtin_memcpy(&{value}, {base} + {offset}, {byte_count}); '
+        f'({left}) = {result}; }}'
+    )
+
+
 def _render_contract(request: Phase6FRenderRequest, contract: RendererContract) -> RenderedReplacement:
     a, ctx = request.approved_plan, request.renderer_context
     kind, p = contract.kind, contract.payload
@@ -587,22 +606,9 @@ def _render_contract(request: Phase6FRenderRequest, contract: RendererContract) 
                     or load.width_bits != store.width_bits or type(load.signed_load) is not bool
                     or store.byte_offset != load.byte_offset):
                 return _failure(request, RenderReasonCode.CONSTRAINT_CONTRACT_INCONSISTENT, internal=True)
-            base = p.storage_identifier
-            while base in left or base in right:
-                base += "_"
-            value = base + "_value"
-            width = store.width_bits
-            byte_count = width // 8
-            result = value
-            if width == 32 and load.signed_load:
-                result = f"(((__UINT64_TYPE__){value} ^ 0x80000000ULL) - 0x80000000ULL)"
-            text = (
-                f'{{ __attribute__((aligned({p.required_alignment_bytes}))) unsigned char '
-                f'{base}[{p.frame_size_bytes}]; __UINT{width}_TYPE__ {value} = ({right}); '
-                f'__builtin_memcpy({base} + {store.byte_offset}, &{value}, {byte_count}); '
-                f'__builtin_memcpy(&{value}, {base} + {load.byte_offset}, {byte_count}); '
-                f'({left}) = {result}; }}'
-            )
+            text = render_scalar_frame(p.storage_identifier, p.frame_size_bytes,
+                p.required_alignment_bytes, store.byte_offset, store.width_bits,
+                load.signed_load, left, right)
             return RenderedReplacement(RenderedReplacementKind.VIRTUAL_PRIVATE_FRAME,p,text,(),
                                        a.source_model_id,a.plan.plan_id,ctx.renderer_id,ctx.renderer_version)
         statements=[]
