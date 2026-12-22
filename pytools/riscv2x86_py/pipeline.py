@@ -2179,7 +2179,9 @@ def run(
             translation_metadata.get("l2SemanticProfile", {}) or {}
         )
         if f.approvalArtifact:
-            f.approvalArtifact["sourceSliceDigest"] = _approval_digest(f.rawSourceText)
+            from .l2_static_contract import finalize_finding
+            f.approvalArtifact = finalize_finding(
+                f.approvalArtifact, f.fragment, f.rawSourceText, replacement)
             if f.approvalArtifact.get("atomicBuiltinShell"):
                 from .atomic_builtin_shell import build_atomic_builtin_shell
                 f.approvalArtifact["atomicBuiltinShell"] = build_atomic_builtin_shell(

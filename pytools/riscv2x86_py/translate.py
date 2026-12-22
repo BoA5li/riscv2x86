@@ -4051,7 +4051,7 @@ def _translate_phase6_proof_pipeline(
             and artifact["shellSemanticsPreserved"] and not kind.startswith("privileged")):
         from . import l2_static_contract
         try:
-            artifact[l2_static_contract.FIELD] = l2_static_contract.export(
+            artifact[l2_static_contract.DRAFT] = l2_static_contract.export(
                 source_model, chosen, renderer_context, artifact, context.fragment)
         except (AttributeError, KeyError, TypeError, ValueError):
             artifact["interfaceDiagnostic"] = "l2.interface.typed-contract-unavailable"

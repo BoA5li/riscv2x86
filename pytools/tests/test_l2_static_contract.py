@@ -51,7 +51,8 @@ class StaticInterfaceTests(unittest.TestCase):
                              constraintsId="constraints", rendererContractId="renderer",
                              sourceSliceDigest="slice", replacementDigest="replacement",
                              shellSemanticsPreserved=True)
-        self.contract = static.export(source, target, renderer, self.approval, NS(**self.fragment))
+        self.models = (source, target, renderer)
+        self.contract = static.export(*self.models, self.approval, NS(**self.fragment))
         self.approval[static.FIELD] = self.contract
         self.shell = NS(operand_modes=["0:output","1:input"], tied_operands=["1:0"], early_clobbers=[0],
                         constraints=["0:general_register:r", "1:general_register:r"])
@@ -130,6 +131,85 @@ class StaticInterfaceTests(unittest.TestCase):
             providers.append({"bindingKind":"explicit"})
             self.assertIs(interface.resolve_automatic(request,path),request)
 
+    def draft(self, template="add %0,%0,%1", replacement="translated"):
+        from riscv2x86_py.translate import _approval_digest
+        fragment = NS(**self.fragment, rawAsmText=template)
+        approval = dict(self.approval)
+        approval.pop(static.FIELD)
+        approval.update(sourceSliceDigest=_approval_digest(template),
+                        replacementDigest=_approval_digest(replacement))
+        approval[static.DRAFT] = static.export(*self.models, approval, fragment)
+        return approval, fragment
+
+    def test_template_to_source_finalization(self):
+        from riscv2x86_py.translate import _approval_digest
+        draft, frag = self.draft()
+        snapshot = json.dumps(draft, sort_keys=True)
+        identities = set()
+        for prefix in ("asm", "__asm__"):
+            source = prefix + ' volatile ("add %0,%0,%1" : "=&r"(out) : "0"(old) : "memory");'
+            final = static.finalize(draft, frag, source, "translated")
+            self.assertNotIn(static.DRAFT, final)
+            self.assertEqual(final["sourceSliceDigest"], _approval_digest(source))
+            self.assertEqual(final[static.FIELD]["binding"], static._binding(final))
+            identities.add(static.replay(self.fragment, final, "src", self.shell))
+            with self.assertRaisesRegex(ValueError, "already-finalized"):
+                static.finalize(final, frag, "different", "translated")
+        self.assertEqual(len(identities), 2)
+        self.assertEqual(json.dumps(draft, sort_keys=True), snapshot)
+
+    def test_draft_tampering_is_not_repaired(self):
+        draft, frag = self.draft()
+        for field, code in (("planId", "approval-binding-mismatch"),
+                            ("sourceSliceDigest", "source-slice-binding-mismatch"),
+                            ("replacementDigest", "replacement-binding-mismatch")):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, code):
+                static.finalize(dict(draft, **{field:"changed"}), frag, "source", "translated")
+        with self.assertRaisesRegex(ValueError, "replacement-binding-mismatch"):
+            static.finalize(draft, frag, "source", "wrong")
+        with self.assertRaisesRegex(ValueError, "unfinalized-contract"):
+            static.replay(self.fragment, draft, "src", self.shell)
+        draft[static.DRAFT]["complete"] = False
+        with self.assertRaisesRegex(ValueError, "contract-identity-mismatch"):
+            static.finalize(draft, frag, "source", "translated")
+
+    def test_failed_finding_does_not_contaminate_next_fragment(self):
+        draft, frag = self.draft()
+        rejected = static.finalize_finding(draft, frag, "source", "changed")
+        self.assertNotIn(static.FIELD, rejected)
+        self.assertNotIn(static.DRAFT, rejected)
+        self.assertEqual(rejected["interfaceDiagnostic"], "l2.interface.replacement-binding-mismatch")
+        accepted = static.finalize_finding(draft, frag, "source", "translated")
+        self.assertIn(static.FIELD, accepted)
+        self.assertNotIn("interfaceDiagnostic", accepted)
+
+    def test_cross_fragment_and_empty_source(self):
+        draft, frag = self.draft()
+        with self.assertRaisesRegex(ValueError, "source-slice-binding-mismatch"):
+            static.finalize(draft, frag, "", "translated")
+        frag.id = "other"
+        with self.assertRaisesRegex(ValueError, "approval-binding-mismatch"):
+            static.finalize(draft, frag, "source", "translated")
+
+    def test_replay_diagnostics(self):
+        for key, value, code in (("schemaVersion", "other", "contract-schema-mismatch"),
+                                 ("contractIdentity", "wrong", "contract-identity-mismatch")):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, code):
+                static.replay(self.fragment, dict(self.approval, **{
+                    static.FIELD:dict(self.contract, **{key:value})}), "src", self.shell)
+        for key, value, code in (("planId", "", "binding-incomplete"),
+                                 ("constraintsId", "wrong", "approval-binding-mismatch"),
+                                 ("sourceSliceDigest", "wrong", "source-slice-binding-mismatch"),
+                                 ("replacementDigest", "wrong", "replacement-binding-mismatch")):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, code):
+                static.replay(self.fragment, dict(self.approval, **{key:value}), "src", self.shell)
+
+    def test_without_interface_draft(self):
+        from riscv2x86_py.translate import _approval_digest
+        original = dict(proofStatus="approved", sourceSliceDigest="template")
+        result = static.finalize(original, None, "full statement", "")
+        self.assertEqual(result, dict(original, sourceSliceDigest=_approval_digest("full statement")))
+
     def test_materialized_interface_and_batch_audit(self):
         from unittest.mock import patch
         from riscv2x86_py.translate import _approval_digest
@@ -143,14 +223,10 @@ class StaticInterfaceTests(unittest.TestCase):
         authority.pop("authorityIdentity")
         authority["sourceDigest"] = before
         authority["authorityIdentity"] = identity(authority)
-        approval = self.approval
-        approval.update(proofStatus="approved", rendererId="renderer", rendererVersion="1",
-                        rendererContractIdentity="renderer-identity",
-                        sourceSliceDigest=_approval_digest(source),
-                        replacementDigest=_approval_digest(replacement))
-        self.contract.update(binding=static._binding(approval),authority=authority["authorityIdentity"])
-        self.contract.pop("contractIdentity")
-        self.contract["contractIdentity"] = identity(self.contract)
+        draft, fragment = self.draft(template="", replacement=replacement)
+        draft.update(proofStatus="approved", rendererId="renderer", rendererVersion="1",
+                     rendererContractIdentity="renderer-identity")
+        approval = static.finalize_finding(draft, fragment, source, replacement)
         relation = ShellRelationFact(**vars(self.shell), memory_clobber_preserved=True,
             cc_clobber_preserved=True, volatile_placement_preserved=True, continuation_preserved=True,
             compiler_visibility_preserved=True, complete=True)
@@ -159,7 +235,7 @@ class StaticInterfaceTests(unittest.TestCase):
                      rendererContractIdentity="renderer-identity", shellRelation=relation.to_dict())
         approval["l2EffectProofFacts"] = dict(facts, factsIdentity=identity(facts))
         finding = dict(translationOutcome="emitted", fragment=self.fragment, approvalArtifact=approval,
-                       rawSourceText=source, sourceDigest=before)
+                       rawSourceText=source, sourceDigest=before, rewriteBeginOffset=0, rewriteEndOffset=len(source))
         report = dict(findings=[finding])
         fid = "finding:0:frag"
         attempt = NS(artifact_id="attempt", finding_id=fid, fragment_id="frag",

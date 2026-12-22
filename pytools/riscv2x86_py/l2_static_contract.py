@@ -2,6 +2,7 @@
 from .l2_effect_proof import identity
 
 FIELD = "compilerInterfaceContract"
+DRAFT = "compilerInterfaceDraft"
 SCHEMA = "riscv2x86.compiler-interface-contract.v1"
 
 
@@ -54,6 +55,68 @@ def _binding(approval):
 def require(condition, code):
     if not condition:
         raise ValueError("l2.interface." + code)
+
+
+def _validate_contract(raw, approval):
+    if not isinstance(raw, dict):
+        raise ValueError("l2.interface.contract-schema-mismatch")
+    contract = dict(raw)
+    key = contract.pop("contractIdentity", None)
+    require(contract.get("schemaVersion") == SCHEMA, "contract-schema-mismatch")
+    require(identity(contract) == key, "contract-identity-mismatch")
+    binding = contract.get("binding")
+    try:
+        expected = _binding(approval)
+    except KeyError as exc:
+        raise ValueError("l2.interface.binding-incomplete") from exc
+    require(isinstance(binding, dict) and all(
+        isinstance(row.get(k), str) and row[k].strip()
+        for row in (binding, expected) for k in expected), "binding-incomplete")
+    require(binding["sourceSliceDigest"] == expected["sourceSliceDigest"],
+            "source-slice-binding-mismatch")
+    require(binding["replacementDigest"] == expected["replacementDigest"],
+            "replacement-binding-mismatch")
+    require(binding == expected, "approval-binding-mismatch")
+    require(approval.get("shellSemanticsPreserved") is True, "shell-not-preserved")
+    return contract, key
+
+
+def finalize(approval, fragment, source_text, replacement):
+    """Consume only Phase 6 drafts. Never re-sign a report during replay."""
+    from .translate import _approval_digest
+    result = dict(approval)
+    require(FIELD not in result, "already-finalized")
+    if DRAFT in result:
+        contract, _ = _validate_contract(result.pop(DRAFT), approval)
+        require(approval["sourceFragmentId"] == fragment.id, "approval-binding-mismatch")
+        require(isinstance(source_text, str) and source_text.strip()
+                and approval["sourceSliceDigest"] == _approval_digest(fragment.rawAsmText),
+                "source-slice-binding-mismatch")
+        require(approval["replacementDigest"] == _approval_digest(replacement),
+                "replacement-binding-mismatch")
+        require(contract["authority"] and contract["authority"] ==
+                fragment.compilerFragmentAuthority.get("authorityIdentity"), "authority-mismatch")
+        result["sourceSliceDigest"] = _approval_digest(source_text)
+        contract["binding"] = _binding(result)
+        result[FIELD] = dict(contract, contractIdentity=identity(contract))
+    else:
+        result["sourceSliceDigest"] = _approval_digest(source_text)
+    return result
+
+
+def finalize_finding(approval, fragment, source_text, replacement):
+    """A rejected draft is diagnostic evidence only, never a usable contract."""
+    try:
+        return finalize(approval, fragment, source_text, replacement)
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:
+        if DRAFT not in approval and FIELD not in approval:
+            raise
+        result = dict(approval)
+        result.pop(DRAFT, None)
+        result.pop(FIELD, None)
+        result["interfaceDiagnostic"] = (str(exc) if str(exc).startswith("l2.interface.")
+                                         else "l2.interface.evidence-invalid")
+        return result
 
 
 def _indexed(rows, count):
@@ -155,12 +218,8 @@ def check_proof(contract, shell):
 
 
 def replay(fragment, approval, digest, shell):
-    contract = dict(approval[FIELD])
-    key = contract.pop("contractIdentity")
-    require(contract["schemaVersion"] == SCHEMA and identity(contract) == key
-            and contract["binding"] == _binding(approval)
-            and all(contract["binding"].values())
-            and approval["shellSemanticsPreserved"] is True, "contract-binding")
+    require(DRAFT not in approval, "unfinalized-contract")
+    contract, key = _validate_contract(approval.get(FIELD), approval)
     require(contract["authority"] and contract["authority"] == fragment["compilerFragmentAuthority"]["authorityIdentity"],
             "authority-mismatch")
     bindings = _compiler_bindings(fragment, digest)

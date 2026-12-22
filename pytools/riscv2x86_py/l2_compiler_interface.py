@@ -166,6 +166,11 @@ def factory(config):
                     or len(edits) != 1):
                 raise ValueError("l2.interface.subject-binding-mismatch")
             _check_edit(manifest, attempts, edits[0], source_root, work / "candidate-staging")
+            diagnostic = approval.get("interfaceDiagnostic")
+            if isinstance(diagnostic, str) and diagnostic.startswith("l2.interface."):
+                raise ValueError(diagnostic)
+            if "compilerInterfaceDraft" in approval:
+                raise ValueError("l2.interface.unfinalized-contract")
             if approval.get("shellSemanticsPreserved") is not None:
                 from .translate import _approval_digest
                 from .l2_semantic_profile import profile_from_finding
@@ -178,10 +183,10 @@ def factory(config):
                 if not approval.get("sourceSliceDigest") or not approval.get("replacementDigest"):
                     raise ValueError("l2.interface.approved-source-or-replacement-unavailable")
                 if (edits[0].source_slice_digest != _digest_bytes(source_text.encode("utf-8"))
-                        or approval["sourceSliceDigest"] != _approval_digest(source_text)
-                        or approval["replacementDigest"] != _approval_digest(
-                            attempt.candidate_replacement)):
-                    raise ValueError("l2.interface.approved-source-or-replacement-mismatch")
+                        or approval["sourceSliceDigest"] != _approval_digest(source_text)):
+                    raise ValueError("l2.interface.source-slice-binding-mismatch")
+                if approval["replacementDigest"] != _approval_digest(attempt.candidate_replacement):
+                    raise ValueError("l2.interface.replacement-binding-mismatch")
             from . import immutable_sync as sync
             if approval.get("artifactVersion") == sync.VERSION:
                 sync.check(approval, attempt.candidate_replacement)
@@ -203,6 +208,9 @@ def factory(config):
                 from .l2_static_contract import replay
                 if not approval.get("compilerInterfaceContract"):
                     raise ValueError("l2.interface.typed-contract-unavailable")
+                if (finding.get("rewriteBeginOffset"), finding.get("rewriteEndOffset")) != (
+                        edits[0].begin_offset, edits[0].end_offset):
+                    raise ValueError("l2.interface.source-range-mismatch")
                 if finding.get("sourceDigest") != edits[0].before_file_digest:
                     raise ValueError("l2.interface.source-file-mismatch")
                 if not facts_raw:
