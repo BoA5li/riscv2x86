@@ -1,0 +1,179 @@
+"""Replay the compiler-facing portion of an approved Phase 6 lowering."""
+from .l2_effect_proof import identity
+
+FIELD = "compilerInterfaceContract"
+SCHEMA = "riscv2x86.compiler-interface-contract.v1"
+
+
+def export(source, target, renderer, approval, fragment):
+    """Capture typed bindings before any runtime observation planning."""
+    recipe = renderer.contracts_by_plan_id[approval["planId"]].payload
+    shell = source.shell
+    rows = [{
+        "index": op.source_operand_index, "access": op.access.value,
+        "early": op.early_clobber, "tie": op.tied_to_source_operand_index,
+        "width": op.width_bits, "sign": op.signedness.value,
+        "expression": renderer.operand_bindings.get(op.source_operand_index),
+    } for op in source.operands.operands]
+    constraints = [{
+        "index": op.source_operand_index, "access": op.role.value,
+        "early": op.early_clobber, "tie": op.tied_to_source_operand_index,
+        "width": op.required_width_bits,
+        "sign": op.required_signedness.value if op.required_signedness else None,
+        "gnu": op.gnu_constraint_body or "",
+        "classes": sorted(c.value for c in op.allowed_classes),
+    } for op in target.operand_constraints]
+    body = dict(schemaVersion=SCHEMA, source=rows, target=constraints,
+                gnuOutputs=list(recipe.output_operand_indexes) if hasattr(recipe, "output_operand_indexes") else None,
+                gnuInputs=list(recipe.input_operand_indexes) if hasattr(recipe, "input_operand_indexes") else None,
+                sourceClobbers=sorted(fragment.clobbers),
+                complete=source.operands.complete,
+                authority=(fragment.compilerFragmentAuthority or {}).get("authorityIdentity"),
+                volatile=shell.is_volatile, memory=shell.has_memory_clobber,
+                cc=shell.has_cc_clobber, preserveVolatile=target.preserve_volatile,
+                preserveMemory=target.memory_constraint.requires_memory_clobber,
+                preserveCc=target.preserve_cc_clobber,
+                structured=any(x is not None for x in (
+                    target.c_expression_constraint, target.c_builtin_constraint,
+                    target.structured_control_flow_contract, target.x86_atomic_contract,
+                    target.lrsc_sequence_contract)),
+                control=target.control_flow_constraint.preserve_control_flow,
+                labels=[[x.label, x.target_continuation_id]
+                        for x in getattr(recipe, "label_bindings", ())],
+                fallthrough=shell.asm_goto_fallthrough_continuation_id,
+                binding=_binding(approval))
+    return dict(body, contractIdentity=identity(body))
+
+
+def _binding(approval):
+    return {k: approval[k] for k in (
+        "sourceFragmentId", "sourceModelId", "planId", "constraintsId",
+        "rendererContractId", "sourceSliceDigest", "replacementDigest")}
+
+
+def require(condition, code):
+    if not condition:
+        raise ValueError("l2.interface." + code)
+
+
+def _indexed(rows, count):
+    require(isinstance(rows, list) and len(rows) == count and
+            all(type(row["index"]) is int for row in rows), "operand-count")
+    result = {row["index"]: row for row in rows}
+    require(set(result) == set(range(count)), "operand-index")
+    return result
+
+
+def _compiler_bindings(fragment, digest):
+    from .compiler_fragment_closure import validate_closed_compiler_fragment_candidate
+    authority = dict(fragment["compilerFragmentAuthority"])
+    join = fragment["compilerFragmentJoin"]
+    candidate = authority["candidate"]
+    require(authority.pop("authorityIdentity") == identity(authority)
+            and authority["sourceDigest"] == digest
+            and authority["fragmentId"] == fragment["id"] == join["fragmentId"]
+            and join["disposition"] == "matched"
+            and join["candidateIdentity"] == candidate["candidateIdentity"]
+            == candidate["closureProvenance"]["compilerCandidateIdentity"]
+            and join["closureIdentity"] == candidate["closureIdentity"]
+            and candidate["closureProvenance"]["frontendFragmentIdentity"] == fragment["id"],
+            "compiler-binding")
+    validate_closed_compiler_fragment_candidate(candidate)
+    return candidate["operandBindings"]
+
+
+def check_operands(fragment, contract, bindings):
+    from .gnu_operand_relations import derive
+    outputs, inputs = fragment["outputs"], fragment["inputs"]
+    operands = outputs + inputs
+    relations = derive([o["constraint"] for o in outputs], [o["constraint"] for o in inputs])
+    count = len(operands)
+    source = _indexed(contract["source"], count)
+    target = _indexed(contract["target"], count) if contract["target"] else {}
+    require(not count or target or contract.get("structured") is True, "target-missing")
+    if contract["gnuOutputs"] is not None:
+        require(sorted(contract["gnuOutputs"]) == list(range(len(outputs)))
+                and sorted(contract["gnuInputs"]) == list(range(len(outputs), count))
+                and len(target) == count, "renderer-operand-coverage")
+    require(len(bindings) == count and contract["complete"] is True, "operand-incomplete")
+    for i, (operand, relation, binding) in enumerate(zip(operands, relations["operands"], bindings)):
+        op = source[i]
+        require(binding["complete"] is True and binding["operandIndex"] == i
+                and binding["valueNodeIdentity"] and binding["declarationIdentity"]
+                and operand["exprText"].strip()
+                and operand["exprText"].strip() == op["expression"].strip(),
+                "expression-binding")
+        require(binding["access"] == relation["access"] == op["access"]
+                and relation["earlyClobber"] == op["early"]
+                and relation["matchingOutput"] == op["tie"], "operand-relation")
+        if operand.get("compilerType"):
+            from .compiler_operand_type import compiler_operand_type_from_dict
+            typed = compiler_operand_type_from_dict(operand["compilerType"])
+            require(typed.side_effect_free and typed.width_bits == binding["widthBits"]
+                    and (not typed.is_integer or typed.is_signed == (binding["signedness"] == "signed"))
+                    and (i >= len(outputs) or typed.modifiable_lvalue), "compiler-type")
+        width, sign = binding["widthBits"], binding["signedness"]
+        require(type(width) is int and width > 0 and sign in ("signed", "unsigned")
+                and op["width"] == width and op["sign"] in (sign, "signless"),
+                "operand-type")
+        if target:
+            dest = target[i]
+            require(dest["classes"] and dest["access"] == op["access"]
+                    and dest["width"] in (None, width)
+                    and dest["sign"] in (None, "signless", sign)
+                    and (not op["early"] or dest["early"] is True)
+                    and dest["tie"] == op["tie"],
+                    "target-constraint")
+
+
+def check_control(fragment, contract):
+    if fragment.get("hasAsmGoto") or fragment.get("gotoLabels"):
+        edges = [[e["cLabel"], e["targetContinuationId"]] for e in fragment["gotoEdges"]]
+        fall = fragment["asmGotoFallthroughContinuationId"]
+        successors = fragment["asmGotoSuccessorContinuationIds"]
+        require(fragment["asmGotoControlFlowComplete"] is True and edges and fall
+                and all(label and dest and dest != fall for label, dest in edges)
+                and sorted(fragment["gotoLabels"]) == sorted(label for label, _ in edges)
+                and sorted(edges) == sorted(contract["labels"])
+                and fall == contract["fallthrough"]
+                and sorted(successors) == sorted({fall, *(dest for _, dest in edges)}),
+                "continuation-binding")
+    elif fragment.get("hasExternalControlFlow"):
+        require(contract["control"] is True, "external-control")
+
+
+def check_proof(contract, shell):
+    source = contract["source"]
+    modes = sorted(f"{x['index']}:{x['access']}" for x in source)
+    ties = sorted(f"{x['index']}:{x['tie']}" for x in source if x["tie"] is not None)
+    early = sorted(x["index"] for x in source if x["early"])
+    targets = sorted(f"{x['index']}:{','.join(x['classes'])}:{x['gnu']}"
+                     for x in contract["target"])
+    require(modes == list(shell.operand_modes) and ties == list(shell.tied_operands)
+            and early == list(shell.early_clobbers) and targets == list(shell.constraints),
+            "operand-proof-mismatch")
+
+
+def replay(fragment, approval, digest, shell):
+    contract = dict(approval[FIELD])
+    key = contract.pop("contractIdentity")
+    require(contract["schemaVersion"] == SCHEMA and identity(contract) == key
+            and contract["binding"] == _binding(approval)
+            and all(contract["binding"].values())
+            and approval["shellSemanticsPreserved"] is True, "contract-binding")
+    require(contract["authority"] and contract["authority"] == fragment["compilerFragmentAuthority"]["authorityIdentity"],
+            "authority-mismatch")
+    bindings = _compiler_bindings(fragment, digest)
+    check_proof(contract, shell)
+    check_operands(fragment, contract, bindings)
+    check_control(fragment, contract)
+    require(sorted(fragment["clobbers"]) == contract["sourceClobbers"], "clobbers")
+    for name, present in (("volatile", fragment["isVolatile"]),
+                          ("memory", "memory" in fragment["clobbers"]),
+                          ("cc", "cc" in fragment["clobbers"])):
+        require(contract[name] is present and
+                (not present or contract["preserve" + name.title()] is True
+                 or (name in {"memory", "volatile"} and approval.get("atomicBuiltinCompilerBarrierShell") is True
+                     and approval.get("atomicBuiltinShell"))),
+                name + "-preservation")
+    return key

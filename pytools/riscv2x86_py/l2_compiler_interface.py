@@ -11,6 +11,8 @@ from .translation_attempt import load_translation_attempt_archive
 from .translation_validation import ValidationLayerResult, ValidationLevel
 from .validation_status import ValidationStatus
 
+STATIC_PATTERNS = frozenset({"scalar", "branch", "jump", "asm_goto", "memory_load",
+                             "memory_store", "atomic", "composite"})
 VALIDATOR = "compiler-interface"
 REQUIREMENTS = "riscv2x86.l2-compiler-interface-requirements.v1"
 RESULT = "riscv2x86.l2-compiler-interface-result.v1"
@@ -38,6 +40,9 @@ def requirements(report):
             "reasonCodes": [] if emitted else ["l2.interface.no-translated-candidate"],
             "requiredChecks": checks,
         }
+        contract = (finding.get("approvalArtifact") or {}).get("compilerInterfaceContract")
+        if emitted and isinstance(contract, dict):
+            row["contractIdentity"] = contract.get("contractIdentity")
         rows.append(dict(row, requirementIdentity=identity(row)))
     return {"schemaVersion": REQUIREMENTS, "requirements": rows}
 
@@ -53,6 +58,27 @@ def descriptor():
 def enabled(request):
     return request.runtime_registry_template.get("validators", {}).get("L2", {}).get(
         "type") == VALIDATOR
+
+
+def resolve_automatic(request, report_path):
+    """Resolve from translated semantic profiles, before any provider runs."""
+    from dataclasses import replace
+    registry = request.runtime_registry_template
+    validators = registry.get("validators", {})
+    current = validators.get("L2", {})
+    if ("riscv2x86_py.automatic_translation_command" not in request.translation_command
+            or request.translation_artifacts or request.validation_unit != "program"
+            or current.get("type") != "requirement-driven"
+            or current.get("config", {}).get("providers") != []
+            or not report_path.is_file()):
+        return request
+    report = json.loads(report_path.read_bytes())
+    active = [f for f in report["findings"] if f.get("translationOutcome") in EMITTED]
+    if not active or any((f.get("approvalArtifact") or {}).get("l2PatternKind")
+                         not in STATIC_PATTERNS for f in active):
+        return request
+    return replace(request, runtime_registry_template={
+        **registry, "validators": {**validators, "L2": descriptor()}})
 
 
 def _check_edit(manifest, attempts, edit, source_root, staging):
@@ -81,6 +107,30 @@ def _check_edit(manifest, attempts, edit, source_root, staging):
         raise ValueError("l2.interface.materialized-edit-mismatch")
 
 
+class ShellConflict(ValueError):
+    pass
+
+
+def _shell(raw, approved, approval, fragment):
+    facts = dict(raw)
+    if (facts.pop("factsIdentity", None) != identity(facts)
+            or facts.get("schemaVersion") != L2_EFFECT_PROOF_SCHEMA
+            or facts.get("fragmentId") != approved.fragment_id
+            or facts.get("proofIdentity") != approved.proof_identity
+            or facts.get("planIdentity") != approved.translation_plan_id
+            or facts.get("constraintIdentity") != approved.constraint_id
+            or facts.get("rendererContractIdentity") != approval.get("rendererContractIdentity")):
+        raise ValueError("l2.interface.proof-binding-mismatch")
+    shell = shell_relation_from_dict(facts.get("shellRelation"))
+    if not shell.complete:
+        raise ValueError("l2.interface.proof-incomplete")
+    if (not shell.compiler_visibility_preserved or not shell.volatile_placement_preserved
+            or not shell.cc_clobber_preserved or not shell.continuation_preserved
+            or ("memory" in fragment.get("clobbers", []) and not shell.memory_clobber_preserved)):
+        raise ShellConflict()
+    return shell
+
+
 def factory(config):
     if set(config) != set(descriptor()["config"]):
         raise ValueError("l2.interface.invalid-config")
@@ -105,6 +155,7 @@ def factory(config):
         status = ValidationStatus.INCONCLUSIVE
         reasons = []
         shell_identity = ""
+        fragment = finding.get("fragment") or {}
         facts_raw = approval.get("l2EffectProofFacts")
         try:
             if (requirement["findingId"] != config["findingId"]
@@ -147,32 +198,33 @@ def factory(config):
             elif approval.get("shellSemanticsPreserved") is False:
                 status = ValidationStatus.FAILED
                 reasons.append("l2.interface.shell-not-preserved")
+            elif (approval.get("compilerInterfaceContract") is not None
+                  or approval.get("l2PatternKind") in STATIC_PATTERNS):
+                from .l2_static_contract import replay
+                if not approval.get("compilerInterfaceContract"):
+                    raise ValueError("l2.interface.typed-contract-unavailable")
+                if finding.get("sourceDigest") != edits[0].before_file_digest:
+                    raise ValueError("l2.interface.source-file-mismatch")
+                if not facts_raw:
+                    raise ValueError("l2.interface.proof-unavailable")
+                if approval.get("atomicBuiltinCompilerBarrierShell") is True:
+                    from .atomic_builtin_shell import validate_atomic_builtin_shell
+                    validate_atomic_builtin_shell(fragment, approval, attempt.candidate_replacement)
+                if fragment.get("hasAsmGoto") or fragment.get("gotoLabels"):
+                    from .l2_asm_goto import validate_asm_goto_proof_facts
+                    validate_asm_goto_proof_facts(approval.get("l2AsmGotoProofFacts"), fragment, approval)
+                shell = _shell(facts_raw, approved, approval, fragment)
+                shell_identity = replay(fragment, approval, edits[0].before_file_digest, shell)
+                status = ValidationStatus.VERIFIED
             elif approval.get("shellSemanticsPreserved") is not True or not facts_raw:
                 reasons.append("l2.interface.proof-unavailable")
             else:
-                facts = dict(facts_raw)
-                if (facts.pop("factsIdentity", None) != identity(facts)
-                        or facts.get("schemaVersion") != L2_EFFECT_PROOF_SCHEMA
-                        or facts.get("fragmentId") != approved.fragment_id
-                        or facts.get("proofIdentity") != approved.proof_identity
-                        or facts.get("planIdentity") != approved.translation_plan_id
-                        or facts.get("constraintIdentity") != approved.constraint_id
-                        or facts.get("rendererContractIdentity") != approval.get("rendererContractIdentity")):
-                    raise ValueError("l2.interface.proof-binding-mismatch")
-                shell = shell_relation_from_dict(facts.get("shellRelation"))
-                if not shell.complete:
-                    reasons.append("l2.interface.proof-incomplete")
-                elif (not shell.compiler_visibility_preserved
-                      or not shell.volatile_placement_preserved
-                      or not shell.cc_clobber_preserved
-                      or not shell.continuation_preserved
-                      or ("memory" in fragment.get("clobbers", []) and not shell.memory_clobber_preserved)):
-                    status = ValidationStatus.FAILED
-                    reasons.append("l2.interface.shell-relation-conflict")
-                else:
-                    status = ValidationStatus.VERIFIED
-                    shell_identity = identity(shell.to_dict())
-        except (KeyError, TypeError, ValueError, OSError) as exc:
+                shell_identity = identity(_shell(facts_raw, approved, approval, fragment).to_dict())
+                status = ValidationStatus.VERIFIED
+        except ShellConflict:
+            status = ValidationStatus.FAILED
+            reasons.append("l2.interface.shell-relation-conflict")
+        except (KeyError, TypeError, ValueError, OSError, AttributeError, IndexError) as exc:
             reasons.append(str(exc) if str(exc).startswith("l2.interface.")
                            else "l2.interface.evidence-invalid")
         body = {
@@ -231,6 +283,8 @@ def audit_checks(result, requirements):
                     or not body["attemptId"] or body["attemptId"] != attempt["attemptArtifactId"]
                     or not body["candidateManifestId"] or body["candidateManifestId"] != result["candidateManifestId"]
                     or status not in {"verified", "failed", "inconclusive"} or body["status"] != status
+                    or (status == "verified" and "contractIdentity" in row
+                        and body["shellRelationIdentity"] != row["contractIdentity"])
                     or (status == "verified" and (not body["shellRelationIdentity"] or body["reasonCodes"]))
                     or body["checks"] != [{"property": name, "status": status} for name in names]):
                 raise ValueError("interface evidence mismatch")

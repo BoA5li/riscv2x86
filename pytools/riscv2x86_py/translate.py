@@ -4044,6 +4044,17 @@ def _translate_phase6_proof_pipeline(
             "microarchitecture_intent_preserved" in conclusion_values
         ),
     })
+    # Preserve compiler/renderer facts independently of runtime effect authority.
+    if (getattr(context.fragment, "compilerFragmentAuthority", None)
+            and (context.fragment.inputs or context.fragment.outputs
+                 or context.fragment.hasAsmGoto or context.fragment.hasExternalControlFlow)
+            and artifact["shellSemanticsPreserved"] and not kind.startswith("privileged")):
+        from . import l2_static_contract
+        try:
+            artifact[l2_static_contract.FIELD] = l2_static_contract.export(
+                source_model, chosen, renderer_context, artifact, context.fragment)
+        except (AttributeError, KeyError, TypeError, ValueError):
+            artifact["interfaceDiagnostic"] = "l2.interface.typed-contract-unavailable"
     if proof.l2_effect_proof_facts is not None:
         artifact["proofIdentity"] = proof.l2_effect_proof_facts.proof_identity
         artifact["rendererContractIdentity"] = \

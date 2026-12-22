@@ -705,6 +705,7 @@ def run_evaluation(
         from .closed_program import resolve_request
         request = resolve_request(request, report, replay)
         plan = load_validation_plan(request.validation_plan)
+    request = interface_l2.resolve_automatic(request, report)
     from .requirement_staging import RequirementArtifactError
     try:
         _materialize_l2_resolution_plans(request, report, archive, replay)
