@@ -6,6 +6,46 @@ DRAFT = "compilerInterfaceDraft"
 SCHEMA = "riscv2x86.compiler-interface-contract.v1"
 
 
+STATIC_PATTERNS = frozenset({"scalar", "branch", "jump", "asm_goto", "memory_load",
+                             "memory_store", "atomic", "composite"})
+
+
+def stage(source, target, renderer, approval, fragment):
+    """Use the same static profile boundary as the interface validator."""
+    from .l2_semantic_profile import profile_from_source_model, bind_approved_functional_profile
+    operand_free = not (fragment.inputs or fragment.outputs or fragment.hasAsmGoto
+                        or fragment.hasExternalControlFlow)
+    if operand_free:
+        profile = profile_from_source_model(fragment.id, source)
+        if bind_approved_functional_profile(profile, approval).pattern_kind.value not in STATIC_PATTERNS:
+            return
+    require(getattr(fragment, "compilerFragmentAuthority", None), "authority-missing")
+    approval[DRAFT] = export(source, target, renderer, approval, fragment)
+
+
+def _visibility(contract, approval, replacement):
+    """Reconstruct the compiler-visible statement from the bound GNU recipe."""
+    from .phase6f_renderer import GnuAsmNode, _serialize_asm
+    from .translate import _approval_digest
+    template = contract.get("visibilityTemplate")
+    require(approval.get("proofStatus") == "approved"
+            and approval.get("replacementKind") == "gnu_inline_asm"
+            and isinstance(template, str) and template.strip()
+            and contract["gnuOutputs"] == contract["gnuInputs"] == []
+            and contract["source"] == contract["target"] == []
+            and contract["labels"] == [] and contract["structured"] is False,
+            "visibility-recipe")
+    flags = [contract[k] for k in ("preserveVolatile", "preserveCc", "preserveMemory")]
+    require(all(type(v) is bool for v in flags) and flags[0] is contract["volatile"],
+            "visibility-flags")
+    clobbers = tuple(k for k, present in zip(("cc", "memory"), flags[1:]) if present)
+    require(sorted(clobbers) == contract["sourceClobbers"], "visibility-clobbers")
+    node = GnuAsmNode(template, flags[0], (), (), clobbers)
+    require(_serialize_asm(node, is_goto=False) == replacement
+            and _approval_digest(replacement) == approval["replacementDigest"],
+            "visibility-replacement")
+
+
 def export(source, target, renderer, approval, fragment):
     """Capture typed bindings before any runtime observation planning."""
     recipe = renderer.contracts_by_plan_id[approval["planId"]].payload
@@ -43,6 +83,13 @@ def export(source, target, renderer, approval, fragment):
                         for x in getattr(recipe, "label_bindings", ())],
                 fallthrough=shell.asm_goto_fallthrough_continuation_id,
                 binding=_binding(approval))
+    if not rows and not (getattr(fragment, "hasAsmGoto", False)
+                         or getattr(fragment, "hasExternalControlFlow", False)):
+        from .phase6f_renderer import GnuInlineAsmRecipe
+        require(isinstance(recipe, GnuInlineAsmRecipe)
+                and not recipe.memory_dereference_operand_indexes and not recipe.register_clobbers
+                and not fragment.inputs and not fragment.outputs, "visibility-recipe")
+        body["visibilityTemplate"] = recipe.template
     frame = getattr(target, "virtual_private_frame_constraint", None)
     if frame is not None:
         from .l2_private_frame import capture
@@ -311,6 +358,12 @@ def replay(fragment, approval, digest, shell, *, replacement=None):
     check_proof(contract, shell)
     check_operands(fragment, contract, digest=digest, approval=approval, replacement=replacement)
     check_control(fragment, contract)
+    if "visibilityTemplate" in contract or not (fragment["outputs"] or fragment["inputs"]
+            or fragment.get("hasAsmGoto") or fragment.get("hasExternalControlFlow")):
+        require(fragment["inputs"] == fragment["outputs"] == []
+                and not fragment.get("hasAsmGoto") and not fragment.get("hasExternalControlFlow")
+                and not fragment.get("gotoLabels"), "visibility-shape")
+        _visibility(contract, approval, replacement)
     require(sorted(fragment["clobbers"]) == contract["sourceClobbers"], "clobbers")
     for name, present in (("volatile", fragment["isVolatile"]),
                           ("memory", "memory" in fragment["clobbers"]),

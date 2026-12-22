@@ -11,8 +11,8 @@ from .translation_attempt import load_translation_attempt_archive
 from .translation_validation import ValidationLayerResult, ValidationLevel
 from .validation_status import ValidationStatus
 
-STATIC_PATTERNS = frozenset({"scalar", "branch", "jump", "asm_goto", "memory_load",
-                             "memory_store", "atomic", "composite"})
+from .l2_static_contract import STATIC_PATTERNS
+
 VALIDATOR = "compiler-interface"
 REQUIREMENTS = "riscv2x86.l2-compiler-interface-requirements.v1"
 RESULT = "riscv2x86.l2-compiler-interface-result.v1"
