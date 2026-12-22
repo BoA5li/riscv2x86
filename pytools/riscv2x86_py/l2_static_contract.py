@@ -131,8 +131,68 @@ def _indexed(rows, count):
     return result
 
 
+def _expression_operands(fragment, authority, candidate):
+    """Consume only a v2 closure already rebuilt from compiler facts.
+
+    An address node witnesses lvalue evaluation, never object bounds or
+    runtime memory equivalence. Those obligations stay with the lowering.
+    """
+    from .compiler_expression_evaluation import literal_operand_value
+    evaluation = candidate["expressionEvaluation"]
+    original = candidate["expressionClosureInputs"]["fragment"]
+    operands = fragment["outputs"] + fragment["inputs"]
+    require(evaluation["sourceDigest"] == authority["sourceDigest"]
+            and evaluation["functionIdentity"] == authority["functionIdentity"]
+            and evaluation["candidateIdentity"] == candidate["candidateIdentity"]
+            and evaluation["fragmentId"] == original["id"] == fragment["id"]
+            and evaluation["complete"] is True, "expression-scope")
+    rows = evaluation["bindings"]
+    joined = evaluation["expressionJoin"]["operands"]
+    carriers = candidate["operandCarriers"]
+    require(all(len(items) == len(operands) for items in
+                (rows, joined, carriers, candidate["operandBindings"]))
+            and len(original["outputs"]) == len(fragment["outputs"])
+            and len(original["inputs"]) == len(fragment["inputs"]), "expression-arity")
+    recorded = original["outputs"] + original["inputs"]
+    for i, op in enumerate(operands):
+        ev, ast, carrier = rows[i], joined[i], carriers[i]
+        binding = candidate["operandBindings"][i]
+        require(all(type(x["operandIndex"]) is int and x["operandIndex"] == i
+                    for x in (binding, ev, ast, carrier)), "expression-index")
+        require(recorded[i]["exprText"] == op["exprText"]
+                and ev["sourceConstraint"] == op["constraint"]
+                and ast["compilerType"] == op["compilerType"]
+                and ev["access"] == binding["access"]
+                and ev["evaluationCount"] == 1 and ev["sideEffectFree"] is True
+                and ev["declarationIdentity"] == binding["declarationIdentity"],
+                "expression-source-binding")
+        if binding["declarationIdentity"]:
+            continue
+        require(carrier.get("schemaVersion") == "riscv2x86.compiler-expression-carrier.v1"
+                and carrier["evaluationBindingIdentity"] == ev["bindingIdentity"]
+                and carrier["expressionIdentity"] == ev["expressionIdentity"] == ast["expressionIdentity"]
+                and carrier["valueNodeIdentity"] == binding["valueNodeIdentity"],
+                "expression-identity-mismatch")
+        if ev["role"] == "scalar_value" and ev["sourceConstraint"] in {"i", "n"}:
+            require(carrier["carrierKind"] == "integer"
+                    and type(carrier.get("constantValue")) is int
+                    and carrier["constantValue"] == literal_operand_value(ev, ast)
+                    and binding["valueNodeIdentity"] == ev["valueNodes"][0]["valueNodeIdentity"],
+                    "literal-binding")
+        elif ev["role"] == "memory_lvalue":
+            address = ev["addressNode"]
+            require(carrier["carrierKind"] == "memory_lvalue"
+                    and address["valueKind"] == "lvalue_address"
+                    and address["phase"] == "address"
+                    and binding["valueNodeIdentity"] == address["valueNodeIdentity"]
+                    and ast["expression"]["valueCategory"] == "lvalue",
+                    "memory-address-binding")
+        else:
+            require(False, "declaration-binding-missing")
+
+
 def _compiler_bindings(fragment, digest):
-    from .compiler_fragment_closure import validate_closed_compiler_fragment_candidate
+    from .compiler_fragment_closure import EXPRESSION_CLOSED_SCHEMA, validate_closed_compiler_fragment_candidate
     authority = dict(fragment["compilerFragmentAuthority"])
     join = fragment["compilerFragmentJoin"]
     candidate = authority["candidate"]
@@ -145,12 +205,26 @@ def _compiler_bindings(fragment, digest):
             and join["closureIdentity"] == candidate["closureIdentity"]
             and candidate["closureProvenance"]["frontendFragmentIdentity"] == fragment["id"],
             "compiler-binding")
-    validate_closed_compiler_fragment_candidate(candidate)
+    try:
+        validate_closed_compiler_fragment_candidate(candidate)
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
+        raise ValueError("l2.interface.compiler-closure-invalid") from exc
+    if candidate["schemaVersion"] == EXPRESSION_CLOSED_SCHEMA:
+        _expression_operands(fragment, authority, candidate)
+    else:
+        require(all(x.get("declarationIdentity") for x in candidate["operandBindings"]),
+                "declaration-binding-missing")
     return candidate["operandBindings"]
 
 
-def check_operands(fragment, contract, bindings, *, approval=None, replacement=None):
+def check_operands(fragment, contract, bindings=None, *, approval=None, replacement=None, digest=None):
     from .gnu_operand_relations import derive
+    if digest is not None:
+        bindings = _compiler_bindings(fragment, digest)
+    else:
+        # Standalone row checks lack the authoritative v2 closure.
+        require(bindings is not None and all(b.get("declarationIdentity") for b in bindings),
+                "declaration-binding-missing")
     outputs, inputs = fragment["outputs"], fragment["inputs"]
     operands = outputs + inputs
     relations = derive([o["constraint"] for o in outputs], [o["constraint"] for o in inputs])
@@ -169,11 +243,15 @@ def check_operands(fragment, contract, bindings, *, approval=None, replacement=N
     require(len(bindings) == count and contract["complete"] is True, "operand-incomplete")
     for i, (operand, relation, binding) in enumerate(zip(operands, relations["operands"], bindings)):
         op = source[i]
-        require(binding["complete"] is True and binding["operandIndex"] == i
-                and binding["valueNodeIdentity"] and binding["declarationIdentity"]
-                and operand["exprText"].strip()
+        require(binding["complete"] is True and type(binding["operandIndex"]) is int
+                and binding["operandIndex"] == i and binding["valueNodeIdentity"],
+                "operand-identity")
+        # Renderer bindings are source spellings. A changed spelling needs
+        # independent conversion evidence; matching values alone cannot prove it.
+        require(isinstance(operand.get("exprText"), str) and operand["exprText"].strip()
+                and isinstance(op.get("expression"), str)
                 and operand["exprText"].strip() == op["expression"].strip(),
-                "expression-binding")
+                "expression-text-mismatch")
         require(binding["access"] == relation["access"] == op["access"]
                 and relation["earlyClobber"] == op["early"]
                 and relation["matchingOutput"] == op["tie"], "operand-relation")
@@ -230,9 +308,8 @@ def replay(fragment, approval, digest, shell, *, replacement=None):
     contract, key = _validate_contract(approval.get(FIELD), approval)
     require(contract["authority"] and contract["authority"] == fragment["compilerFragmentAuthority"]["authorityIdentity"],
             "authority-mismatch")
-    bindings = _compiler_bindings(fragment, digest)
     check_proof(contract, shell)
-    check_operands(fragment, contract, bindings, approval=approval, replacement=replacement)
+    check_operands(fragment, contract, digest=digest, approval=approval, replacement=replacement)
     check_control(fragment, contract)
     require(sorted(fragment["clobbers"]) == contract["sourceClobbers"], "clobbers")
     for name, present in (("volatile", fragment["isVolatile"]),
