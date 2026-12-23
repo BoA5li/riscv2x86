@@ -81,7 +81,7 @@ def resolve_automatic(request, report_path):
         **registry, "validators": {**validators, "L2": descriptor()}})
 
 
-def _check_edit(manifest, attempts, edit, source_root, staging):
+def _check_edit(manifest, attempts, edit, source_root, staging, report):
     """Reconstruct the edited file from source bytes and archived replacements."""
     before = (source_root / edit.relative_path).read_bytes()
     after = (staging / edit.relative_path).read_bytes()
@@ -96,7 +96,10 @@ def _check_edit(manifest, attempts, edit, source_root, staging):
                 or row.candidate_replacement_digest != candidate.candidate_replacement_digest
                 or row.source_slice_digest != _digest_bytes(before[row.begin_offset:row.end_offset])):
             raise ValueError("l2.interface.source-edit-binding-mismatch")
-        parts.extend((before[end:row.begin_offset], candidate.candidate_replacement.encode("utf-8")))
+        from .local_gpr import prefix
+        finding = report["findings"][int(candidate.finding_id.split(":", 2)[1])]
+        gap = prefix(finding.get("fragment") or {}, finding.get("approvalArtifact") or {}, before, end, row.begin_offset)
+        parts.extend((gap, candidate.candidate_replacement.encode("utf-8")))
         end = row.end_offset
     parts.append(before[end:])
     headers = tuple(sorted({header for row in file_edits for header in row.required_headers}))
@@ -165,7 +168,7 @@ def factory(config):
                     or manifest.translated_report_digest != _digest_bytes(report_bytes)
                     or len(edits) != 1):
                 raise ValueError("l2.interface.subject-binding-mismatch")
-            _check_edit(manifest, attempts, edits[0], source_root, work / "candidate-staging")
+            _check_edit(manifest, attempts, edits[0], source_root, work / "candidate-staging", report)
             diagnostic = approval.get("interfaceDiagnostic")
             if isinstance(diagnostic, str) and diagnostic.startswith("l2.interface."):
                 raise ValueError(diagnostic)

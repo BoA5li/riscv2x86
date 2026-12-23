@@ -834,7 +834,16 @@ def _phase7_shell_semantics_blockers(f: Finding, tr) -> List[str]:
         op for op in (*frag.outputs, *frag.inputs) if getattr(op, "compilerFixedRegister", "")
     ]
     if fixed_operands:
-        reasons.append("COMPILER_FIXED_REGISTER_TARGET_BINDING_REQUIRED")
+        from dataclasses import asdict
+        from .local_gpr import checked
+        try:
+            checked(asdict(frag), f.approvalArtifact)
+            if (getattr(f, "fromMacroExpansion", False)
+                    or f.approvalArtifact["replacementDigest"] != _approval_digest(replacement)
+                    or f.approvalArtifact["sourceSliceDigest"] != _approval_digest(f.rawSourceText)):
+                raise ValueError("fixed register source or replacement mismatch")
+        except (AttributeError, IndexError, KeyError, TypeError, ValueError, OSError):
+            reasons.append("COMPILER_FIXED_REGISTER_TARGET_BINDING_REQUIRED")
         for operand in fixed_operands:
             declaration = getattr(operand, "compilerFixedRegisterDeclaration", {})
             other = declaration.get("otherAsmReferences") if isinstance(declaration, dict) else None

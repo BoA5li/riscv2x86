@@ -47,17 +47,39 @@ RW_KINDS = frozenset(RW_SHIFTS) | frozenset(RW_COMPARE)
 SCALAR = CONTRACT_BY_OPERATION["unsigned_mul"]
 
 
-def contract_for(value):
+ALU = {"unsigned_add": "add", "unsigned_sub": "sub", "bit_and": "and",
+       "bit_or": "or", "bit_xor": "xor", "unsigned_mul": "imul"}
+VARIABLE = {"shift_left_register": "shl", "shift_right_logical_register": "shr",
+            "shift_right_arithmetic_register": "sar"}
+MATCHED = set(ALU) | set(VARIABLE) | set(RW_COMPARE)
+
+
+def matched_left(value, model):
+    if model is None or value.kind.value not in MATCHED:
+        return False
+    ops = model.operands.operands
+    return (value.result_operand_index == 0 and value.input_operand_indexes == (1, 2)
+            and tuple(getattr(o, "constraint", "") for o in model.shell.all_operands) == ("=r", "0", "r")
+            and tuple(op.source_operand_index for op in ops) == (0, 1, 2)
+            and tuple(op.tied_to_source_operand_index for op in ops) == (None, 0, None)
+            and not any(op.early_clobber or op.fixed_register_name for op in ops))
+
+
+def contract_for(value, model=None):
     if value is None:
         return None
     kind = value.kind.value
+    if matched_left(value, model):
+        return SCALAR
     if kind in RW_KINDS and value.input_operand_indexes[:1] == (value.result_operand_index,):
         return SCALAR
     return CONTRACT_BY_OPERATION.get(kind)
 
 
 def register_clobbers(kind, immediate=None):
-    if kind in RW_KINDS:
+    if kind in VARIABLE:
+        return ("rcx",)
+    if kind in RW_KINDS or kind in ALU:
         return ()
     if kind in {"integer_literal", "copy", "unsigned_mul", "no_effect"}:
         return ()
@@ -88,6 +110,8 @@ def applicability_failures(model):
     expected_inputs = {"copy": 1, "no_effect": 0}.get(kind, 2)
     valid_immediate = immediate is None
     expected_mask = 31 if kind in WORD_SHIFTS and immediate is None else None
+    if kind in VARIABLE:
+        expected_mask = model.xlen - 1
     if immediate is not None:
         expected_inputs = 1
         valid_immediate = valid_word_immediate(kind, immediate)
@@ -101,7 +125,7 @@ def applicability_failures(model):
         reason for reason, failed in (
             ('value_operation_incomplete', not operation.complete),
             ('value_operation_unknown_integer_contract',
-             contract_for(operation) is None),
+             contract_for(operation, model) is None),
             ('value_operation_operand_shape_unsupported',
              not valid_immediate or len(operation.input_operand_indexes) != expected_inputs
              or operation.temporary_operand_index is not None or operation.shift_count_mask != expected_mask),
@@ -155,7 +179,7 @@ def applicability_failures(model):
     if (len(set(operation.input_operand_indexes)) != expected_inputs
             or set(order) != set(by_index) - immediate_slots):
         return (*failures, 'operand_index_binding_mismatch')
-    if kind == 'unsigned_mul' and not result_reads_input:
+    if kind == 'unsigned_mul' and not result_reads_input and not matched_left(operation, model):
         if (any(o.tied_to_source_operand_index is not None for o in by_index.values())
                 or model.operand_permutations != (tuple(range(len(by_index))),)):
             failures.append("independent_product_relation_unsupported")
@@ -172,7 +196,7 @@ def applicability_failures(model):
             ('register_operand_required', operand.kind is not SourceOperandKind.REGISTER),
             ('width_mismatch', operand.width_bits != width),
             ('compiler_integer_type_incomplete', not operand.compiler_integer_type_complete),
-            ('fixed_register_unsupported', operand.fixed_register_name),
+            ('fixed_register_unsupported', operand.fixed_register_name and kind not in (set(division_target.KINDS) | {'signed_multiply_high', 'unsigned_multiply_high'})),
             ('tied_operand_unsupported', operand.tied_to_source_operand_index is not None
              and (index == order[0] or operand.tied_to_source_operand_index != order[0]
                   or result_reads_input or by_index[order[0]].early_clobber)),
@@ -246,7 +270,7 @@ def derive(s,plan,env):
         details['wideIntegerApplicabilityFailures'] = json.dumps(failures)
         return R.failure(plan_id=plan.plan_id, reason_codes=(E.X86_INLINE_ASM_SOURCE_INCOMPLETE,),
                          details=details)
-    if plan.metadata.get('renderer_semantic_contract_id') != contract_for(s.value_operation):
+    if plan.metadata.get('renderer_semantic_contract_id') != contract_for(s.value_operation, s):
         return R.failure(plan_id=plan.plan_id, reason_codes=(E.X86_INLINE_ASM_SOURCE_INCOMPLETE,))
     if plan.metadata.get('semantic_input_indexes') != s.value_operation.input_operand_indexes:
         return R.failure(plan_id=plan.plan_id, reason_codes=(E.X86_INLINE_ASM_SOURCE_INCOMPLETE,))
@@ -262,7 +286,8 @@ def derive(s,plan,env):
         target_role = (Role.READ_WRITE if read_write else Role.OUTPUT if output else Role.INPUT)
         typ=o.lvalue.c_type_id if output else o.expression.c_type_id
         # MOV writes the independent destination before IMUL consumes RHS.
-        early = o.early_clobber or (output and not read_write and s.value_operation.kind.value == "unsigned_mul")
+        early = o.early_clobber or (output and not read_write and not matched_left(s.value_operation, s)
+                                    and s.value_operation.kind.value == "unsigned_mul")
         operands.append(X86GprOperandContract(o.source_operand_index,role,o.width_bits,o.signedness.value,
             typ,'zero_extend' if o.width_bits==32 else 'preserve',
             tied_to_source_operand_index=o.tied_to_source_operand_index, early_clobber=early,
@@ -383,7 +408,17 @@ def scalar_lemma(kind, width, count=None):
     except ImportError:
         return False
     a, b = z3.BitVecs("scalar_left scalar_right", width)
-    if kind in RW_SHIFTS:
+    if kind in VARIABLE:
+        n = b & (width - 1)
+        cl = z3.ZeroExt(width - 8, z3.Extract(7, 0, b)) & (width - 1)
+        source = {"shift_left_register": a << n, "shift_right_logical_register": z3.LShR(a, n),
+                  "shift_right_arithmetic_register": a >> n}[kind]
+        target = {"shl": a << cl, "shr": z3.LShR(a, cl), "sar": a >> cl}[VARIABLE[kind]]
+    elif kind in ALU and kind != "unsigned_mul":
+        source = {"unsigned_add": a+b, "unsigned_sub": a-b, "bit_and": a&b,
+                  "bit_or": a|b, "bit_xor": a^b}[kind]
+        target = {"add": a+b, "sub": a-b, "and": a&b, "or": a|b, "xor": a^b}[ALU[kind]]
+    elif kind in RW_SHIFTS:
         if type(count) is not int or not 0 <= count < width:
             return False
         source = {"shift_left_immediate": a << count, "shift_right_logical_immediate": z3.LShR(a, count),
@@ -418,7 +453,7 @@ def prove(r):
         return reject(r,E.PLAN_CONTRACT_MISSING)
     kind = s.value_operation.kind.value
     width = s.xlen
-    if kind in RW_KINDS or (kind == "unsigned_mul" and
+    if kind in RW_KINDS or matched_left(s.value_operation, s) or (kind == "unsigned_mul" and
             s.value_operation.result_operand_index not in s.value_operation.input_operand_indexes):
         proven = scalar_lemma(kind, width, s.value_operation.immediate_value)
     elif kind in {"copy", "no_effect", "unsigned_mul"}:
@@ -445,7 +480,7 @@ def recipe(approved):
     c=approved.constraints.x86_gnu_inline_asm_contract
     if c is None or c.value_operation_kind is None:return None
     kind = c.value_operation_kind.value
-    contract = SCALAR if kind in RW_KINDS else CONTRACT_BY_OPERATION.get(kind)
+    contract = SCALAR if kind in RW_KINDS or kind in MATCHED else CONTRACT_BY_OPERATION.get(kind)
     immediate = c.immediate_value
     clobbers = register_clobbers(kind, immediate)
     if (contract is None or approved.plan.metadata.get('renderer_semantic_contract_id') != contract
@@ -477,7 +512,23 @@ def recipe(approved):
         return None
     width=outputs[0].width_bits
     multiply = 'imul' if kind == 'signed_multiply_high' else 'mul'
-    if kind in RW_KINDS:
+    if kind in MATCHED and any(o.tied_to_source_operand_index is not None for o in c.operands):
+        if (width not in (32, 64) or output_index != 0 or order != (1, 2)
+                or immediate is not None or outputs[0].role.value != "output"
+                or tuple(o.source_operand_index for o in c.operands) != (0, 1, 2)
+                or tuple(o.tied_to_source_operand_index for o in c.operands) != (None, 0, None)
+                or any(o.early_clobber for o in c.operands)):
+            return None
+        suffix, dst, rhs, count = ("q", "%0", "%2", "%%rcx") if width == 64 else ("l", "%k0", "%k2", "%%ecx")
+        # Input 1 is matched to output 0 by the GNU constraint, even when
+        # the two-address instruction only spells the destination.
+        if kind in VARIABLE:
+            text = f"mov{suffix} {rhs}, {count}\n{VARIABLE[kind]}{suffix} %%cl, {dst}"
+        elif kind in RW_COMPARE:
+            text = f"cmp{suffix} {rhs}, {dst}\nset{RW_COMPARE[kind]} %b0\nmovzb{suffix} %b0, {dst}"
+        else:
+            text = f"{ALU[kind]}{suffix} {rhs}, {dst}"
+    elif kind in RW_KINDS:
         if width not in (32, 64) or outputs[0].role.value != "read_write":
             return None
         suffix, dst, rhs = ("q", "%0", "%1") if width == 64 else ("l", "%k0", "%k1")

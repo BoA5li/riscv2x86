@@ -5591,6 +5591,19 @@ def _build_add_then_shift_left_operation_model(
     )
 
 
+def _read_slot(bindings, index):
+    """A matching input supplies the initial value of a write-only carrier."""
+    output = bindings.get(index)
+    if output is not None and output.tied_to_source_operand_index is not None:
+        # A distinct machine register cannot represent the matching input.
+        return None
+    if output is None or output.access is not SourceOperandAccess.OUTPUT:
+        return index
+    matches = [i for i, op in bindings.items()
+               if op.tied_to_source_operand_index == index and op.access is SourceOperandAccess.INPUT]
+    return matches[0] if len(matches) == 1 else index
+
+
 def _build_register_shift_value_operation_model(
     *,
     blocks: Sequence[Block],
@@ -5773,6 +5786,7 @@ def _build_register_shift_value_operation_model(
     result_index = next(iter(output_indexes))
 
     result = bindings.get(result_index)
+    source_index = _read_slot(bindings, source_index)
     source_binding = bindings.get(source_index)
     count_binding = bindings.get(count_index)
     if (
@@ -5884,6 +5898,7 @@ def _build_boolean_comparison_value_operation_model(
         return None
     bindings = {item.source_operand_index: item for item in operands.operands}
     result = bindings.get(result_index)
+    input_indexes = tuple(_read_slot(bindings, i) for i in input_indexes)
     inputs = tuple(bindings.get(value) for value in input_indexes)
     if result is not None and result.access is SourceOperandAccess.READ_WRITE:
         # Compare the original left carrier before overwriting it with ZEXT.
@@ -6152,7 +6167,7 @@ def _build_value_operation_model(
             if normalized_count is None:
                 return None
             resolved_input, shift_count_mask = normalized_count
-        index = operand_index(resolved_input)
+        index = _read_slot(by_index, operand_index(resolved_input))
         if index is not None:
             input_indexes.append(index)
         elif getattr(resolved_input, "kind", None) is VarKind.CONST:

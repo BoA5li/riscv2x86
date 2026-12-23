@@ -102,6 +102,11 @@ def export(source, target, renderer, approval, fragment):
                 # An address in a GNU register is read as a C pointer input.
                 row["semanticAccess"] = row["access"]
                 row["access"] = "input"
+    if any((o.get("compilerFixedRegister") if isinstance(o, dict) else getattr(o, "compilerFixedRegister", ""))
+           for o in (*fragment.outputs, *fragment.inputs)):
+        from dataclasses import asdict
+        from .local_gpr import mapping
+        body["localRegister"] = mapping(asdict(fragment), body, approval)
     frame = getattr(target, "virtual_private_frame_constraint", None)
     if frame is not None:
         from .l2_private_frame import capture
@@ -296,6 +301,9 @@ def check_operands(fragment, contract, bindings=None, *, approval=None, replacem
                 "declaration-binding-missing")
     outputs, inputs = fragment["outputs"], fragment["inputs"]
     operands = outputs + inputs
+    if "localRegister" in contract or any(o.get("compilerFixedRegister") for o in operands):
+        from .local_gpr import checked
+        checked(fragment, approval or {})
     relations = rvc_interface.source_relation(fragment)
     if (relations.get("registerMappingProofRequired") or "rvcMapping" in contract
             or "rvcInspection" in (fragment.get("compilerFragmentAuthority") or {})):

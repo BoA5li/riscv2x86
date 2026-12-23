@@ -298,6 +298,14 @@ def materialize_candidate_tree(
                 if source_slice != finding.rawSourceText.encode("utf-8"):
                     raise ValueError("candidate source slice is stale")
                 pending.append((begin, end, finding, attempt, _digest_bytes(source_slice), _required_headers(finding)))
+            from dataclasses import asdict
+            from .local_gpr import prefix
+            previous = 0
+            for begin, end, finding, *_ in pending:
+                if finding.fragment and any(o.compilerFixedRegister for o in (*finding.fragment.inputs, *finding.fragment.outputs)):
+                    gap = prefix(asdict(finding.fragment), finding.approvalArtifact, before, previous, begin)
+                    result = result[:previous] + gap + result[begin:]
+                previous = end
             for begin, end, _finding, attempt, _slice_digest, _headers in reversed(pending):
                 result = result[:begin] + attempt.candidate_replacement.encode("utf-8") + result[end:]
             all_headers = tuple(sorted(set(header for item in pending for header in item[5])))

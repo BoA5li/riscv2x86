@@ -21,7 +21,7 @@ def build(*, blocks, runtime_status, operands, operation):
     widths={o.width_bits for o in input_slots.values()}
     if (len(outputs)!=1 or len(inputs) not in (1, 2) or set(input_slots) != set(outputs + inputs) or len(widths)!=1
             or next(iter(widths)) not in (32,64)
-            or any(not o.compiler_integer_type_complete or o.kind is not SourceOperandKind.REGISTER or o.fixed_register_name for o in input_slots.values())):return None
+            or any(not o.compiler_integer_type_complete or o.kind is not SourceOperandKind.REGISTER for o in input_slots.values())):return None
     if len(immediates) > 1 or any(type(value) is not int for value in immediates.values()):
         return None
     width=next(iter(widths));registers={}
