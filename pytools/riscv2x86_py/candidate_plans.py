@@ -1038,15 +1038,15 @@ def _generate_register_only_candidates(
 
     if facts.target_is_x86:
         value = source_model.value_operation
-        from .wide_integer_target import CONTRACT_BY_OPERATION
-        if value is not None and value.kind.value in CONTRACT_BY_OPERATION:
+        from .wide_integer_target import contract_for
+        if contract_for(value) is not None:
             operation = value.kind.value
             candidates.append(_plan(plan_id=f"x86.register-only-inline-asm.{operation.replace('_', '-')}",
                 kind=TargetLoweringKind.X86_GNU_INLINE_ASM,family=TargetLoweringFamily.X86_INLINE_ASM,
                 priority_tier=PlanPriorityTier.X86_INLINE_ASM,deterministic_rank=36,
                 required_features=frozenset({"x86:gpr_inline_asm"}),
                 requirements=_x86_requirements(preserve_cc=True),
-                metadata={"renderer_semantic_contract_id":CONTRACT_BY_OPERATION[operation],
+                metadata={"renderer_semantic_contract_id":contract_for(value),
                           "semantic_input_indexes":value.input_operand_indexes},
                 rationale=("Closed integer result with explicit scratch-register clobbers.",),
                 reason_codes=(f"{operation.replace('_', '-')}-candidate",)))

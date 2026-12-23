@@ -5885,6 +5885,18 @@ def _build_boolean_comparison_value_operation_model(
     bindings = {item.source_operand_index: item for item in operands.operands}
     result = bindings.get(result_index)
     inputs = tuple(bindings.get(value) for value in input_indexes)
+    if result is not None and result.access is SourceOperandAccess.READ_WRITE:
+        # Compare the original left carrier before overwriting it with ZEXT.
+        if (copies or items[0] is not compare or compare.output.kind is not VarKind.UNIQUE
+                or any(v.kind is not VarKind.REG or v.size * 8 != width for v in compare.inputs)
+                or input_indexes[0] != result_index or input_indexes[1] == result_index
+                or len(operands.operands) != 2 or not result.read_before_write
+                or result.width_bits != width or inputs[1] is None
+                or inputs[1].access is not SourceOperandAccess.INPUT or inputs[1].width_bits != width):
+            return None
+        return SourceValueOperationModel(
+            kind=kind_by_opcode[compare.opcode.upper()], input_operand_indexes=input_indexes,
+            result_operand_index=result_index, complete=True)
     if (result is None or result.access is not SourceOperandAccess.OUTPUT or
             result.width_bits != width or
             any(value is None or value.access is not SourceOperandAccess.INPUT or
@@ -6158,7 +6170,11 @@ def _build_value_operation_model(
         return None
     inputs = tuple(by_index.get(item) for item in input_indexes)
     read_write = result.access is SourceOperandAccess.READ_WRITE
-    if kind is SourceValueOperationKind.UNSIGNED_MUL and not read_write:
+    if kind is SourceValueOperationKind.UNSIGNED_MUL and not read_write and (
+            copy_ops or constants or len(input_indexes) != 2 or len(set(input_indexes)) != 2
+            or op.output.kind is not VarKind.REG or operand_index(op.output) != result_index
+            or any(v.kind is not VarKind.REG or v.size * 8 != result.width_bits
+                   for v in (op.output, *op.inputs))):
         return None
     if read_write and (
             op.output.kind is not VarKind.REG or operand_index(op.output) != result_index

@@ -39,7 +39,26 @@ CLOBBERS=('rax','rdx')
 MIXED_CLOBBERS = (*CLOBBERS, 'rcx')
 
 
+RW_SHIFTS = {"shift_left_immediate": "shl", "shift_right_logical_immediate": "shr",
+             "shift_right_arithmetic_immediate": "sar"}
+RW_COMPARE = {"signed_less": "l", "unsigned_less": "b", "signed_less_equal": "le",
+              "unsigned_less_equal": "be", "equal": "e", "not_equal": "ne"}
+RW_KINDS = frozenset(RW_SHIFTS) | frozenset(RW_COMPARE)
+SCALAR = CONTRACT_BY_OPERATION["unsigned_mul"]
+
+
+def contract_for(value):
+    if value is None:
+        return None
+    kind = value.kind.value
+    if kind in RW_KINDS and value.input_operand_indexes[:1] == (value.result_operand_index,):
+        return SCALAR
+    return CONTRACT_BY_OPERATION.get(kind)
+
+
 def register_clobbers(kind, immediate=None):
+    if kind in RW_KINDS:
+        return ()
     if kind in {"integer_literal", "copy", "unsigned_mul", "no_effect"}:
         return ()
     if kind in division_target.KINDS:
@@ -72,6 +91,9 @@ def applicability_failures(model):
     if immediate is not None:
         expected_inputs = 1
         valid_immediate = valid_word_immediate(kind, immediate)
+    if kind in RW_SHIFTS:
+        expected_inputs = 1
+        valid_immediate = type(immediate) is int and 0 <= immediate < model.xlen
     if kind == "integer_literal":
         expected_inputs = 0
         valid_immediate = type(immediate) is int and 0 <= immediate < (1 << model.xlen)
@@ -79,7 +101,7 @@ def applicability_failures(model):
         reason for reason, failed in (
             ('value_operation_incomplete', not operation.complete),
             ('value_operation_unknown_integer_contract',
-             operation.kind.value not in CONTRACT_BY_OPERATION),
+             contract_for(operation) is None),
             ('value_operation_operand_shape_unsupported',
              not valid_immediate or len(operation.input_operand_indexes) != expected_inputs
              or operation.temporary_operand_index is not None or operation.shift_count_mask != expected_mask),
@@ -133,7 +155,11 @@ def applicability_failures(model):
     if (len(set(operation.input_operand_indexes)) != expected_inputs
             or set(order) != set(by_index) - immediate_slots):
         return (*failures, 'operand_index_binding_mismatch')
-    if kind == 'unsigned_mul' and (not result_reads_input or operation.input_operand_indexes[0] != order[0]):
+    if kind == 'unsigned_mul' and not result_reads_input:
+        if (any(o.tied_to_source_operand_index is not None for o in by_index.values())
+                or model.operand_permutations != (tuple(range(len(by_index))),)):
+            failures.append("independent_product_relation_unsupported")
+    if kind == 'unsigned_mul' and result_reads_input and operation.input_operand_indexes[0] != order[0]:
         failures.append('multiply_requires_read_write_left_operand')
     width = by_index[order[0]].width_bits
     allowed_widths = (64,) if operation.kind.value in WORD_OPERATIONS or operation.kind.value in division_target.KINDS else (32, 64)
@@ -220,7 +246,7 @@ def derive(s,plan,env):
         details['wideIntegerApplicabilityFailures'] = json.dumps(failures)
         return R.failure(plan_id=plan.plan_id, reason_codes=(E.X86_INLINE_ASM_SOURCE_INCOMPLETE,),
                          details=details)
-    if plan.metadata.get('renderer_semantic_contract_id') != CONTRACT_BY_OPERATION[s.value_operation.kind.value]:
+    if plan.metadata.get('renderer_semantic_contract_id') != contract_for(s.value_operation):
         return R.failure(plan_id=plan.plan_id, reason_codes=(E.X86_INLINE_ASM_SOURCE_INCOMPLETE,))
     if plan.metadata.get('semantic_input_indexes') != s.value_operation.input_operand_indexes:
         return R.failure(plan_id=plan.plan_id, reason_codes=(E.X86_INLINE_ASM_SOURCE_INCOMPLETE,))
@@ -235,13 +261,15 @@ def derive(s,plan,env):
                 else X86OperandRole.OUTPUT if output else X86OperandRole.INPUT)
         target_role = (Role.READ_WRITE if read_write else Role.OUTPUT if output else Role.INPUT)
         typ=o.lvalue.c_type_id if output else o.expression.c_type_id
+        # MOV writes the independent destination before IMUL consumes RHS.
+        early = o.early_clobber or (output and not read_write and s.value_operation.kind.value == "unsigned_mul")
         operands.append(X86GprOperandContract(o.source_operand_index,role,o.width_bits,o.signedness.value,
             typ,'zero_extend' if o.width_bits==32 else 'preserve',
-            tied_to_source_operand_index=o.tied_to_source_operand_index, early_clobber=o.early_clobber,
+            tied_to_source_operand_index=o.tied_to_source_operand_index, early_clobber=early,
             immediate=immediate_input))
         target.append(TargetOperandConstraint(o.source_operand_index,target_role,
             frozenset({Class.IMMEDIATE if immediate_input else Class.GENERAL_REGISTER}),o.tied_to_source_operand_index,
-            o.early_clobber,o.width_bits,o.signedness,False,None,'i' if immediate_input else 'r'))
+            early,o.width_bits,o.signedness,False,None,'i' if immediate_input else 'r'))
     clobbers = register_clobbers(s.value_operation.kind.value, s.value_operation.immediate_value)
     cc = s.shell.has_cc_clobber or s.value_operation.kind.value not in {"copy", "no_effect"}
     contract=X86GnuInlineAsmContract(tuple(operands),s.shell.is_volatile,cc,'x86:gpr_inline_asm',
@@ -346,6 +374,42 @@ def word_binary_lemma(kind):
     return solver.check() == z3.unsat
 
 
+@lru_cache(maxsize=256)
+def scalar_lemma(kind, width, count=None):
+    if width not in (32, 64):
+        return False
+    try:
+        import z3
+    except ImportError:
+        return False
+    a, b = z3.BitVecs("scalar_left scalar_right", width)
+    if kind in RW_SHIFTS:
+        if type(count) is not int or not 0 <= count < width:
+            return False
+        source = {"shift_left_immediate": a << count, "shift_right_logical_immediate": z3.LShR(a, count),
+                  "shift_right_arithmetic_immediate": a >> count}[kind]
+        n = count & (width - 1)
+        target = {"shl": a << n, "shr": z3.LShR(a, n), "sar": a >> n}[RW_SHIFTS[kind]]
+    elif kind in RW_COMPARE:
+        source = {"signed_less": a < b, "unsigned_less": z3.ULT(a, b), "signed_less_equal": a <= b,
+                  "unsigned_less_equal": z3.ULE(a, b), "equal": a == b, "not_equal": a != b}[kind]
+        diff = a - b
+        overflow = z3.And((a < 0) != (b < 0), (diff < 0) != (a < 0))
+        less = (diff < 0) != overflow
+        carry = z3.Extract(width, width, z3.ZeroExt(1, a) - z3.ZeroExt(1, b)) == 1
+        target = {"l": less, "le": z3.Or(less, diff == 0), "b": carry, "be": z3.Or(carry, diff == 0),
+                  "e": diff == 0, "ne": diff != 0}[RW_COMPARE[kind]]
+    elif kind == "unsigned_mul":
+        source = a * b
+        target = z3.Extract(width - 1, 0, z3.SignExt(width, a) * z3.SignExt(width, b))
+    else:
+        return False
+    solver = z3.Solver()
+    solver.set(timeout=2000)
+    solver.add(source != target)
+    return solver.check() == z3.unsat
+
+
 def prove(r):
     from .phase6d_common import reject,finalize,SemanticProofReasonCode as E,PreservationConclusion as C
     s=r.source_model
@@ -354,7 +418,10 @@ def prove(r):
         return reject(r,E.PLAN_CONTRACT_MISSING)
     kind = s.value_operation.kind.value
     width = s.xlen
-    if kind in {"copy", "no_effect", "unsigned_mul"}:
+    if kind in RW_KINDS or (kind == "unsigned_mul" and
+            s.value_operation.result_operand_index not in s.value_operation.input_operand_indexes):
+        proven = scalar_lemma(kind, width, s.value_operation.immediate_value)
+    elif kind in {"copy", "no_effect", "unsigned_mul"}:
         # MOV copies the entire carrier; NOP leaves it untouched. Signed
         # IMUL and unsigned multiplication have identical low carrier bits.
         proven = width in {32, 64}
@@ -378,7 +445,7 @@ def recipe(approved):
     c=approved.constraints.x86_gnu_inline_asm_contract
     if c is None or c.value_operation_kind is None:return None
     kind = c.value_operation_kind.value
-    contract = CONTRACT_BY_OPERATION.get(kind)
+    contract = SCALAR if kind in RW_KINDS else CONTRACT_BY_OPERATION.get(kind)
     immediate = c.immediate_value
     clobbers = register_clobbers(kind, immediate)
     if (contract is None or approved.plan.metadata.get('renderer_semantic_contract_id') != contract
@@ -406,17 +473,33 @@ def recipe(approved):
     emitted_inputs = tuple(index for index in order if index != output_index)
     slot_by_index = {index: slot for slot, index in enumerate((output_index, *emitted_inputs))}
     input_slots = tuple(slot_by_index[index] for index in order)
-    if immediate is not None and kind not in WORD_OPERATIONS and kind != "integer_literal":
+    if immediate is not None and kind not in WORD_OPERATIONS and kind != "integer_literal" and kind not in RW_SHIFTS:
         return None
     width=outputs[0].width_bits
     multiply = 'imul' if kind == 'signed_multiply_high' else 'mul'
-    if kind in {"copy", "unsigned_mul"}:
+    if kind in RW_KINDS:
+        if width not in (32, 64) or outputs[0].role.value != "read_write":
+            return None
+        suffix, dst, rhs = ("q", "%0", "%1") if width == 64 else ("l", "%k0", "%k1")
+        if kind in RW_SHIFTS:
+            if input_slots != (0,) or type(immediate) is not int or not 0 <= immediate < width:
+                return None
+            text = f"{RW_SHIFTS[kind]}{suffix} ${immediate}, {dst}"
+        else:
+            if input_slots != (0, 1):
+                return None
+            text = f"cmp{suffix} {rhs}, {dst}\nset{RW_COMPARE[kind]} %b0\nmovzb{suffix} %b0, {dst}"
+    elif kind in {"copy", "unsigned_mul"}:
         if width not in {32, 64} or immediate is not None:
             return None
         suffix = "q" if width == 64 else "l"
         view = "" if width == 64 else "k"
         if kind == "copy":
             text = f"mov{suffix} %{view}{input_slots[0]}, %{view}0"
+        elif input_slots == (1, 2):
+            if not outputs[0].early_clobber:
+                return None
+            text = f"mov{suffix} %{view}1, %{view}0\nimul{suffix} %{view}2, %{view}0"
         else:
             left, right = input_slots
             if left != 0 or right == 0:
