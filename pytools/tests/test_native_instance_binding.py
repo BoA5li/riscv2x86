@@ -13,15 +13,16 @@ from riscv2x86_py.project_compile_context import digest
 from riscv2x86_py.project_acquisition import StageFailure
 
 
-def example(prefix='// different-name\n', name='entry'):
+def example(prefix='// different-name\n', name='entry', *, mnemonic='mulhu', lhs_constraint='%r'):
+    template = f"{mnemonic} %0, %1, %2"
     raw = (prefix + 'unsigned long ' + name + '(unsigned long left, unsigned long right) {'
         ' unsigned long hi; unsigned long low = left * right; '
-        '__asm__("mulhu %0, %1, %2" : "=r"(hi) : "%r"(left), "r"(right)); return hi; }').encode()
+        f'__asm__("{template}" : "=r"(hi) : "{lhs_constraint}"(left), "r"(right)); return hi; }}').encode()
     start = raw.index(b'__asm__'); stop = raw.index(b';', start)+1
     def span(begin, end):
         return {'begin': {'offset': begin, 'tokLen': 1}, 'end': {'offset': end-1, 'tokLen': 1}}
     expressions = []; operands = []
-    for index, (constraint, text) in enumerate((('=r', 'hi'), ('%r', 'left'), ('r', 'right'))):
+    for index, (constraint, text) in enumerate((('=r', 'hi'), (lhs_constraint, 'left'), ('r', 'right'))):
         begin = raw.index(('(' + text + ')').encode(), start)+1; end = begin+len(text)
         expression = {'kind': 'DeclRefExpr', 'range': span(begin, end),
             'type': {'qualType': 'unsigned long'}, 'referencedDecl': {
@@ -41,7 +42,7 @@ def example(prefix='// different-name\n', name='entry'):
         {'kind': 'FunctionDecl', 'id': 'node:1', 'name': name,
          'type': {'qualType': 'unsigned long (unsigned long, unsigned long)'},
          'inner': [{'kind': 'CompoundStmt', 'inner': [asm]}]}]}
-    fragment = {'rawAsmText': 'mulhu %0, %1, %2', 'asmText': 'mulhu %0, %1, %2',
+    fragment = {'rawAsmText': template, 'asmText': template,
         'astBeginOffset': start, 'astEndOffset': stop-1,
         'beginOffset': start, 'endOffset': stop, 'outputs': operands[:1], 'inputs': operands[1:],
         'clobbers': [], 'isVolatile': False}

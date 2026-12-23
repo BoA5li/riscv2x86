@@ -1,5 +1,6 @@
 """Real compiler fixtures and strict trace/contract checks, not QEMU success."""
 from copy import deepcopy
+from pathlib import Path
 import json
 import shutil
 import subprocess
@@ -157,14 +158,30 @@ def test_scalar_deployment_uses_compiler_scope_not_function_name(tmp_path,monkey
     _,fn=literal_finding()
     fn['compilerAtomicFunctionScope']=scope
     monkeypatch.setattr('riscv2x86_py.mechanism_route_checks.compiler_bound_finding',lambda *a:(f,{'functions':[fn]}))
+    report = tmp_path / "report.json"
+    report.write_text(json.dumps({"findings": [f]}), encoding="utf-8")
     if mutation=='function':fn['functionId']=identity('other')
     if mutation=='type':fn['parameterTypes']=['uint64_t *']
     if mutation=='outside-effects':scope['scope']='unknown'
     if mutation=='digest':scope['sourceDigest']=identity('stale')
     if mutation=='none':
-        current=function_scope(source,'report',f)
+        current=function_scope(source,report,f)
         assert current['name']==fn['name'] and current['callSignature']['parameters'][0]['cType']=='unsigned long'
-        legacy=function_scope(source,'report',f,legacy_scalar=True)
+        legacy=function_scope(source,report,f,legacy_scalar=True)
         assert legacy['parameterType']=='unsigned long' and 'callSignature' not in legacy
     else:
-        with pytest.raises(ValueError,match='SCALAR_SCOPE'):function_scope(source,'report',f)
+        with pytest.raises(ValueError,match='SCALAR_SCOPE'):function_scope(source,report,f)
+
+
+
+def test_scalar_scope_requires_readable_report(tmp_path):
+    from riscv2x86_py.l3_trace_deployment import function_scope
+    report = tmp_path / "report.json"
+    source = tmp_path / "source.c"
+    source.write_text("int f(void) { return 0; }")
+    with pytest.raises(FileNotFoundError) as exc:
+        function_scope(source, report, {})
+    assert Path(exc.value.filename) == report
+    report.write_text("{")
+    with pytest.raises(json.JSONDecodeError):
+        function_scope(source, report, {})

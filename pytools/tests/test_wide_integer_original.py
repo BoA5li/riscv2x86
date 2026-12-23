@@ -32,19 +32,36 @@ REAL_SUBPROCESS_RUN=subprocess.run
 HIGH_PRODUCT_ENCODINGS = {False: '33b5c502', True: '3395c502', 'mixed': '33a5c502'}
 
 
-def configure_mixed_fragment(fragment):
-    for field in ('rawAsmText', 'asmText'):
-        fragment[field] = fragment[field].replace('mulhu', 'mulhsu')
-    fragment['inputs'][0]['constraint'] = 'r'
+DIVISION_ENCODINGS = {
+    "33c5c502": ("div", "signed_quotient"),
+    "33d5c502": ("divu", "unsigned_quotient"),
+    "33e5c502": ("rem", "signed_remainder"),
+    "33f5c502": ("remu", "unsigned_remainder"),
+    "3bc5c502": ("divw", "word_signed_quotient"),
+    "3bd5c502": ("divuw", "word_unsigned_quotient"),
+    "3be5c502": ("remw", "word_signed_remainder"),
+    "3bf5c502": ("remuw", "word_unsigned_remainder"),
+}
 
+
+def binary_example(name, signed, word):
+    if word is None:
+        mnemonic = {False: "mulhu", True: "mulh", "mixed": "mulhsu"}[signed]
+    elif word in DIVISION_ENCODINGS:
+        mnemonic = DIVISION_ENCODINGS[word][0]
+    else:
+        mnemonic = {"3b85c502": "mulw", "3bd5c540": "sraw"}[word]
+    constraint = "%r" if mnemonic in ("mulhu", "mulh") else "r"
+    return example(name=name, mnemonic=mnemonic, lhs_constraint=constraint)
 
 
 def build(tmp_path,width=64,mutation=None,*,signed=False,word=None,immediate=False,compiler_immediate=None,literal=False,relocation_free=None):
-    _,report,_=example(name='renamed_real_input')
+    if word is None or word in DIVISION_ENCODINGS:
+        _, report, _ = binary_example('renamed_real_input', signed, word)
+    else:
+        _, report, _ = example(name='renamed_real_input')
     f=report['findings'][0];f['fragment']['id']='independent-instance'
     f['fragment']['isVolatile']=True
-    if signed == 'mixed':
-        configure_mixed_fragment(f['fragment'])
     if word is not None:
         f['fragment']['inputs'][0]['constraint'] = 'r'
     if literal:
@@ -180,34 +197,45 @@ def test_phase6c_reports_the_exact_failed_wide_integer_operand_check(tmp_path):
 
 @pytest.mark.parametrize(("signed", "word"), [
     (False, None), (True, None), ("mixed", None), (False, "3b85c502"),
-    (False, "3bd5c540"), (False, "33c5c502"), (False, "3bf5c502"),
+    (False, "3bd5c540"), *((False, code) for code in DIVISION_ENCODINGS),
 ])
 def test_original_pipeline_reaches_emitted_archive_with_real_lifter(tmp_path,monkeypatch,signed,word):
+    run_binary_pipeline(tmp_path, signed, word, monkeypatch)
+
+
+def run_binary_pipeline(tmp_path, signed, word, monkeypatch=None):
     from riscv2x86_py import pipeline
     from riscv2x86_py.assemble import AssembleResult
     from riscv2x86_py.translation_attempt import load_translation_attempt_archive
-    _,report,_=example(name='different_owner')
-    finding=report['findings'][0];finding['fragment']['id']='pipeline-instance'
-    finding['fileName']=str(tmp_path/'input.i');finding['fragment']['fileName']=finding['fileName']
-    finding['hasRewriteRange']=True
-    if signed == 'mixed':
-        configure_mixed_fragment(finding['fragment'])
-    if word is not None:
-        fragment = finding['fragment']
-        for field in ('asmText', 'rawAsmText'):
-            fragment[field] = fragment[field].replace('mulhu', {'3b85c502': 'mulw', '3bd5c540': 'sraw',
-                                '33c5c502': 'div', '3bf5c502': 'remuw'}[word])
-        fragment['inputs'][0]['constraint'] = 'r'
+    _, report, raw = binary_example("different_owner", signed, word)
+    source = tmp_path / "input.i"
+    source.write_bytes(raw)
+    finding = report["findings"][0]
+    fragment = finding["fragment"]
+    fragment.update(id="pipeline-instance", fileName=str(source))
+    fragment["operandWidthBits"] = {str(i): op["compilerType"]["widthBits"]
+        for i, op in enumerate(fragment["outputs"] + fragment["inputs"])}
+    finding.update(fileName=str(source), hasRewriteRange=True)
+    statement = raw[finding["rewriteBeginOffset"]:finding["rewriteEndOffset"]].decode()
+    assert statement == finding["rawSourceText"]
+    assert fragment["rawAsmText"] == fragment["asmText"]
+    assert f'"{fragment["rawAsmText"]}"' in statement
+    for operand in fragment["outputs"] + fragment["inputs"]:
+        assert f'"{operand["constraint"]}"({operand["exprText"]})' in statement
     input_path=tmp_path/'report.json';input_path.write_text(json.dumps(report))
     ctx=pypcode.Context('RISCV:LE:64:default');names={}
     for name in ('a0','a1','a2'):
         v=ctx.registers[name];names[('register',v.offset,v.size)]=name
         if word is not None:
             names[('register',v.offset,4)]=name
-    facts=TranslationRuntimeFacts(rv_to_operand_index={'a0':0,'a1':1,'a2':2},operand_width_bits={0:64,1:64,2:64})
-    # Only the unavailable source assembler boundary is a fixture. Actual
-    # lifting, source modeling, original selection/proof/render and archive run.
-    monkeypatch.setattr(pipeline,'assemble',lambda *a,**kw:AssembleResult(True,bytes.fromhex(word or HIGH_PRODUCT_ENCODINGS[signed]),[],translation_runtime_facts=facts))
+    if monkeypatch is not None:
+        # A complete, fixed instruction with explicit registers and no symbols.
+        # Only this fixture supplies the relocation fact; production inspects ELF.
+        code = bytes.fromhex(word or HIGH_PRODUCT_ENCODINGS[signed])
+        facts = TranslationRuntimeFacts(rv_to_operand_index={'a0': 0, 'a1': 1, 'a2': 2},
+            operand_width_bits={0: 64, 1: 64, 2: 64}, text_relocations_absent=True)
+        monkeypatch.setattr(pipeline, 'assemble', lambda *a, **kw: AssembleResult(
+            True, code, [], translation_runtime_facts=facts))
     output=tmp_path/'translated.json'
     stats=pipeline.run(str(input_path),str(output),register_name_resolver=PythonRunRegisterNameResolver(names),verify_enabled=False)
     archived=load_translation_attempt_archive(str(output)+'.attempts.json')
@@ -215,8 +243,7 @@ def test_original_pipeline_reaches_emitted_archive_with_real_lifter(tmp_path,mon
     assert archived.attempts[0].translation_outcome.value=='emitted',output.read_text()
     value=json.loads(output.read_text())['findings'][0]
     assert value['sourceModelDiagnostics']['valueOperationKind'] == (
-        'signed_quotient' if word == '33c5c502' else
-        'word_unsigned_remainder' if word == '3bf5c502' else
+        DIVISION_ENCODINGS[word][1] if word in DIVISION_ENCODINGS else
         'word_sar_sign_extend' if word == '3bd5c540' else
         'word_mul_sign_extend' if word is not None else
         'mixed_multiply_high' if signed == 'mixed' else
@@ -229,6 +256,41 @@ def test_original_pipeline_reaches_emitted_archive_with_real_lifter(tmp_path,mon
         assert FIELD not in approval
     else:
         assert consume(approval[FIELD], value['fragment'], approval)['proofIdentity'] == approval['proofIdentity']
+    assert value["machineCodeHex"] == (word or HIGH_PRODUCT_ENCODINGS[signed])
+    return archived.attempts[0].candidate_replacement
+
+
+@pytest.mark.parametrize("word", ["33c5c502", "3bf5c502"])
+@pytest.mark.parametrize("evidence", [None, False])
+def test_division_direct_requires_relocation_evidence(tmp_path, word, evidence):
+    def direct_only(fragment, blocks):
+        if any(op.opcode == "CBRANCH" for op in blocks[0].ops):
+            pytest.skip("conditional lifter has a separate division proof")
+    model = build(tmp_path, word=word, relocation_free=evidence, mutation=direct_only)
+    assert model.value_operation is None
+
+
+@pytest.mark.parametrize("mutation", ["operation", "register", "extension"])
+def test_division_direct_encoding_and_extension(tmp_path, mutation):
+    from riscv2x86_py.division_source import _direct_division
+    from riscv2x86_py.source_model import canonicalize_riscv_register_name as canonical
+    captured = []
+
+    def inspect(fragment, blocks):
+        captured.extend(op for op in blocks[0].instructions[0].ops if op.opcode != "IMARK")
+
+    build(tmp_path, word="3bf5c502", relocation_free=True, mutation=inspect)
+    if any(op.opcode == "CBRANCH" for op in captured):
+        pytest.skip("conditional lifter has a separate division proof")
+    code = bytes.fromhex("3bf5c502")
+    assert _direct_division(captured, code, canonical)
+    if mutation == "operation":
+        code = bytes.fromhex("3be5c502")
+    elif mutation == "register":
+        code = (int.from_bytes(code, "little") ^ (1 << 15)).to_bytes(4, "little")
+    else:
+        captured.pop()
+    assert _direct_division(captured, code, canonical) is None
 
 
 def test_physical_adapter_real_pipeline_materializer_and_replay_join(adapted,monkeypatch):
@@ -376,3 +438,53 @@ def test_word_compiler_immediate_with_side_effects_is_rejected(tmp_path):
 
     model = build(tmp_path, word="1b955500", compiler_immediate=5, mutation=mark_side_effect)
     assert "compiler_immediate_binding_mismatch" in target.applicability_failures(model)
+
+
+@pytest.mark.parametrize("word", DIVISION_ENCODINGS)
+def test_division_real_assembly_and_execution(tmp_path, word):
+    """Actual assembler, lift, proof, renderer, archive and two native compilers."""
+    import platform
+    from riscv2x86_py.assemble import _find_llvm_mc, _find_llvm_objdump
+    if not _find_llvm_mc() or not _find_llvm_objdump():
+        pytest.skip("LLVM assembler and objdump required")
+    replacement = run_binary_pipeline(tmp_path, False, word)
+    assert replacement
+    if platform.machine() != "x86_64" or not all(shutil.which(t) for t in
+            ("gcc", "riscv64-linux-gnu-gcc", "qemu-riscv64")):
+        pytest.skip("dual-ISA execution requires x86-64 GCC, RISC-V GCC and QEMU")
+    _, report, raw = binary_example("different_owner", False, word)
+    finding = report["findings"][0]
+    start, end = finding["rewriteBeginOffset"], finding["rewriteEndOffset"]
+    driver = b"""
+extern int printf(const char *, ...);
+int main(void) {
+    unsigned long v[] = {0, 1, 2, 3, -1UL, -7UL, 1UL<<63, (1UL<<63)-1,
+                         1UL<<31, (1UL<<31)-1, 0xffffffffUL, 0x100000000UL, 0xabcdef0180000001UL};
+    unsigned n = sizeof v / sizeof v[0];
+    for (unsigned i=0; i<n; i++)
+        for (unsigned j=0; j<n; j++)
+            printf("%016lx\\n", different_owner(v[i],v[j]));
+    return 0;
+}
+"""
+    outputs = []
+    for side, content, compiler, runner in (
+            ("source", raw, ["riscv64-linux-gnu-gcc", "-march=rv64gc", "-mabi=lp64d", "-static"],
+             ["qemu-riscv64"]),
+            ("target", raw[:start] + replacement.encode() + raw[end:], ["gcc"], [])):
+        source = tmp_path / (side + ".c")
+        exe = tmp_path / side
+        source.write_bytes(content + driver)
+        subprocess.run([*compiler, "-std=gnu11", "-O2", source, "-o", exe], check=True, timeout=60)
+        outputs.append(subprocess.check_output([*runner, exe], timeout=30))
+    assert len(outputs[0].splitlines()) == 169
+    assert outputs[0] == outputs[1]
+
+
+@pytest.mark.parametrize("word", DIVISION_ENCODINGS)
+def test_division_rejects_unproved_operand_swap(tmp_path, word):
+    def swap_constraint(fragment, blocks):
+        fragment.inputs[0].constraint = "%r"
+
+    model = build(tmp_path, word=word, relocation_free=True, mutation=swap_constraint)
+    assert not target.applicable(model)
