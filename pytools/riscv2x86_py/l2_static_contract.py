@@ -90,6 +90,18 @@ def export(source, target, renderer, approval, fragment):
                 and not recipe.memory_dereference_operand_indexes and not recipe.register_clobbers
                 and not fragment.inputs and not fragment.outputs, "visibility-recipe")
         body["visibilityTemplate"] = recipe.template
+    from .rvc_interface import restricted
+    if restricted(fragment):
+        require(not any(op.requires_fixed_register for op in target.operand_constraints)
+                and not recipe.memory_dereference_operand_indexes and not recipe.register_clobbers,
+                "rvc-register-identity")
+        body["rvcTemplate"] = recipe.template
+        for row in rows:
+            if row["access"] == "address" and row["index"] == 1 and fragment.rawAsmText.startswith(
+                    ("c.lw ", "c.ld ", "c.sw ", "c.sd ")):
+                # An address in a GNU register is read as a C pointer input.
+                row["semanticAccess"] = row["access"]
+                row["access"] = "input"
     frame = getattr(target, "virtual_private_frame_constraint", None)
     if frame is not None:
         from .l2_private_frame import capture
@@ -147,6 +159,10 @@ def finalize(approval, fragment, source_text, replacement):
                 "replacement-binding-mismatch")
         require(contract["authority"] and contract["authority"] ==
                 fragment.compilerFragmentAuthority.get("authorityIdentity"), "authority-mismatch")
+        if "rvcMapping" in contract:
+            from dataclasses import asdict
+            from .rvc_interface import check_slice
+            check_slice(asdict(fragment), source_text)
         result["sourceSliceDigest"] = _approval_digest(source_text)
         contract["binding"] = _binding(result)
         result[FIELD] = dict(contract, contractIdentity=identity(contract))
@@ -226,6 +242,12 @@ def _expression_operands(fragment, authority, candidate):
                     and carrier["constantValue"] == literal_operand_value(ev, ast)
                     and binding["valueNodeIdentity"] == ev["valueNodes"][0]["valueNodeIdentity"],
                     "literal-binding")
+        elif ev["role"] == "address_value":
+            from .compiler_fragment_closure import array_decay_node
+            pointer = array_decay_node(ev, ast)
+            require(carrier["carrierKind"] == "pointer"
+                    and binding["valueNodeIdentity"] == pointer["valueNodeIdentity"],
+                    "pointer-decay-binding")
         elif ev["role"] == "memory_lvalue":
             address = ev["addressNode"]
             require(carrier["carrierKind"] == "memory_lvalue"
@@ -265,7 +287,7 @@ def _compiler_bindings(fragment, digest):
 
 
 def check_operands(fragment, contract, bindings=None, *, approval=None, replacement=None, digest=None):
-    from .gnu_operand_relations import derive
+    from . import rvc_interface
     if digest is not None:
         bindings = _compiler_bindings(fragment, digest)
     else:
@@ -274,7 +296,12 @@ def check_operands(fragment, contract, bindings=None, *, approval=None, replacem
                 "declaration-binding-missing")
     outputs, inputs = fragment["outputs"], fragment["inputs"]
     operands = outputs + inputs
-    relations = derive([o["constraint"] for o in outputs], [o["constraint"] for o in inputs])
+    relations = rvc_interface.source_relation(fragment)
+    if (relations.get("registerMappingProofRequired") or "rvcMapping" in contract
+            or "rvcInspection" in (fragment.get("compilerFragmentAuthority") or {})):
+        require(digest is not None and contract.get("rvcMapping")
+                and contract["rvcMapping"] == rvc_interface.mapping(fragment, contract, approval, replacement),
+                "rvc-mapping")
     count = len(operands)
     source = _indexed(contract["source"], count)
     target = _indexed(contract["target"], count) if contract["target"] else {}
@@ -340,7 +367,10 @@ def check_control(fragment, contract):
 
 def check_proof(contract, shell):
     source = contract["source"]
-    modes = sorted(f"{x['index']}:{x['access']}" for x in source)
+    require(all("semanticAccess" not in x or ("rvcMapping" in contract
+                and x["semanticAccess"] == "address" and x["access"] == "input"
+                and x["index"] == 1) for x in source), "address-mode")
+    modes = sorted(f"{x['index']}:{x.get('semanticAccess', x['access'])}" for x in source)
     ties = sorted(f"{x['index']}:{x['tie']}" for x in source if x["tie"] is not None)
     early = sorted(x["index"] for x in source if x["early"])
     targets = sorted(f"{x['index']}:{','.join(x['classes'])}:{x['gnu']}"

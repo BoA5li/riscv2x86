@@ -7,7 +7,7 @@ from .gnu_operand_contract import parse_riscv_operand
 from .project_build_records import identity
 
 
-def derive(outputs, inputs):
+def derive(outputs, inputs, *, retain_register_class=False):
     if (not isinstance(outputs,list) or not isinstance(inputs,list)
             or any(not isinstance(c,str) or not c for c in outputs+inputs)):
         raise ValueError('GNU_RELATION_OPERANDS_INVALID')
@@ -23,12 +23,23 @@ def derive(outputs, inputs):
                 raise ValueError('GNU_COMMUTATIVE_OVERLAPPING_PAIRS')
             pairs.append([index,index+1])
         constraint=raw[1:] if commutative else raw
-        parsed=parse_riscv_operand(constraint,output=output)
+        parsed=parse_riscv_operand(constraint,output=output,retain_register_class=retain_register_class)
         if parsed.matching_output is not None and parsed.matching_output>=len(outputs):
             raise ValueError('GNU_MATCHING_OUTPUT_OUT_OF_RANGE')
         rows.append({'operandIndex':index,'originalConstraint':raw,'constraintBody':constraint,
             'role':parsed.role,'access':parsed.access,'matchingOutput':parsed.matching_output,
             'earlyClobber':parsed.early_clobber,'addressInRegister':parsed.address_in_register})
+        if hasattr(parsed, 'register_class'):
+            rows[-1].update(registerClass=parsed.register_class,
+                            allowedRegisters=list(parsed.allowed_registers))
+        if parsed.matching_output is not None:
+            matched=rows[parsed.matching_output]
+            if 'registerClass' in matched:
+                rows[-1].update(registerClass=matched['registerClass'],
+                                allowedRegisters=list(matched['allowedRegisters']))
+    restricted=any('registerClass' in row for row in rows)
+    if restricted and pairs:
+        raise ValueError('GNU_RVC_PERMUTATION_PROOF_REQUIRED')
     if len(pairs)>1:raise ValueError('GNU_MULTIPLE_COMMUTATIVE_PAIRS_UNSUPPORTED')
     # Explicit alternatives and their interactions are not silently flattened;
     # the finite shared parser rejects them until a proved consumer is added.
@@ -43,11 +54,14 @@ def derive(outputs, inputs):
         'operands':rows,'commutativePairs':pairs,'allowedOperandPermutations':permutations,
         'constraintRelationComplete':True,'semanticCommutativityProofRequired':bool(pairs),
         'semanticApproval':False,'productionAcceptanceComplete':False}
+    if restricted:
+        body.update(schemaVersion='riscv2x86.gnu-operand-relations.restricted.v1',
+                    registerMappingProofRequired=True)
     return dict(body,relationIdentity=identity(body))
 
 
-def validate(value):
+def validate(value, *, retain_register_class=False):
     if (not isinstance(value,dict) or value.get('relationIdentity')!=identity({k:v for k,v in value.items() if k!='relationIdentity'})
-            or identity(derive(value.get('outputs'),value.get('inputs')))!=identity(value)):
+            or identity(derive(value.get('outputs'),value.get('inputs'), retain_register_class=retain_register_class))!=identity(value)):
         raise ValueError('GNU_OPERAND_RELATION_REPLAY_MISMATCH')
     return value

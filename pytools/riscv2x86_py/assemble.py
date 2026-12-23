@@ -396,6 +396,15 @@ def _allocate_fixed_operand_registers(frag, operands, aliases):
     """Reserve source GPRs before allocating ordinary placeholders."""
     from .runtime_facts import canonicalize_riscv_register_name as canonical
 
+    if any(op.constraint.lstrip("=+&%") == "cr" for op in operands):
+        from .rvc_interface import check_shape
+        check_shape(frag.rawAsmText, [o.constraint for o in frag.outputs],
+                    [o.constraint for o in frag.inputs])
+        if (any(o.compilerFixedRegister for o in operands)
+                or set(frag.clobbers) - {"memory"} or len(operands) > 6
+                or not (frag.compilerFragmentAuthority or {}).get("rvcInspection")):
+            raise ValueError("rvc.source-register-allocation")
+        return {i: "x" + str(10+i) for i in range(len(operands))}
     if not any(op.compilerFixedRegister for op in operands):
         return {}
     pool = {canonical(register): register for register in _PLACEHOLDER_REGS_INT}

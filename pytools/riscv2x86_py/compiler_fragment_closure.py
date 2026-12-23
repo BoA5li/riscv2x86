@@ -248,6 +248,8 @@ def _close_expression_candidate(candidate, fragment, *, source_digest, function_
                 from .compiler_expression_evaluation import literal_operand_value
                 constant=literal_operand_value(item,joined)
                 address=item['valueNodes'][0]
+            elif item['role'] == 'address_value' and not item['declarationIdentity']:
+                address = array_decay_node(item, joined)
             elif item['role']=='memory_lvalue' and not item['declarationIdentity']:
                 address=item['addressNode']
             else:
@@ -258,7 +260,7 @@ def _close_expression_candidate(candidate, fragment, *, source_digest, function_
                 'operandIndex': index, 'declarationIdentity': '',
                 'expressionIdentity': item['expressionIdentity'],
                 'valueNodeIdentity': address['valueNodeIdentity'],
-                'carrierKind': 'integer' if literal else 'memory_lvalue', 'widthBits': typ.width_bits,
+                'carrierKind': 'integer' if literal else ('pointer' if item['role'] == 'address_value' else 'memory_lvalue'), 'widthBits': typ.width_bits,
                 'signedness': 'signed' if typ.is_signed else 'unsigned',
                 'addressSpaceIdentity': '', 'complete': True,
                 'evaluationBindingIdentity': item['bindingIdentity']}
@@ -321,3 +323,24 @@ def validate_closed_compiler_fragment_candidate(
             or candidate.get("operandClassificationComplete") is not True
             or candidate.get("downstreamUseEnumerationComplete") is not True):
         raise ValueError("closed compiler fragment is incomplete")
+
+
+def array_decay_node(item, joined):
+    # Pointer identity only. This is not evidence of bounds or dereferenceability.
+    import re
+    expression = joined['expression']
+    child, = expression['children'] if len(expression['children']) == 1 else ({},)
+    typ = compiler_operand_type_from_dict(joined['compilerType'])
+    values = item['valueNodes']
+    if not (item['role'] == 'address_value' and item['access'] == 'input'
+            and item['sourceConstraint'] in ('r', 'cr') and typ.is_pointer
+            and item['sideEffectFree'] is True and item['evaluationCount'] == 1
+            and expression['kind'] == 'ImplicitCastExpr'
+            and expression['operation'] == 'ArrayToPointerDecay'
+            and child.get('kind') == 'DeclRefExpr' and child.get('declarationIdentity')
+            and child['valueCategory'] == 'lvalue'
+            and re.fullmatch(re.escape(typ.pointee_type) + r'\s*\[[1-9][0-9]*\]', child['canonicalType'])
+            and len(values) == 1 and values[0]['phase'] == 'before'
+            and values[0]['valueKind'] == 'pointer'):
+        raise ValueError('COMPILER_ARRAY_DECAY_UNPROVED')
+    return values[0]

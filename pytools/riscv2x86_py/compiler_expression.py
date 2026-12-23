@@ -207,7 +207,7 @@ def bind_expression_operands(candidate, fragment, *, source_digest, function_ide
     from .gnu_operand_relations import derive as derive_relation
     try:
         relation = derive_relation([x.get('constraint') for x in outputs],
-                                   [x.get('constraint') for x in inputs])
+                                   [x.get('constraint') for x in inputs], retain_register_class=True)
     except ValueError as exc:
         _reject('COMPILER_EXPRESSION_CONSTRAINT_CONTRACT_REQUIRED', str(exc))
     facts = candidate.get("compilerExpressionFacts")
@@ -241,7 +241,7 @@ def bind_expression_operands(candidate, fragment, *, source_digest, function_ide
             _reject("COMPILER_EXPRESSION_OUTPUT_NOT_MODIFIABLE", "Output expression is not a modifiable lvalue")
         # This is the compiler operand constraint, not an asm-template match.
         from .gnu_operand_contract import parse_riscv_operand
-        try:contract=parse_riscv_operand(relation['operands'][index]['constraintBody'],output=output)
+        try:contract=parse_riscv_operand(relation['operands'][index]['constraintBody'],output=output,retain_register_class=True)
         except ValueError as exc:
             _reject('COMPILER_EXPRESSION_CONSTRAINT_CONTRACT_REQUIRED',
                 str(exc)+' at operand '+str(index)+' constraint '+repr(constraint))
@@ -250,7 +250,7 @@ def bind_expression_operands(candidate, fragment, *, source_digest, function_ide
             role = "memory_lvalue"
             if expression["valueCategory"] != "lvalue":
                 _reject("COMPILER_EXPRESSION_MEMORY_NOT_LVALUE", "Memory operand is not an lvalue")
-        elif body in {"r", "i", "n"} or body.isdecimal():
+        elif body in {"cr", "r", "i", "n"} or body.isdecimal():
             role = "address_value" if ctype.is_pointer else "scalar_value"
         else:
             _reject("COMPILER_EXPRESSION_CONSTRAINT_CONTRACT_REQUIRED", "Constraint alternative/fixed-register contract is unavailable")

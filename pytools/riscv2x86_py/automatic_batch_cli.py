@@ -732,7 +732,9 @@ def inspect_entry_points(source: Path, clang: str = "clang", *, target_isa: str 
         flags = inspection_flags
         command = (clang, *flags, "-fsyntax-only",
                    "-Xclang", "-ast-dump=json", str(source))
-        result = subprocess.run(command, text=True, capture_output=True, check=False)
+        from .rvc_interface import analysis_view
+        with analysis_view(source, target_isa == 'riscv64') as (extra, _):
+            result = subprocess.run((*command, *extra), text=True, capture_output=True, check=False)
         if result.returncode:
             raise ValueError("entry-point AST inspection failed: " + result.stderr.strip())
         root = json.loads(result.stdout)

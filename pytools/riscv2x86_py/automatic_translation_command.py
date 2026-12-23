@@ -197,6 +197,8 @@ def compiler_authority_report(report, source, functions, *, source_bytes=None):
                 continue
             payload["schemaVersion"] = AUTHORITY_SCHEMA
             payload.setdefault("compilerTypeBindings", {})
+        if "rvcInspection" in finding:
+            payload["rvcInspection"] = finding["rvcInspection"]
         payload["authorityIdentity"] = _identity(payload)
         fragment["compilerFragmentAuthority"] = payload
         matches=[fn for fn in functions if fn.get("name")==fragment.get("enclosingFunction")]
@@ -394,7 +396,9 @@ def main() -> int:
             str(Path(args.source).resolve()),'--',*front_flags)
         front_kwargs={'text':True,'capture_output':True,'check':False}
         if front_cwd is not None:front_kwargs['cwd']=front_cwd
-        front=subprocess.run(front_command,**front_kwargs)
+        from .rvc_interface import analysis_view, restore
+        with analysis_view(args.source, project_contract is None) as (extra, inspection):
+            front=subprocess.run((*front_command, *extra),**front_kwargs)
         if project_acquisition is not None:
             from .compiler_call_dependencies import validate as validate_dependencies
             validate_dependencies(project_acquisition['dependencyManifest'])
@@ -411,7 +415,10 @@ def main() -> int:
     from .frontend_report_admission import validate_frontend_report
     try:
         validate_frontend_report(raw, require_current=True)
-    except (OSError, ValueError) as exc:
+        if inspection is not None:
+            restore(raw, inspection, source_snapshot)
+            validate_frontend_report(raw, require_current=True)
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
         return preflight_failure("frontend_report_admission", exc,
                                  "evaluation.translation-frontend-report-rejected")
     preflight_stage = "compiler_inspection"

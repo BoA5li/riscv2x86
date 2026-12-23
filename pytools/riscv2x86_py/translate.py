@@ -4052,6 +4052,19 @@ def _translate_phase6_proof_pipeline(
         except (AttributeError, KeyError, TypeError, ValueError) as exc:
             artifact["interfaceDiagnostic"] = (str(exc) if str(exc).startswith("l2.interface.")
                                                else "l2.interface.contract-export-invalid")
+    from .rvc_interface import restricted, mapping
+    if restricted(context.fragment):
+        from dataclasses import asdict
+        from .l2_static_contract import DRAFT, identity, _compiler_bindings
+        try:
+            draft = artifact[DRAFT]
+            frag = asdict(context.fragment)
+            _compiler_bindings(frag, frag["compilerFragmentAuthority"]["sourceDigest"])
+            draft["rvcMapping"] = mapping(frag, draft, artifact, rendered.emitted_text)
+            draft["contractIdentity"] = identity({k: v for k, v in draft.items() if k != "contractIdentity"})
+        except (AttributeError, IndexError, KeyError, TypeError, ValueError) as exc:
+            return _unsupported(context, reason="RVC register mapping unavailable: " + str(exc),
+                                reason_code="TR_RVC_REGISTER_MAPPING_REQUIRED")
     if proof.l2_effect_proof_facts is not None:
         artifact["proofIdentity"] = proof.l2_effect_proof_facts.proof_identity
         artifact["rendererContractIdentity"] = \

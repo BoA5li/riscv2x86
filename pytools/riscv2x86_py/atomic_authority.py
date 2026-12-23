@@ -371,6 +371,13 @@ def validated_compiler_fragment_authority(raw_authority, *, fragment_id, source_
         required.add("sourceRangeBinding")
     if typed:
         required.add("compilerTypeBindings")
+    if ranged and "rvcInspection" in raw_authority:
+        from .rvc_interface import validate_inspection
+        try:
+            validate_inspection(frontend_fragment, raw_authority)
+        except (KeyError, AttributeError, TypeError, ValueError) as exc:
+            raise AtomicAuthorityError("RVC_INSPECTION_INVALID", str(exc)) from exc
+        required.add("rvcInspection")
     if set(raw_authority) != required:
         raise AtomicAuthorityError("ATOMIC_COMPILER_AUTHORITY_FIELDS_INVALID", "compiler fragment authority fields are invalid")
     unsigned = {key: value for key, value in raw_authority.items()

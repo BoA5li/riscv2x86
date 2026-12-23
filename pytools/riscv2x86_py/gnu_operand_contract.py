@@ -14,7 +14,15 @@ class GnuOperandContract:
     address_in_register: bool
 
 
-def parse_riscv_operand(constraint, *, output):
+@dataclass(frozen=True)
+class RestrictedGprContract(GnuOperandContract):
+    register_class: str = 'riscv_rvc_gpr'
+    allowed_registers: tuple[int, ...] = tuple(range(8, 16))
+
+
+def parse_riscv_operand(constraint, *, output, retain_register_class=False):
+    """Only consumers that carry class restrictions may request restricted rows."""
+
     if not isinstance(constraint,str) or not constraint:
         raise ValueError('GNU_CONSTRAINT_MISSING')
     text=constraint;access='input'
@@ -25,6 +33,10 @@ def parse_riscv_operand(constraint, *, output):
     early=text.startswith('&')
     if early:text=text[1:]
     if early and not output:raise ValueError('GNU_EARLY_CLOBBER_INPUT_INVALID')
+    if text == 'cr':
+        if retain_register_class is not True:
+            raise ValueError('GNU_RVC_REGISTER_CLASS_PROOF_REQUIRED')
+        return RestrictedGprContract('value',access,None,early,False)
     if text in {'m','A'}:return GnuOperandContract('memory_lvalue',access,None,early,text=='A')
     if text in {'r','i','n'}:return GnuOperandContract('value',access,None,early,False)
     if text.isdecimal() and not output:return GnuOperandContract('value',access,int(text),early,False)

@@ -1517,7 +1517,7 @@ def build_source_semantic_model(
     relation_error = ""
     try:
         relation = derive_operand_relation([o.constraint for o in shell.outputs],
-                                           [o.constraint for o in shell.inputs])
+                                           [o.constraint for o in shell.inputs], retain_register_class=True)
     except ValueError as exc:
         relation_error = str(exc)
     return SourceSemanticModel(
