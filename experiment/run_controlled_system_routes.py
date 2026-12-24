@@ -173,7 +173,8 @@ def main():
             status['blockers'].append(str(exc))
             if getattr(exc,'diagnostic',None) is not None:status['failureDiagnostics']=exc.diagnostic
             save()
-        print(json.dumps({'failureStage':'controlled_system_production','detail':str(exc),'output':str(out)}));return 2
+        print(json.dumps({'failureStage':'controlled_system_production','detail':str(exc),'output':str(out),
+                          'diagnostic':getattr(exc,'diagnostic',None)}));return 2
 
 
 if __name__=='__main__':raise SystemExit(main())

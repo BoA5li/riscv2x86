@@ -8,6 +8,7 @@ import argparse
 from hashlib import sha256
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -17,6 +18,7 @@ from .semantic_content import semantic_identity
 from .system_instruction_ingress import PROFILE,digest
 
 BASE='b67b00e6b4c7831a3f5bc684bc0df7a9bfd1bd56'
+QEMU_VERSION = '7.2.0'
 LEGACY_SCHEMA='riscv2x86.controlled-system-backend.v1'
 SCHEMA='riscv2x86.controlled-system-backend.v2'
 CPU_PROFILE='rv64,priv_spec=v1.12.0'
@@ -50,6 +52,22 @@ def implementation_identity():
     return actual
 
 
+def check_qemu_system_version(output):
+    """Accept a bare release or a whitespace-separated build description."""
+    from .system_build_profile import SystemBuildError
+    line = output.partition('\n')[0].removesuffix('\r')
+    match = re.fullmatch(
+        r'QEMU emulator version ([0-9]+\.[0-9]+\.[0-9]+)(?:[ \t]+[^\r\n]*)?', line)
+    observed = match.group(1) if match else None
+    if observed != QEMU_VERSION:
+        reason = ('SYSTEM_BACKEND_QEMU_SYSTEM_VERSION_MISMATCH' if match
+                  else 'SYSTEM_BACKEND_QEMU_VERSION_INVALID')
+        raise SystemBuildError(reason, {
+            'reasonCode': reason, 'expectedVersion': QEMU_VERSION,
+            'observedVersion': observed, 'rawVersionLine': line[:512],
+        })
+
+
 def validate_backend(path, *, check_build_profile=True):
     path=Path(path).resolve();value=json.loads(path.read_text())
     fields={'schemaVersion','profile','baseCommit','implementationIdentity','implementationDirectory',
@@ -72,8 +90,7 @@ def validate_backend(path, *, check_build_profile=True):
             raise ValueError('SYSTEM_BACKEND_ARTIFACT_CHANGED:'+key)
     if value['qemuBinaryDigest'] not in _CHECKED_QEMU_BINARIES:
         version=checked([value['qemuBinary'],'--version'],timeout=30).stdout
-        if not version.startswith('QEMU emulator version 7.2.0 '):
-            raise ValueError('SYSTEM_BACKEND_QEMU_SYSTEM_VERSION_MISMATCH')
+        check_qemu_system_version(version)
         _CHECKED_QEMU_BINARIES.add(value['qemuBinaryDigest'])
     # Reproduce the target archive from the pinned implementation, rather than
     # treating an arbitrary library digest as evidence of its source semantics.
@@ -193,7 +210,6 @@ def build_program(*,backend_path,side,source,symbol,operation,output,optimizatio
     value=validate_backend(backend_path);output=Path(output).resolve();source=Path(source).resolve()
     if side not in ('source','target') or operation not in ('ecall','wfi') or optimization not in ('-O0','-O2','-O3'):
         raise ValueError('SYSTEM_BUILD_PROFILE_INVALID')
-    import re
     if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*',symbol) or symbol=='main' or symbol.startswith('__rv2x86_'):
         raise ValueError('SYSTEM_BUILD_SYMBOL_INVALID')
     if output.exists():raise ValueError('SYSTEM_PROGRAM_OUTPUT_EXISTS')

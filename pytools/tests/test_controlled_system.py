@@ -442,3 +442,42 @@ def test_inventory_routes_builds_layers_and_environment_together(tmp_path,monkey
     else:
         assert validators['L1']['type']=='automatic-l1-functional-differential'
         assert request['targetBuild']['artifactKind']=='shared_library'
+
+
+@pytest.mark.parametrize('suffix', ['', '\nCopyright', '\r\nCopyright', '   ', '\t', ' (v7.2.0)'])
+def test_system_version_release_boundary(suffix):
+    backend_module.check_qemu_system_version('QEMU emulator version 7.2.0' + suffix)
+
+
+@pytest.mark.parametrize('line,observed', [
+    ('', None), ('wrong banner', None), ('QEMU emulator version 7.2', None),
+    ('QEMU emulator version 7.2.0rc1', None), ('QEMU emulator version 7.2.0.1', None),
+    ('QEMU emulator version 7.2.01', '7.2.01'), ('QEMU emulator version 7.2.00', '7.2.00'),
+    ('QEMU emulator version 7.2.1', '7.2.1'), ('QEMU emulator version 5.0.0', '5.0.0'),
+])
+def test_system_version_diagnostic(line, observed):
+    from riscv2x86_py.system_build_profile import SystemBuildError
+    reason = ('SYSTEM_BACKEND_QEMU_VERSION_INVALID' if observed is None
+              else 'SYSTEM_BACKEND_QEMU_SYSTEM_VERSION_MISMATCH')
+    with pytest.raises(SystemBuildError) as error:
+        backend_module.check_qemu_system_version(line + '\nQEMU emulator version 7.2.0')
+    assert error.value.diagnostic == dict(reasonCode=reason, expectedVersion='7.2.0',
+                                          observedVersion=observed, rawVersionLine=line)
+
+
+def test_system_version_retry_after_rejection(backend, monkeypatch):
+    path, value = backend
+    original = backend_module.checked
+    banners = iter(['7.2.1', '7.2.0'])
+
+    def version(command, **kwargs):
+        if command == [value['qemuBinary'], '--version']:
+            return SimpleNamespace(stdout='QEMU emulator version ' + next(banners) + '\nCopyright')
+        return original(command, **kwargs)
+
+    monkeypatch.setattr(backend_module, 'checked', version)
+    with pytest.raises(ValueError, match='SYSTEM_BACKEND_QEMU_SYSTEM_VERSION_MISMATCH'):
+        backend_module.validate_backend(path)
+    assert not backend_module._CHECKED_QEMU_BINARIES
+    assert backend_module.validate_backend(path) == value
+    assert backend_module._CHECKED_QEMU_BINARIES == {value['qemuBinaryDigest']}
