@@ -320,6 +320,7 @@ def main() -> int:
     parser.add_argument("--atomic-authority-sidecar")
     parser.add_argument("--csr-authority-sidecar")
     parser.add_argument("--csr-target-build-contract", choices=("automatic-gcc-separate-tu-no-lto-v1",))
+    parser.add_argument("--csr-execution-binding", nargs=2, metavar=("PATH", "DIGEST"))
     parser.add_argument("--csr-architecture-profile")
     parser.add_argument("--csr-architecture-template")
     parser.add_argument("--csr-environment-contract")
@@ -517,6 +518,22 @@ def main() -> int:
             backend.extend(["--immutable-driver", args.immutable_driver])
         backend.extend(["--closed-program-source", args.source, "--fence-clang", "clang",
                         "--fence-sysroot", sysroot])
+    if args.csr_execution_binding:
+        try:
+            from .csr_execution_binding import checked_execution
+            if args.privileged_environment_sidecar or not args.csr_architecture_profile or not csr_environment:
+                raise ValueError("CSR_EXECUTION_AUTHORITY_CONFLICT_OR_MISSING")
+            path, digest = args.csr_execution_binding
+            selected = [f["fragment"].get("fragmentId") or f["fragment"]["id"] for f in raw_findings]
+            if set(profiles_from_payload(profile)) != set(selected):
+                raise ValueError("CSR_EXECUTION_PROFILE_MISMATCH")
+            snapshot = checked_execution(Path(path).read_bytes(), digest, csr_environment,
+                                         selected, "sha256:" + sha256(source_snapshot).hexdigest())
+            execution_path = raw.with_name("csr-execution.snapshot.json")
+            atomic_json(execution_path, snapshot)
+            backend.extend(("--privileged-execution-sidecar", str(execution_path.resolve())))
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            return preflight_failure("csr_execution_binding", exc)
     if args.privileged_environment_sidecar:
         try:
             environment = load_privileged_environment_manifest(

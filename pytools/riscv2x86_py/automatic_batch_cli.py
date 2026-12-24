@@ -1084,6 +1084,7 @@ def prepare_automatic_inventory(
     l3_intent_producer_directory: str | Path | None = None,
     atomic_authority_directory: str | Path | None = None,
     csr_authority_directory: str | Path | None = None,
+    csr_execution_directory: str | Path | None = None,
     csr_architecture_directory: str | Path | None = None,
     csr_environment_contract_directory: str | Path | None = None,
     instruction_stream_sync_directory: str | Path | None = None,
@@ -1219,6 +1220,10 @@ def prepare_automatic_inventory(
                    else Path(atomic_authority_directory).resolve())
     if atomic_root is not None and not atomic_root.is_dir():
         raise ValueError("atomic authority directory is unavailable")
+    execution_root = None if csr_execution_directory is None else Path(csr_execution_directory).resolve()
+    if execution_root is not None and (not execution_root.is_dir() or experiment_environment is not None
+            or l3_memory_backend is not None or project_build_contract is not None):
+        raise ValueError("CSR execution directory unavailable or conflicting environment")
     csr_architecture_root = None if csr_architecture_directory is None else Path(csr_architecture_directory).resolve()
     if csr_architecture_root is not None and not csr_architecture_root.is_dir():
         raise ValueError("CSR architecture profile directory is unavailable")
@@ -1287,6 +1292,7 @@ def prepare_automatic_inventory(
         from .contract_resolution import resolve_contract_files
         contract_resolution = resolve_contract_files(source, relative, (
             ("csr_architecture", csr_architecture_root, ".csr-architecture.json"),
+            *((("csr_execution", execution_root, ".csr-execution.json"),) if execution_root else ()),
             ("csr_authority", csr_root, ".csr-authority.json"),
             ("csr_environment", csr_environment_root, ".csr-environment.json"),
             ("privileged_environment", privileged_root, ".privileged-environment.json"),
@@ -1418,6 +1424,12 @@ def prepare_automatic_inventory(
             csr_sidecar = csr_root / (relative + ".csr-authority.json")
             if csr_sidecar.is_file():
                 translation.extend(("--csr-authority-sidecar", str(csr_sidecar)))
+        if execution_root is not None:
+            record = next(x for x in contract_resolution["contracts"] if x["family"] == "csr_execution")
+            if record["disposition"] == "invalid":
+                raise ValueError("CSR execution contract is not a file")
+            if record["disposition"] == "resolved_pending_validation":
+                translation.extend(("--csr-execution-binding", record["artifactPath"], record["artifactDigest"]))
         if csr_environment_root is not None:
             csr_environment = csr_environment_root / (relative + ".csr-environment.json")
             if csr_environment.is_file():
@@ -2009,6 +2021,8 @@ def main() -> int:
                         help="reviewed <source>.c.l3-intent-producer.json tool selections")
     parser.add_argument("--atomic-authority-directory",
                         help="directory containing <source>.c.atomic-authority.json bindings")
+    parser.add_argument("--csr-execution-directory",
+                        help="reviewed <source>.c.csr-execution.json sidecars for bound logical CSR state")
     parser.add_argument("--csr-architecture-directory", help="source-bound CSR specification profiles; grants no execution permission")
     parser.add_argument("--csr-authority-directory",
                         help="directory containing <source>.c.csr-authority.json bindings")
@@ -2050,6 +2064,7 @@ def main() -> int:
                                     l3_intent_producer_directory=args.l3_intent_producer_directory,
                                     atomic_authority_directory=args.atomic_authority_directory,
                                     csr_authority_directory=args.csr_authority_directory,
+                                    csr_execution_directory=args.csr_execution_directory,
                                     csr_architecture_directory=args.csr_architecture_directory,
                                     csr_environment_contract_directory=args.csr_environment_contract_directory,
                                     instruction_stream_sync_directory=args.instruction_stream_sync_directory,

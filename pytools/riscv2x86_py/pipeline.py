@@ -2002,6 +2002,14 @@ def run(
                 cfg=cfg,
                 execution_facts=execution_facts,
             )
+            # Bind the same reviewed facts used at ingress and proof replay.
+            # The derived model still owns the access and dataflow checks.
+            if (execution_sidecar is not None and csr_runtime_registry is not None
+                    and csr_runtime_registry.semantic_family == "logical_csr_state"
+                    and csr_runtime_registry.fragment_id == f.fragment.id):
+                from .csr_execution_binding import bind_state_execution
+                privileged_state = bind_state_execution(
+                    privileged_state, execution_facts, csr_runtime_registry)
             if any(getattr(ins, 'decoded_csr_instruction', None) is not None for ins in lr.insns):
                 from .mechanism_route_checks import execution_checkpoint
                 f.routeAuthorityDiagnostics.append(execution_checkpoint(

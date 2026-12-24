@@ -587,8 +587,9 @@ def _derived_csr_effects(blocks, facts, typed_sites):
     # Join by instruction ownership AND complete read coverage, never by the
     # coincidence of these two operation indexes. A mere typed declaration
     # must not hide an extra write, foreign result, or unknown side effect.
-    read_claims = set()
-    covered_reads = set()
+    from .csr_pcode_normalization import scratch_update_covered
+    access_claims = set()
+    covered_accesses = set()
     for block in blocks:
         for instruction in block.instructions:
             metadata = instruction.privileged_operations
@@ -599,7 +600,17 @@ def _derived_csr_effects(blocks, facts, typed_sites):
                 if (meta.kind is CanonicalPrivilegedOperationKind.CSR_ACCESS
                         and _csr_operation(meta.csr_operation) is CsrEffectOperation.READ
                         and meta.decoder_opcode_kind is not None):
-                    read_claims.add((block.addr, instruction.addr, meta.csr_id))
+                    access_claims.add((block.addr, instruction.addr, meta.csr_id))
+            if (len(metadata) == 1 and metadata[0].kind is CanonicalPrivilegedOperationKind.CSR_ACCESS
+                    and metadata[0].read_modify_write and metadata[0].decoder_opcode_kind
+                    and metadata[0].csr_id in {"riscv.csr.mscratch", "riscv.csr.sscratch"}):
+                owner = (block.addr, instruction.addr, metadata[0].csr_id)
+                access_claims.add(owner)
+                region = [op for op in block.ops if op.addr == instruction.addr]
+                if (not instruction.privileged_metadata_invalid
+                        and sum(ins.addr == instruction.addr for ins in block.instructions) == 1
+                        and scratch_update_covered(region, metadata[0])):
+                    covered_accesses.add(owner)
             if (len(metadata) != 1
                     or metadata[0].kind is not CanonicalPrivilegedOperationKind.CSR_ACCESS
                     or _csr_operation(metadata[0].csr_operation) is not CsrEffectOperation.READ):
@@ -609,7 +620,7 @@ def _derived_csr_effects(blocks, facts, typed_sites):
             if (len(reads) == 1
                     and _canonical_csr_id(reads[0].name, facts) == metadata[0].csr_id
                     and sum(ins.addr == instruction.addr for ins in block.instructions) == 1):
-                covered_reads.add((block.addr, instruction.addr, metadata[0].csr_id))
+                covered_accesses.add((block.addr, instruction.addr, metadata[0].csr_id))
 
     grouped = {}
     for block in blocks:
@@ -636,9 +647,9 @@ def _derived_csr_effects(blocks, facts, typed_sites):
     for (block_address, address, csr_id), item in grouped.items():
         site = (block_address, item["index"], csr_id)
         owner = (block_address, address, csr_id)
-        if owner in covered_reads:
+        if owner in covered_accesses:
             continue
-        if site in typed_sites and owner not in read_claims:
+        if site in typed_sites and owner not in access_claims:
             continue
         operation = (
             CsrEffectOperation.READ_WRITE

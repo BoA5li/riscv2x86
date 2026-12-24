@@ -135,3 +135,99 @@ def architectural_state_reads(ops,metadata):
                 or any(v.kind not in {VarKind.UNIQUE,VarKind.CONST} for v in op.inputs)):
             return ()
     return tuple(copies) if len(copies)==1 else ()
+
+
+def scratch_update_covered(ops, effect):
+    """Check one decoded full-width scratch RMW against normalized p-code.
+
+    Replay ordered definitions, including rd == rs1. Only scratch state with
+    no read side effects may be read twice by the expansion of one operation.
+    This check supplies neither access permission nor a target contract.
+    """
+    from .pcode_ir import VarKind
+    name = effect.decoder_opcode_kind
+    kinds = {"csrrw": "read_write", "csrrs": "set_bits", "csrrc": "clear_bits"}
+    if name not in {k + suffix for k in kinds for suffix in ("", "i")}:
+        return False
+    base = name.removesuffix("i")
+    if (not effect.state_complete or not effect.read_modify_write
+            or effect.read_result_suppressed or effect.write_value_suppressed
+            or not effect.read_value_node_id or effect.xlen_bits != 64
+            or getattr(effect.csr_operation, "value", None) != kinds[base]
+            or (effect.csr_id, effect.csr_numeric_address) not in {
+                ("riscv.csr.mscratch", 0x340), ("riscv.csr.sscratch", 0x140)}):
+        return False
+    rd = canonicalize_riscv_register_name(effect.read_value_node_id.split(":")[-1])
+    if not rd or rd == "zero":
+        return False
+    if name.endswith("i"):
+        mask = effect.immediate_mask
+        if (type(mask) is not int or not 0 <= mask < 32 or effect.write_value_node_id
+                or (base != "csrrw" and mask == 0)):
+            return False
+        rs, operand = None, ("const", mask)
+    else:
+        if not effect.write_value_node_id or effect.immediate_mask is not None:
+            return False
+        rs = canonicalize_riscv_register_name(effect.write_value_node_id.split(":")[-1])
+        if not rs or rs == "zero":
+            return False
+        operand = "input"
+    expected = {"csrrw": operand, "csrrs": ("INT_OR", "old", operand),
+                "csrrc": ("INT_AND", "old", ("INT_NEGATE", operand))}[base]
+    temps, writes = {}, {}
+    reads = 0
+    for op in ops:
+        code, out = op.opcode.upper(), op.output
+        if code == "IMARK" and out is None:
+            continue
+        if (out is None or code not in {"COPY", "INT_OR", "INT_AND", "INT_NEGATE", "INT_EQUAL"}
+                or len(op.inputs) != (1 if code in {"COPY", "INT_NEGATE"} else 2)
+                or any(v.register_read_view is not None for v in (*op.inputs, out))):
+            return False
+        args = []
+        for v in op.inputs:
+            if v.size != 8:
+                return False
+            if v.kind is VarKind.CONST:
+                arg = ("const", v.offset)
+            elif v.kind is VarKind.UNIQUE and _key(v) in temps:
+                arg = temps[_key(v)]
+            elif v.kind is VarKind.REG and v.name in effect.csr_register_alias_ids:
+                if "csr" in writes:
+                    return False
+                reads += 1
+                arg = ("read", reads)
+            elif v.kind is VarKind.REG and rs and canonicalize_riscv_register_name(v.name) == rs:
+                arg = writes["rd"] if rs == rd and "rd" in writes else "input"
+            else:
+                return False
+            args.append(arg)
+        if out.size != (1 if code == "INT_EQUAL" else 8):
+            return False
+        if code == "INT_EQUAL" and any(a[0] != "const" for a in args):
+            return False
+        value = args[0] if code == "COPY" else (code, *args)
+        if out.kind is VarKind.UNIQUE:
+            for space, off, size in list(temps):
+                if space == out.space and off < out.offset + out.size and out.offset < off + size:
+                    del temps[space, off, size]
+            temps[_key(out)] = value
+        elif out.kind is VarKind.REG:
+            dest = "csr" if out.name in effect.csr_register_alias_ids else "rd"
+            if dest in writes or (dest == "rd" and canonicalize_riscv_register_name(out.name) != rd):
+                return False
+            writes[dest] = value
+        else:
+            return False
+    # Every architectural read must contribute to the decoded operation.
+    if reads not in (1, 2) or set(writes) != {"rd", "csr"}:
+        return False
+    for index in range(1, reads + 1):
+        if writes["rd"] != ("read", index):
+            continue
+        if base == "csrrw":
+            return reads == 1 and writes["csr"] == operand
+        other = 3 - index if reads == 2 else index
+        return writes["csr"] == (expected[0], ("read", other), expected[2])
+    return False
