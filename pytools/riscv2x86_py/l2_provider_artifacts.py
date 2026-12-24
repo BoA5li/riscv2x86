@@ -383,7 +383,19 @@ def main(argv=None):
                 continue
             try:
                 evaluation=load_case_evaluation_result(path.parent,case)
-                from .l2_evidence_reader import read_l2_fragment_results
+                from .l2_evidence_reader import read_l2_fragment_results, read_static_l2_requirements
+                from .l2_compiler_interface import REQUIREMENTS, audit_checks
+                link = evaluation.get('translationEvaluationLink') or {}
+                if (link.get('l2Requirements') or {}).get('schemaVersion') == REQUIREMENTS:
+                    counts = audit_checks(evaluation, read_static_l2_requirements(evaluation))
+                    if counts['invalid'] or (verified and (not counts['required'] or counts['verified'] != counts['required'])):
+                        raise ValueError('static L2 interface evidence incomplete')
+                    if verified and evaluation['targetEnvironment']['environmentId'].startswith('controlled-m-system:'):
+                        from .controlled_system_runner import audit_system_layers
+                        audit_system_layers(evaluation)
+                    validated += 1
+                    audited += 1
+                    continue
                 fragments=read_l2_fragment_results(evaluation)
                 preconditions += sum(f.precondition is not None for _,f in fragments)
                 records=read_l2_provider_results(evaluation,path.parent/'cases'/case['caseId'])

@@ -1,5 +1,6 @@
 """Check the compiler-facing contract of the actual materialized candidate."""
 import json
+import subprocess
 from pathlib import Path
 
 from .candidate_materialization import (
@@ -53,6 +54,52 @@ def descriptor():
         "sourceRoot": "${SOURCE_ROOT}", "workDirectory": "${WORK_DIR}",
         "findingId": "${FINDING_ID}", "attemptId": "${ATTEMPT_ID}",
     }}
+
+
+_SYSTEM_FIELDS = ('operation', 'scope', 'clang', 'clangDigest', 'frontendDigest')
+
+
+def system_descriptor(config):
+    result = descriptor()
+    result['config']['systemInterface'] = {k: config[k] for k in _SYSTEM_FIELDS}
+    return result
+
+
+def _system_interface(binding, report, source, target, finding, artifact, replacement, edit):
+    from .approved_replacement import approved_replacement
+    from .automatic_l2_authority import _system_runtime_authority_checked
+    from .controlled_system_scope import scope, target_scope
+    from .controlled_system_contract import SYSTEM_HELPERS
+    from .controlled_system_backend import ROOT
+    from .mechanism_route_checks import compiler_bound_finding
+
+    approval = finding['approvalArtifact']
+    fragment = finding['fragment']
+    helper = SYSTEM_HELPERS[binding['operation']]
+    clang = binding['clang']
+    if (approval.get('systemOperation') != binding['operation']
+            or approval.get('privilegedCallableIdentifier') != helper
+            or fragment.get('isVolatile') is not True or fragment.get('clobbers') != ['memory']
+            or fragment.get('hasAsmGoto') or fragment.get('hasExternalControlFlow')
+            or fragment.get('gotoLabels') or fragment.get('inputs') or fragment.get('outputs')
+            or finding['sourceDigest'] != edit.before_file_digest
+            or (finding['rewriteBeginOffset'], finding['rewriteEndOffset']) != (edit.begin_offset, edit.end_offset)
+            or approved_replacement(finding) != replacement
+            or _digest_bytes(Path(clang).read_bytes()) != binding['clangDigest']):
+        raise ValueError('l2.interface.system-binding-mismatch')
+    bound, snapshot = compiler_bound_finding(source, report, artifact.fragment_id)
+    authority = _system_runtime_authority_checked(bound, snapshot['functions'], binding['frontendDigest'])
+    if (bound != finding or not authority or not authority.complete
+            or authority.to_dict() != approval['l2AuthoritySidecar']
+            or not artifact.l2_authority_complete or authority.authority_identity != artifact.l2_authority_identity):
+        raise ValueError('l2.interface.system-authority-mismatch')
+    shape = scope(source, finding, clang)
+    if shape != binding['scope']:
+        raise ValueError('l2.interface.system-scope-mismatch')
+    target_scope(target, shape['functionSymbol'], helper, clang, ROOT, shape.get('observerABI'))
+    shell = _shell(approval['l2EffectProofFacts'], artifact, approval, fragment)
+    return identity({'scope': shape['scopeIdentity'], 'shell': shell.to_dict(),
+                     'authority': authority.authority_identity, 'helper': helper})
 
 
 def enabled(request):
@@ -159,7 +206,10 @@ def _time_interface(report_path, source, finding, artifact, replacement, edit):
 
 
 def factory(config):
-    if set(config) != set(descriptor()["config"]):
+    system = config.get('systemInterface')
+    if 'systemInterface' in config and (not isinstance(system, dict) or set(system) != set(_SYSTEM_FIELDS)):
+        raise ValueError('l2.interface.invalid-system-config')
+    if set(config) - {'systemInterface'} != set(descriptor()["config"]):
         raise ValueError("l2.interface.invalid-config")
 
     def validate(*, level, translation_artifact, **_):
@@ -200,7 +250,9 @@ def factory(config):
                 raise ValueError("l2.interface.unfinalized-contract")
             time_csr = (approval.get('artifactVersion') == 'phase6-csr-runtime-v1'
                         and (approval.get('proofPayload', {}).get('backendContract') or {}).get('timeContract') is not None)
-            if time_csr or approval.get("shellSemanticsPreserved") is not None:
+            if (system is not None) != ('systemOperation' in approval):
+                raise ValueError('l2.interface.system-binding-required')
+            if system is not None or time_csr or approval.get("shellSemanticsPreserved") is not None:
                 from .translate import _approval_digest
                 from .l2_semantic_profile import profile_from_finding
                 profile = profile_from_finding(finding) if finding.get("l2SemanticProfile") else None
@@ -220,7 +272,12 @@ def factory(config):
                     if approval["replacementDigest"] != _approval_digest(attempt.candidate_replacement):
                         raise ValueError("l2.interface.replacement-binding-mismatch")
             from . import immutable_sync as sync
-            if time_csr:
+            if system is not None:
+                shell_identity = _system_interface(system, report_path, source_root / edits[0].relative_path,
+                    work / 'candidate-staging' / edits[0].relative_path, finding, approved,
+                    attempt.candidate_replacement, edits[0])
+                status = ValidationStatus.VERIFIED
+            elif time_csr:
                 shell_identity = _time_interface(report_path, source_root / edits[0].relative_path,
                     finding, approved, attempt.candidate_replacement, edits[0])
                 status = ValidationStatus.VERIFIED
@@ -269,7 +326,7 @@ def factory(config):
         except ShellConflict:
             status = ValidationStatus.FAILED
             reasons.append("l2.interface.shell-relation-conflict")
-        except (KeyError, TypeError, ValueError, OSError, AttributeError, IndexError) as exc:
+        except (KeyError, TypeError, ValueError, OSError, AttributeError, IndexError, subprocess.SubprocessError) as exc:
             reasons.append(str(exc) if str(exc).startswith("l2.interface.")
                            else "l2.interface.evidence-invalid")
         body = {

@@ -339,6 +339,8 @@ def _requirement_driven_l2_validator(
     if len(providers) != len(raw_providers):
         raise ValueError("requirement-driven L2 provider is malformed")
     for provider in providers:
+        if provider.validator_type == 'controlled-system-validation':
+            raise ValueError('SYSTEM_STATIC_L2_REQUIRED')
         if provider.validator_type not in factories:
             raise ValueError("requirement-driven L2 provider type is unregistered")
     requirements = manifest.get("requirements")
@@ -686,6 +688,8 @@ def validation_runtime_registry_from_dict(
         if not isinstance(raw_descriptor, Mapping):
             raise ValueError("validation runner descriptor is malformed")
         runner_type = raw_descriptor.get("type")
+        if runner_type == 'controlled-system-validation' and level not in (ValidationLevel.L0, ValidationLevel.L1):
+            raise ValueError('SYSTEM_BUILD_OR_FUNCTIONAL_LEVEL_REQUIRED')
         if runner_type=='project-context-validator':
             if set(raw_descriptor)!={'type','config'}:raise ValueError('PROJECT_VALIDATOR_DESCRIPTOR_INVALID')
             config=raw_descriptor['config']

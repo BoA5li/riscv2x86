@@ -1,4 +1,4 @@
-"""Actual L0/L1/L2 execution in the explicit bounded M-mode SYSTEM domain."""
+"""L0 builds and L1 execution in the explicit bounded M-mode SYSTEM domain."""
 import json
 from pathlib import Path
 import subprocess
@@ -12,8 +12,6 @@ from .semantic_content import semantic_identity
 from .translation_validation import ValidationLayerResult,ValidationLevel
 from .validation_status import ValidationStatus
 from .l2_dimensions import L2Dimension
-from .l2_evidence_closure import L2DimensionEvidence,L2ProviderExecutionDisposition,provider_evidence_fields
-
 SCHEMA='riscv2x86.controlled-system-runner.v1'
 RESULT='riscv2x86.controlled-system-result.v1'
 EXECUTION_PROFILE='rv64i-m-to-x86-logical-system-v1'
@@ -158,8 +156,8 @@ def execution_status(records,programs,operation):
 def run(config,**kwargs):
     level=kwargs['level'];records={}
     try:
-        if level not in (ValidationLevel.L0, ValidationLevel.L1, ValidationLevel.L2):
-            raise ValueError('SYSTEM_LEGACY_RUNNER_L3_POLICY_REQUIRED')
+        if level not in (ValidationLevel.L0, ValidationLevel.L1):
+            raise ValueError('SYSTEM_BUILD_OR_FUNCTIONAL_LEVEL_REQUIRED')
         backend=load_config(config);artifact=kwargs['translation_artifact']
         finding=approved_finding(config,artifact)
         from .controlled_system_scope import target_scope
@@ -198,7 +196,6 @@ def run(config,**kwargs):
         else:
             for side in ('source','target'):
                 records[side]=observe(side,programs[side],backend,config['timeoutSeconds'])
-            source_valid,target_valid=validate_records(records,programs,config['operation'])
             status=execution_status(records,programs,config['operation'])
             nonce={'runId':uuid4().hex,'programs':programs,'backendIdentity':backend['backendIdentity'],
                 'observerIdentity':config['observerIdentity'],'operation':config['operation']}
@@ -206,18 +203,6 @@ def run(config,**kwargs):
                 'claimBoundary':'bounded-m-mode-trap-or-prepending-event-logical-state','environmentId':actual_id,'environment':binding,
                 'notClaimedProperties':LIMITATIONS,'fragmentId':artifact.fragment_id,'proofIdentity':artifact.proof_identity,
                 'nonce':nonce,'executions':records,'reasonCodes':[] if status is ValidationStatus.VERIFIED else ['SYSTEM_EXECUTION_RELATION_MISMATCH']}
-            if level is ValidationLevel.L2:
-                dimensions=tuple(kwargs.get('l2_provider_dimensions',DIMENSIONS))
-                if dimensions!=DIMENSIONS:raise ValueError('SYSTEM_L2_PROVIDER_DIMENSIONS_MISMATCH')
-                properties={L2Dimension.PRIVILEGED_STATE:('kind','subject','value','privilege_state','csr_value'),
-                    L2Dimension.SHELL_SEMANTICS:('volatile_placement','clobbers','compiler_visibility','continuation'),
-                    L2Dimension.TRAP_SEMANTICS:('trap_availability','trap_target','error_representation')}
-                detail.update(provider_evidence_fields(artifact,provider_id=kwargs['l2_provider_id'],harness_identity=config['observerIdentity'],
-                    execution_nonce=nonce,dimensions=dimensions,dimension_evidence={d:L2DimensionEvidence(
-                        semantic_identity({'dimension':d.value,'side':'source','observation':records['source']}),
-                        semantic_identity({'dimension':d.value,'side':'target','observation':records['target']}),properties[d]) for d in dimensions},
-                    execution_disposition=L2ProviderExecutionDisposition.EXECUTED_VERIFIED if status is ValidationStatus.VERIFIED else
-                        L2ProviderExecutionDisposition.EXECUTED_FAILED if status is ValidationStatus.FAILED else L2ProviderExecutionDisposition.EXECUTED_INCONCLUSIVE))
         identity=semantic_identity(detail);detail['evidenceIdentity']=identity
         return ValidationLayerResult(level,ValidationStatus(detail['status']),identity,json.dumps(detail,sort_keys=True))
     except (OSError,ValueError,KeyError,TypeError,AttributeError,subprocess.SubprocessError) as exc:
@@ -231,7 +216,6 @@ def run(config,**kwargs):
 def validate_persisted_result(detail):
     if detail['status'] not in ('verified','failed','inconclusive') or detail['notClaimedProperties']!=LIMITATIONS:
         raise ValueError('SYSTEM_PERSISTED_CLAIM_INVALID')
-    source,target=validate_records(detail['executions'],detail['nonce']['programs'],detail['nonce']['operation'])
     expected_status=execution_status(detail['executions'],detail['nonce']['programs'],detail['nonce']['operation']).value
     if detail['status']!=expected_status:raise ValueError('SYSTEM_PERSISTED_VERDICT_MISMATCH')
     binding=detail['environment']
@@ -287,3 +271,45 @@ def audit_case_environment(case,records=()):
 def build_validator(config):
     load_config(config)
     return lambda **kwargs:run(config,**kwargs)
+
+
+def audit_system_layers(case, config=None):
+    """Bind the persisted build, execution and compiler evidence independently."""
+    from .l2_compiler_interface import audit_checks
+    from .l2_evidence_reader import read_static_l2_requirements
+    from .translation_validation import program_artifact_from_dict, translation_artifact_from_dict
+
+    audit_case_environment(case)
+    attempt, = case['attempts']
+    artifact = translation_artifact_from_dict(attempt['translationArtifact'])
+    layers = attempt['validation']['layers']
+    if ([r['level'] for r in layers] not in (['L0','L1','L2'], ['L0','L1','L2','L3'])
+            or any(r['status'] != 'verified' for r in layers[:3])):
+        raise ValueError('SYSTEM_VERIFIED_PREREQUISITES_REQUIRED')
+    build, execution = (json.loads(r['detail']) for r in layers[:2])
+    for detail, level in ((build,'L0'), (execution,'L1')):
+        if (detail['schemaVersion'] != RESULT or detail['level'] != level or detail['status'] != 'verified'
+                or detail['environment'] != execution['environment']):
+            raise ValueError('SYSTEM_LAYER_BINDING_MISMATCH')
+    operation = execution['nonce']['operation']
+    if (operation not in ('ecall','wfi') or not artifact.l2_authority_complete
+            or artifact.translation_plan_id != 'privileged-runtime.' + operation + '-environment.v1'
+            or not artifact.proof_identity or execution['fragmentId'] != artifact.fragment_id or execution['proofIdentity'] != artifact.proof_identity):
+        raise ValueError('SYSTEM_EXECUTION_ARTIFACT_MISMATCH')
+    if config is not None and (execution['environment'] != environment(config)
+            or execution['nonce']['operation'] != config['operation']
+            or artifact.fragment_id != config['scope']['fragmentId']):
+        raise ValueError('SYSTEM_EXECUTION_CONFIG_MISMATCH')
+    for side in ('source','target'):
+        program = program_artifact_from_dict(case[side+'ProgramArtifact'])
+        if execution['nonce']['programs'][side] != {'path':str(Path(program.artifact_path).resolve()),
+                'digest':program.artifact_digest,'buildIdentity':program.build_identity}:
+            raise ValueError('SYSTEM_EXECUTION_PROGRAM_MISMATCH')
+    requirements = read_static_l2_requirements(case)
+    counts = audit_checks(case, requirements)
+    if (len(requirements) != 1 or requirements[0]['fragmentId'] != artifact.fragment_id
+            or requirements[0]['requiredChecks'] != ['compiler_visibility']
+            or counts['invalid'] or counts['verified'] != 1):
+        raise ValueError('SYSTEM_STATIC_INTERFACE_EVIDENCE_REQUIRED')
+    return {'functionalEvidence':layers[1]['evidenceIdentity'],
+            'interfaceEvidence':layers[2]['evidenceIdentity'], 'interfaceChecks':dict(counts)}

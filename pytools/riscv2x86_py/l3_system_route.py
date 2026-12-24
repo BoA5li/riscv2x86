@@ -264,7 +264,7 @@ def run(config, *, report_path=None, **kwargs):
         l0 = _json(prior[0].detail)
         rebuild(programs, config, l0['builds'])
         machine = mechanism(programs, config, finding)
-        # A new execution, not a relabelled or cached L2 result. Keep the old
+        # A new execution, not a relabelled or cached L1 result. Keep the old
         # observation's original claim and identity under its own schema.
         observed = system.run(config, **dict(kwargs, level=ValidationLevel.L1))
         if observed.status is not ValidationStatus.VERIFIED:
@@ -358,21 +358,7 @@ def _audit_result(evaluation):
     finding = {'approvalArtifact':{'privilegedCallableIdentifier':replayed_intent['specification']['targetCallable']}}
     require_json_match(evaluation['translationEvaluationLink']['l3Requirements'],
                        detail['systemIntent']['requirementManifest'], 'SYSTEM_L3_CASE_REQUIREMENT_MISMATCH')
-    from .l2_evidence_reader import read_l2_fragment_results
-    from .l2_provider_artifacts import read_provider_evidence
-    fragments = read_l2_fragment_results(evaluation)
-    if len(fragments) != 1 or fragments[0][1].provider_evidence_index is None:
-        raise ValueError('SYSTEM_L3_L2_PROVIDER_EVIDENCE_REQUIRED')
-    fragment = fragments[0][1]
-    index = Path(fragment.provider_evidence_index['artifactPath'])
-    if not index.is_absolute():
-        raise ValueError('SYSTEM_L3_ABSOLUTE_PROVIDER_INDEX_REQUIRED')
-    records = read_provider_evidence(fragment, case_root=index.parent,
-                                    translation_artifact=attempt['translationArtifact'])
-    if len(records) != 1 or records[0]['providerDefinition']['validatorType'] != 'controlled-system-validation':
-        raise ValueError('SYSTEM_L3_SYSTEM_PROVIDER_REQUIRED')
-    require_json_match(config, records[0]['providerDefinition']['config'], 'SYSTEM_L3_L2_PROVIDER_CONFIG_MISMATCH')
-    system.audit_case_environment(evaluation, records)
+    system.audit_system_layers(evaluation, config)
     l0 = _json(layers[0]['detail'])
     if l0.get('schemaVersion') != system.RESULT or l0.get('level') != 'L0':
         raise ValueError('SYSTEM_L3_L0_RECORD_REQUIRED')

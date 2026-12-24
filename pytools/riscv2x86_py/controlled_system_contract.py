@@ -19,6 +19,9 @@ from .privileged_execution_sidecar import (
 )
 
 
+SYSTEM_HELPERS = {'ecall': 'rv2x86_m_ecall_v1', 'wfi': 'rv2x86_m_wfi_pending_v1'}
+
+
 def camel(value):
     if isinstance(value,dict):
         def key(name):
@@ -109,7 +112,7 @@ def prepare(*,source,report,fragment_id,backend_path,clang,output):
         'bindings':[{'instructionOffset':0,'operation':name,'transition':transition}]}
     authority['authorityIdentity']=semantic_identity(authority)
     model=source_model(finding,facts,SystemInstructionAuthority.from_dict(authority));state=model.privileged_state.state
-    route={'runtimeAdapterIdentity':'rv2x86_m_ecall_v1' if name=='ecall' else 'rv2x86_m_wfi_pending_v1',
+    route={'runtimeAdapterIdentity':SYSTEM_HELPERS[name],
         'targetMechanism':'registered-runtime-adapter','preservedSemantics':['architectural_state','compiler_shell'],
         'notPreservedSemantics':[],'backendIdentity':backend['backendIdentity'],'scopeIdentity':shape['scopeIdentity']}
     if name=='ecall':route.update(serviceModel='trap-only',trapHandlerIdentity=facts.trap_handler_binding.handler_identity,

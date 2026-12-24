@@ -1886,9 +1886,9 @@ def prepare_automatic_inventory(
         if system_l3 and not system_providers:
             raise ValueError('SYSTEM_L3_EXPLICIT_SYSTEM_PROVIDER_REQUIRED')
         if system_providers:
-            if len(system_providers)!=1 or time_providers or sync_providers or l3_binding is not None or trace_backend is not None:
+            if len(explicit_l2_providers)!=1 or l3_binding is not None or trace_backend is not None:
                 raise ValueError('SYSTEM_EXECUTION_ENVIRONMENT_AMBIGUOUS')
-            from .controlled_system_runner import environment as system_environment, environment_id as system_environment_id, EXECUTION_PROFILE
+            from .controlled_system_runner import environment as system_environment, environment_id as system_environment_id
             config=system_providers[0]['config']
             execution_environment=system_environment(config)
             case_environment=dict(environment,environmentId=system_environment_id(execution_environment),
@@ -1901,9 +1901,12 @@ def prepare_automatic_inventory(
             request['targetEnvironment']=str(environment_path.resolve())
             for level in ('L0','L1'):
                 validators[level]={'type':'controlled-system-validation','config':config}
-            l2=validators['L2']['config']
-            l2['environmentExecutionProfiles']=[EXECUTION_PROFILE]
-            l2['executionProfile']=EXECUTION_PROFILE
+            # A controlled entry can be outside the ordinary user-mode harness ABI.
+            from .l2_compiler_interface import system_descriptor
+            validators['L2'] = system_descriptor(config)
+            profile = 'architectural'
+            plan.update(profile=profile, planId=f'auto-{case_id}-{profile}-v1')
+            request['comparisonPolicy'] = 'riscv2x86.comparison-policy.architectural.v1'
             for side,token in (('source','${SOURCE_PATH}'),('target','${TARGET_PATH}')):
                 request[side+'Build']={'artifactId':side+'-'+case_id,'artifactKind':'executable',
                     'outputRelativePath':'build/'+side+'-system.elf','command':[
@@ -1931,7 +1934,8 @@ def prepare_automatic_inventory(
                     'explicit bounded controlled SYSTEM policy; proof replay, actual state protocol and independent audit required',
                     timeout=l3_producer_timeout))
                 translation.extend(['--l3-intent-producer',str(producer_path.resolve())])
-                plan.update(profile='microarch', planId=f'auto-{case_id}-controlled-system-l3-v1',
+                profile = 'microarch'
+                plan.update(profile=profile, planId=f'auto-{case_id}-controlled-system-l3-v1',
                             experimentContractId=POLICY['policyId'])
                 validators['L3']={'type':'controlled-system-l3','config':{
                     'schemaVersion':'riscv2x86.controlled-system-l3-route.v1',
@@ -2045,7 +2049,7 @@ def main() -> int:
                         help=("directory containing <source>.c.instruction-stream-sync.json "
                               "runtime contract registries"))
     parser.add_argument("--system-l3", action="store_true",
-                        help="explicit bounded controlled SYSTEM L3; requires its L2 provider and environment")
+                        help="explicit bounded controlled SYSTEM L3; requires its controlled execution environment")
     parser.add_argument("--require-l3", action="store_true",
                         help="require actual complete L0-L3 production evidence for every selected input")
     parser.add_argument("--l3-diagnostic", action="store_true",

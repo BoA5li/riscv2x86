@@ -232,9 +232,9 @@ def test_registered_contract_real_pcode_proof_renderer_and_loader(backend,tmp_pa
     approval['l2FragmentOperandBoundary']={'complete':True,'asmOperandDeclarationIds':[],
         'asmOperandValueNodeIdentities':[]}
     finding.update(approvalArtifact=approval,suggestedReplacement=translated.replacement)
-    authority=_system_runtime_authority_checked(finding,[{'name':'renamed','l2OperandBoundary':{
-        'declarations':{},'parameterDeclarationIds':[],'returnDeclarationId':'','declarationReferenceCounts':{}}}],
-        semantic_identity({'producer':'explicit-compiler-protocol-fixture'}))
+    functions=[{'name':'renamed','l2OperandBoundary':{
+        'declarations':{},'parameterDeclarationIds':[],'returnDeclarationId':'','declarationReferenceCounts':{}}}]
+    authority=_system_runtime_authority_checked(finding,functions,digest(Path(sys.executable).read_bytes()))
     assert authority.complete
     # Exercise the real classifier and provider resolver after the proof-owned
     # compiler-bound authority join. No provider execution is mocked as success.
@@ -278,6 +278,25 @@ def test_registered_contract_real_pcode_proof_renderer_and_loader(backend,tmp_pa
             'observerIdentity':semantic_identity('fixture-observer'),
             'scope':{'functionIdentity':'compiler-function-fixture','scopeIdentity':semantic_identity(shape)}}
     compiler_function={'functionId':'compiler-function-fixture','sourceDigest':finding['sourceDigest']}
+    from riscv2x86_py.l2_compiler_interface import _system_interface
+    with monkeypatch.context() as patch:
+        patch.setattr(system_runner,'observe',lambda *a:pytest.fail('dynamic L2'))
+        patch.setattr(system_runner,'load_config',lambda *a:pytest.fail('backend required by L2'))
+        patch.setattr(mechanism_route_checks,'compiler_bound_finding',lambda *a:(finding,{'functions':functions}))
+        patch.setattr(controlled_system_scope,'target_scope',lambda *a:None)
+        patch.setitem(finding,'rewriteBeginOffset',1)
+        patch.setitem(finding,'rewriteEndOffset',2)
+        edit=SimpleNamespace(before_file_digest=finding['sourceDigest'],begin_offset=1,end_offset=2)
+        binding=dict(operation=operation,scope=shape,clang=sys.executable,
+                     clangDigest=digest(Path(sys.executable).read_bytes()),frontendDigest=authority.producer.producer_binary_digest)
+        def check(data):
+            return _system_interface(binding,None,source,None,data,artifact,translated.replacement,edit)
+        assert check(finding)
+        for key,val in [('isVolatile',False),('clobbers',[]),('inputs',[{}]),('hasAsmGoto',True)]:
+            with pytest.raises(ValueError,match='system-binding'):
+                check(dict(finding,fragment={**finding['fragment'],key:val}))
+        with pytest.raises(ValueError,match='system-authority'):
+            check(dict(finding,approvalArtifact=dict(approval,l2AuthoritySidecar={})))
     spec=specification(finding,artifact,[compiler_function],config)
     intent=system_l3_profile(spec,semantic_identity('fixture-producer'))
     assert intent['complete'] is True and len(intent['requiredProperties'])==4
@@ -332,14 +351,15 @@ def test_registered_contract_real_pcode_proof_renderer_and_loader(backend,tmp_pa
         l2_authority_identity=authority.authority_identity,effect_relation_set_identity=authority.effect_relation_set_identity,
         l2_authority_complete=True,target_route='privileged_runtime',runtime_contract_id=approval['runtimeContractId'],
         runtime_contract_version=approval['runtimeContractVersion'])
-    for level in (ValidationLevel.L1,ValidationLevel.L2):
-        result=runner.run(config,level=level,translation_artifact=artifact,
-            target_environment={'environmentId':runner.environment_id(runner.environment(config))},
-            source_program_artifact=ProgramArtifact('source',str(source_program),'executable',digest(source_program.read_bytes()),semantic_identity({'build':'source-fixture'})),
-            target_program_artifact=ProgramArtifact('target',str(executable),'executable',built['programDigest'],semantic_identity(built)),
-            l2_provider_id='system-protocol-fixture',l2_provider_dimensions=runner.DIMENSIONS)
-        assert result.status.value=='verified',result.detail
-        runner.validate_persisted_result(json.loads(result.detail))
+    refused = runner.run({}, level=ValidationLevel.L2)
+    assert refused.status.value == 'inconclusive'
+    assert 'SYSTEM_BUILD_OR_FUNCTIONAL_LEVEL_REQUIRED' in refused.detail
+    result=runner.run(config,level=ValidationLevel.L1,translation_artifact=artifact,
+        target_environment={'environmentId':runner.environment_id(runner.environment(config))},
+        source_program_artifact=ProgramArtifact('source',str(source_program),'executable',digest(source_program.read_bytes()),semantic_identity({'build':'source-fixture'})),
+        target_program_artifact=ProgramArtifact('target',str(executable),'executable',built['programDigest'],semantic_identity(built)))
+    assert result.status.value=='verified',result.detail
+    runner.validate_persisted_result(json.loads(result.detail))
     from riscv2x86_py.approved_replacement import approved_replacement
     finding['suggestedReplacement']+=' /* changed */'
     with pytest.raises(ValueError,match='CANDIDATE_APPROVAL_TEXT_MISMATCH'):approved_replacement(finding)
@@ -413,16 +433,20 @@ def test_timeout_retains_partial_execution_and_cannot_be_verified(monkeypatch,si
     runner.validate_persisted_result(value)
 
 
-@pytest.mark.parametrize('selected',[False,True])
-def test_inventory_routes_builds_layers_and_environment_together(tmp_path,monkeypatch,selected):
+@pytest.mark.parametrize('selected,unavailable',[(False,False),(True,False),(True,True)])
+def test_inventory_routes_builds_layers_and_environment_together(tmp_path,monkeypatch,selected,unavailable):
     # Inventory wiring only; this test does not manufacture a production pass.
     from riscv2x86_py import automatic_batch_cli as auto,controlled_system_runner as runner
     source=tmp_path/'new_name.c';source.write_text('void another_name(void){}')
     frontend=tmp_path/'frontend';frontend.write_text('#!/bin/sh\n');frontend.chmod(0o755)
     monkeypatch.setattr(auto,'inspect_entry_points',lambda *a:(False,({'name':'another_name','arity':0,
         'returnType':'void','parameterTypes':[]},)))
+    if unavailable:
+        def no_user_harness(*args):
+            raise ValueError('unsupported user-mode signature')
+        monkeypatch.setattr(auto, 'inspect_entry_points', no_user_harness)
     provider={'validatorType':'controlled-system-validation','providerId':'fixture','config':{
-        'backendPath':'/declared/backend','scope':{'functionSymbol':'another_name'},'operation':'ecall'}}
+        'clang':'/clang','clangDigest':'a','frontendDigest':'b','backendPath':'/declared/backend','scope':{'functionSymbol':'another_name'},'operation':'ecall'}}
     monkeypatch.setattr(auto,'_explicit_l2_providers',lambda *a:((provider,),('privileged_state_observation','shell_observation')) if selected else ((),()))
     binding=wire_result()['environment']
     monkeypatch.setattr(runner,'environment',lambda *a:binding)
@@ -432,7 +456,16 @@ def test_inventory_routes_builds_layers_and_environment_together(tmp_path,monkey
     request=descriptor['request'];validators=request['runtimeRegistryTemplate']['validators']
     if selected:
         assert all(validators[level]['type']=='controlled-system-validation' for level in ('L0','L1'))
-        assert validators['L2']['config']['executionProfile']==runner.EXECUTION_PROFILE
+        from riscv2x86_py.validation_runtime_registry import validation_runtime_registry_from_dict
+        registry=request['runtimeRegistryTemplate']
+        validation_runtime_registry_from_dict(dict(registry,validators={'L2':validators['L2']}))
+        with pytest.raises(ValueError,match='SYSTEM_BUILD_OR_FUNCTIONAL_LEVEL_REQUIRED'):
+            validation_runtime_registry_from_dict(dict(registry,validators={'L2':validators['L1']}))
+        assert validators['L2']['type']=='compiler-interface'
+        assert 'backendPath' not in json.dumps(validators['L2'])
+        assert result['programs'][0]['validationProfile']=='architectural'
+        assert json.loads(Path(request['validationPlan']).read_text())['profile']=='architectural'
+        assert request['comparisonPolicy']=='riscv2x86.comparison-policy.architectural.v1'
         assert all(request[side+'Build']['artifactKind']=='executable' for side in ('source','target'))
         assert all('riscv2x86_py.controlled_system_backend' in request[side+'Build']['command'] for side in ('source','target'))
         env=json.loads(Path(request['targetEnvironment']).read_text())
@@ -481,3 +514,46 @@ def test_system_version_retry_after_rejection(backend, monkeypatch):
     assert not backend_module._CHECKED_QEMU_BINARIES
     assert backend_module.validate_backend(path) == value
     assert backend_module._CHECKED_QEMU_BINARIES == {value['qemuBinaryDigest']}
+
+
+@pytest.mark.parametrize('operation', ['ecall','wfi'])
+def test_system_layer_audit_rejects_cross_layer_substitution(operation):
+    from riscv2x86_py import controlled_system_runner as runner, l2_compiler_interface as interface
+    execution = wire_result(operation)
+    execution.update(fragmentId='fragment', proofIdentity='proof')
+    build = {key:execution[key] for key in ('schemaVersion','status','environment','environmentId')}
+    build['level'] = 'L0'
+    layers = []
+    for data in (build, execution):
+        data.pop('evidenceIdentity', None)
+        data['evidenceIdentity'] = semantic_identity(data)
+        layers.append(dict(level=data['level'],status='verified',detail=json.dumps(data),
+                           evidenceIdentity=data['evidenceIdentity']))
+    req = interface.requirements({'findings':[{'fragment':{'id':'fragment'},'translationOutcome':'emitted'}]})
+    row, = req['requirements']
+    shell = dict(schemaVersion=interface.RESULT,scope='compiler-and-c-interface',fragmentId='fragment',
+                 findingId=row['findingId'],requirementIdentity=row['requirementIdentity'],attemptId='a',
+                 candidateManifestId='c',shellRelationIdentity='shell',status='verified',reasonCodes=[],
+                 checks=[dict(property='compiler_visibility',status='verified')])
+    layers.append(dict(level='L2',status='verified',evidenceIdentity=interface.identity(shell),detail=json.dumps(shell)))
+    artifact = dict(fragment_id='fragment',proof_identity='proof',source_model_identity='model',
+        translation_plan_id='privileged-runtime.'+operation+'-environment.v1',constraint_id='constraints',preservation_mode='architecture_equivalent',
+        shell_facts_identity='shell',runtime_contract_id='runtime',runtime_contract_version='1',
+        recipe_id='recipe',ignored_source_state=[],semantic_class='system',target_route='phase6f_rendered',
+        l2_authority_complete=True,l2_authority_identity=semantic_identity('authority'),
+        effect_relation_set_identity=semantic_identity('effects'))
+    case = dict(targetEnvironment=dict(environmentId=execution['environmentId']),candidateManifestId='c',
+        translationEvaluationLink=dict(l2Requirements=req),attempts=[dict(findingId=row['findingId'],
+            attemptArtifactId='a',translationArtifact=artifact,validation=dict(layers=layers))])
+    for side, program in execution['nonce']['programs'].items():
+        case[side+'ProgramArtifact'] = dict(artifact_id=side,artifact_path=program['path'],artifact_kind='executable',
+            artifact_digest=program['digest'],build_identity=program['buildIdentity'])
+    assert runner.audit_system_layers(case)['interfaceChecks']['verified'] == 1
+    original = layers[2]
+    layers[2] = dict(layers[1], level='L2')
+    with pytest.raises(ValueError,match='STATIC_INTERFACE'):
+        runner.audit_system_layers(case)
+    layers[2] = original
+    case['targetProgramArtifact']['artifact_digest'] = semantic_identity('different')
+    with pytest.raises(ValueError,match='PROGRAM_MISMATCH'):
+        runner.audit_system_layers(case)

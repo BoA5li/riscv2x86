@@ -129,7 +129,12 @@ def main():
                 save()
                 raise ValueError('SYSTEM_RUN_PRODUCTION_NOT_VERIFIED')
             run(tag+'-provider-audit',[sys.executable,'-m','riscv2x86_py.l2_provider_artifacts','--batch',str(configured/'batch-evaluation.json')])
-            case=result['cases'][0]
+            case, = result['cases']
+            from riscv2x86_py.l2_evidence_reader import load_case_evaluation_result
+            from riscv2x86_py.controlled_system_runner import audit_system_layers
+            evidence = audit_system_layers(load_case_evaluation_result(configured, case), config)
+            (out/(tag+'-layer-audit.json')).write_text(json.dumps(evidence, indent=2))
+
             levels=('L0','L1','L2','L3') if a.require_l3 else ('L0','L1','L2')
             if any(case.get('programValidationLevels',{}).get(level)!='verified' for level in levels):
                 raise ValueError('SYSTEM_RUN_PROGRAM_LEVELS_INCOMPLETE')
@@ -140,7 +145,7 @@ def main():
             acceptance={'operation':contract['operation'],'sourceDigest':config['sourceDigest'],'fragmentId':fid,
                 'proofIdentity':approval['proofIdentity'],'backendIdentity':backend['backendIdentity'],
                 'resultPath':str(configured/'batch-evaluation.json'),'programValidationLevels':case['programValidationLevels'],
-                'centralAudit':'complete','environment':'controlled-m-mode','nativeLinuxUserEquivalent':False}
+                'layerAudit':evidence,'centralAudit':'complete','environment':'controlled-m-mode','nativeLinuxUserEquivalent':False}
             if a.require_l3:
                 from riscv2x86_py.l3_system_route import POLICY
                 acceptance.update(policyId=POLICY['policyId'],claimScope='bounded-controlled-environment-intent',
