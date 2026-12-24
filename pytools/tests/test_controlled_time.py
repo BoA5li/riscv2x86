@@ -222,7 +222,9 @@ def test_provider_lifecycle_and_persisted_event_audit_with_mocked_execution(tmp_
         side=kwargs['side'];values=kwargs['values'];program=kwargs['program']
         output='site 1000\n'+''.join(f'{i} {v if not wrong_target or side=="source" else 1:016x}\n' for i,v in enumerate(values))
         events=''.join(f'{i} {v:016x} {0x1004 if side=="source" else 0:016x}\n' for i,v in enumerate(values))
-        return {'side':side,'programDigest':program['digest'],'returnCode':0,'stdout':output,'stderr':'','events':events,'functionSize':16,
+        from riscv2x86_py.time_trace_harness import probe_source
+        return {'observerSource':probe_source(kwargs['symbol'], len(values), kwargs['scope']),
+            'side':side,'programDigest':program['digest'],'returnCode':0,'stdout':output,'stderr':'','events':events,'functionSize':16,
             'runnerCommand':kwargs['runner'], 'runnerBinaryDigest':kwargs['contract']['sourceBackend']['binaryDigest'] if side=='source' else None}
     monkeypatch.setattr(runner,'observe',execute)
     from riscv2x86_py.controlled_time_environment import environment_binding, environment_id
@@ -233,5 +235,69 @@ def test_provider_lifecycle_and_persisted_event_audit_with_mocked_execution(tmp_
         target_environment=environment,l2_provider_id='time-protocol',**programs)
     assert value.status.value==('failed' if wrong_target else 'verified'),value.detail
     detail=json.loads(value.detail);runner.validate_persisted_result(detail)
+    if level == 'L1' and not wrong_target:
+        _check_static_layer_join(finding, detail, environment)
+    for side in ('source', 'target'):
+        bad = deepcopy(detail)
+        bad['executions'][side]['observerSource'] += '/* modified */'
+        bad['evidenceIdentity'] = semantic_identity({k:v for k,v in bad.items() if k!='evidenceIdentity'})
+        with pytest.raises(ValueError, match='OBSERVER_MISMATCH'):
+            runner.validate_persisted_result(bad)
     detail['notClaimedProperties']=[];detail['evidenceIdentity']=semantic_identity({k:v for k,v in detail.items() if k!='evidenceIdentity'})
     with pytest.raises(ValueError,match='CLAIM'):runner.validate_persisted_result(detail)
+
+
+def test_static_time_replays_csr_and_bound_signature(tmp_path, monkeypatch):
+    from riscv2x86_py import mechanism_route_checks
+    from riscv2x86_py.l2_compiler_interface import _time_interface
+    f, result, approval, _, _ = pipeline_fixture()
+    scope = f.compilerTimeReturnScope
+    approval['l2TimeReturnScope'] = scope
+    finding = dict(fragment=asdict(f), sourceDigest=scope['sourceDigest'],
+                   rewriteBeginOffset=scope['asmBegin'], rewriteEndOffset=scope['asmEnd'],
+                   machineCodeHex=approval['proofPayload']['machineCodeHex'],
+                   approvalArtifact=approval, suggestedReplacement=result.suggested_replacement)
+    path = tmp_path/'report.json'
+    path.write_text(json.dumps({'findings':[finding]}))
+    finding = json.loads(path.read_text())['findings'][0]
+    artifact = NS(fragment_id=f.id, proof_identity=approval['proofIdentity'],
+                  translation_plan_id=approval['planId'], constraint_id=approval['constraintsId'])
+    edit = NS(before_file_digest=scope['sourceDigest'], begin_offset=scope['asmBegin'],
+              end_offset=scope['asmEnd'])
+    # Isolate the snapshot reader only. The approval and renderer replay are real.
+    monkeypatch.setattr(mechanism_route_checks, 'preparation_inputs',
+                        lambda *args, **kwargs: (finding, scope))
+    def check(text):
+        return _time_interface(path, tmp_path/'src.c', finding, artifact, text, edit)
+    assert check(result.suggested_replacement) == approval['shellFactsIdentity']
+    with pytest.raises(ValueError, match='time-binding'):
+        check('return 0;')
+    scope = dict(scope, functionSymbol='foreign')
+    with pytest.raises(ValueError, match='time-binding'):
+        check(result.suggested_replacement)
+
+
+def _check_static_layer_join(finding, detail, environment):
+    from riscv2x86_py import l2_compiler_interface as interface
+    from riscv2x86_py.controlled_time_environment import audit_time_layers
+    manifest = interface.requirements({'findings':[dict(finding, translationOutcome='emitted')]})
+    row, = manifest['requirements']
+    body = dict(schemaVersion=interface.RESULT, scope='compiler-and-c-interface',
+                fragmentId=row['fragmentId'], findingId=row['findingId'],
+                requirementIdentity=row['requirementIdentity'], status='verified',
+                attemptId='a', candidateManifestId='m', reasonCodes=[],
+                shellRelationIdentity=finding['approvalArtifact']['shellFactsIdentity'],
+                checks=[dict(property=k, status='verified') for k in row['requiredChecks']])
+    layers = [dict(level='L1', status='verified', evidenceIdentity=detail['evidenceIdentity'],
+                   detail=json.dumps(detail)),
+              dict(level='L2', status='verified', evidenceIdentity=interface.identity(body),
+                   detail=json.dumps(body))]
+    case = dict(targetEnvironment=environment, l2Requirements=manifest, candidateManifestId='m',
+                attempts=[dict(findingId=row['findingId'], attemptArtifactId='a',
+                               validation=dict(layers=layers))])
+    assert audit_time_layers(case)['interfaceChecks']['verified'] == 2
+    for layer in layers:
+        partial = deepcopy(case)
+        partial['attempts'][0]['validation']['layers'] = [layer]
+        with pytest.raises(ValueError):
+            audit_time_layers(partial)

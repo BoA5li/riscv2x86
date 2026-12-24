@@ -134,6 +134,30 @@ def _shell(raw, approved, approval, fragment):
     return shell
 
 
+def _time_interface(report_path, source, finding, artifact, replacement, edit):
+    """Replay the compiler snapshot and CSR approval without executing a provider."""
+    from .approved_replacement import approved_replacement
+    from .mechanism_route_checks import preparation_inputs
+    from .time_trace_runner import load_finding
+    from .semantic_content import semantic_identity
+
+    bound, scope = preparation_inputs(source, report_path, artifact.fragment_id, family='time')
+    checked, approved_scope, trace = load_finding(report_path, artifact)
+    approval = finding['approvalArtifact']
+    if (bound != finding or checked != finding or scope != approved_scope
+            or finding['sourceDigest'] != edit.before_file_digest
+            or (finding['rewriteBeginOffset'], finding['rewriteEndOffset']) !=
+               (edit.begin_offset, edit.end_offset)
+            or approval.get('proofStatus') != 'approved'
+            or approval.get('shellSemanticsPreserved') is not True
+            or approval.get('architectureSemanticsPreserved') is not True
+            or approved_replacement(finding) != replacement
+            or trace != approval['proofPayload']['backendContract']['timeContract']):
+        raise ValueError('l2.interface.time-binding-mismatch')
+    _shell(approval['l2EffectProofFacts'], artifact, approval, finding['fragment'])
+    return semantic_identity(approval['proofPayload']['shellProof'])
+
+
 def factory(config):
     if set(config) != set(descriptor()["config"]):
         raise ValueError("l2.interface.invalid-config")
@@ -174,7 +198,9 @@ def factory(config):
                 raise ValueError(diagnostic)
             if "compilerInterfaceDraft" in approval:
                 raise ValueError("l2.interface.unfinalized-contract")
-            if approval.get("shellSemanticsPreserved") is not None:
+            time_csr = (approval.get('artifactVersion') == 'phase6-csr-runtime-v1'
+                        and (approval.get('proofPayload', {}).get('backendContract') or {}).get('timeContract') is not None)
+            if time_csr or approval.get("shellSemanticsPreserved") is not None:
                 from .translate import _approval_digest
                 from .l2_semantic_profile import profile_from_finding
                 profile = profile_from_finding(finding) if finding.get("l2SemanticProfile") else None
@@ -183,15 +209,22 @@ def factory(config):
                     raise ValueError("l2.interface.approval-binding-mismatch")
                 fragment = finding["fragment"]
                 source_text = finding["rawSourceText"]
-                if not approval.get("sourceSliceDigest") or not approval.get("replacementDigest"):
-                    raise ValueError("l2.interface.approved-source-or-replacement-unavailable")
-                if (edits[0].source_slice_digest != _digest_bytes(source_text.encode("utf-8"))
-                        or approval["sourceSliceDigest"] != _approval_digest(source_text)):
+                if edits[0].source_slice_digest != _digest_bytes(source_text.encode("utf-8")):
                     raise ValueError("l2.interface.source-slice-binding-mismatch")
-                if approval["replacementDigest"] != _approval_digest(attempt.candidate_replacement):
-                    raise ValueError("l2.interface.replacement-binding-mismatch")
+                # CSR uses a structured replacement digest checked by its own replay.
+                if not time_csr:
+                    if not approval.get("sourceSliceDigest") or not approval.get("replacementDigest"):
+                        raise ValueError("l2.interface.approved-source-or-replacement-unavailable")
+                    if approval["sourceSliceDigest"] != _approval_digest(source_text):
+                        raise ValueError("l2.interface.source-slice-binding-mismatch")
+                    if approval["replacementDigest"] != _approval_digest(attempt.candidate_replacement):
+                        raise ValueError("l2.interface.replacement-binding-mismatch")
             from . import immutable_sync as sync
-            if approval.get("artifactVersion") == sync.VERSION:
+            if time_csr:
+                shell_identity = _time_interface(report_path, source_root / edits[0].relative_path,
+                    finding, approved, attempt.candidate_replacement, edits[0])
+                status = ValidationStatus.VERIFIED
+            elif approval.get("artifactVersion") == sync.VERSION:
                 sync.check(approval, attempt.candidate_replacement)
                 scope = approval["orderingProofScope"]
                 if (fragment.get("isVolatile") is not True or fragment.get("gotoLabels")

@@ -3,7 +3,7 @@
 
 All subprocess status/logs are retained. Expected bootstrap needs_route is not
 success: a source-bound compiler report must exist. Final runs require verified
-L0/L1/L2 and the central provider audit. No shell exit/assertion is used.
+L0/L1/L2 and route-specific evidence audits. No shell exit/assertion is used.
 """
 import argparse
 import json
@@ -167,19 +167,26 @@ def main():
             batch_result=json.loads((result/'batch-evaluation.json').read_text())
             if batch_result.get('statusCounts')!={'verified':1}:
                 raise ValueError('ROUTE_NOT_VERIFIED:'+name)
-            run(name+'-provider-audit',[sys.executable,'-m','riscv2x86_py.l2_provider_artifacts',
-                '--batch',str(result/'batch-evaluation.json')])
             from riscv2x86_py.l2_evidence_reader import load_case_evaluation_result,read_l2_fragment_results,read_l2_provider_results
             cases=batch_result.get('cases',[])
             if len(cases)!=1:raise ValueError('ROUTE_EVALUATION_MISSING')
             if any(cases[0].get('programValidationLevels',{}).get(level)!='verified' for level in ('L0','L1','L2')):
                 raise ValueError('ROUTE_PROGRAM_LEVELS_NOT_VERIFIED:'+name)
             evaluation=load_case_evaluation_result(result,cases[0])
-            typed=read_l2_fragment_results(evaluation)
-            if not typed or any(not r.architectural_verified for _,r in typed):raise ValueError('ROUTE_TYPED_L2_NOT_VERIFIED')
-            records=read_l2_provider_results(evaluation,result/'cases'/cases[0]['caseId'])
-            if not records:raise ValueError('ROUTE_EXECUTION_EVIDENCE_MISSING')
-            acceptance={'route':name,'supportDomain':status['supportDomains'][name],
+            evidence = {}
+            if name == 'time':
+                from riscv2x86_py.controlled_time_environment import audit_time_layers
+                evidence = audit_time_layers(evaluation)
+                records = ()
+                (out/'time-layer-audit.json').write_text(json.dumps(evidence, indent=2))
+            else:
+                run(name+'-provider-audit',[sys.executable,'-m','riscv2x86_py.l2_provider_artifacts',
+                    '--batch',str(result/'batch-evaluation.json')])
+                typed=read_l2_fragment_results(evaluation)
+                if not typed or any(not r.architectural_verified for _,r in typed):raise ValueError('ROUTE_TYPED_L2_NOT_VERIFIED')
+                records=read_l2_provider_results(evaluation,result/'cases'/cases[0]['caseId'])
+                if not records:raise ValueError('ROUTE_EXECUTION_EVIDENCE_MISSING')
+            acceptance={**evidence,'route':name,'supportDomain':status['supportDomains'][name],
                 'evaluationIdentity':evaluation['evaluationIdentity'],
                 'environment':evaluation['targetEnvironment'],
                 'programArtifacts':{side:evaluation[side+'ProgramArtifact'] for side in ('source','target')},

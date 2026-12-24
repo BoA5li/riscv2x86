@@ -1,4 +1,4 @@
-"""Production L1/L2 runner for an explicitly selected controlled TIME domain.
+"""Production L1 runner with legacy L2 replay for an explicitly selected controlled TIME domain.
 
 Approvals, actual ELF artifacts, read-site events, return values and the common
 trajectory are joined here. Native independent TSC runs are never compared by
@@ -79,6 +79,9 @@ def load_finding(path, artifact):
     if a['proofIdentity']!=artifact.proof_identity or a['proofPayload']['machineCodeHex']!=f.get('machineCodeHex'):
         raise ValueError('TIME_APPROVAL_BINDING_MISMATCH')
     scope=validate_scope(a.get('l2TimeReturnScope'),f['fragment'],f.get('sourceDigest'))
+    if (scope != f['fragment'].get('compilerTimeReturnScope') or
+            scope['scopeIdentity'] != a['proofPayload']['shellProof'].get('timeScopeIdentity')):
+        raise ValueError('TIME_APPROVAL_SCOPE_MISMATCH')
     trace=(a['proofPayload']['fieldProof']['constraints'][0].get('counter_contract_payload') or {}).get('trace_relation')
     validate_time_contract(trace,source_digest=f.get('sourceDigest'),fragment_id=artifact.fragment_id)
     if getattr(artifact,'effect_relation_set_identity',''):
@@ -131,12 +134,12 @@ def run(raw,**kwargs):
             if digest(p.artifact_path)!=p.artifact_digest or not digest_ok(p.build_identity):
                 raise ValueError('TIME_PROGRAM_IDENTITY_MISMATCH')
             programs[side]={'path':str(Path(p.artifact_path).resolve()),'digest':p.artifact_digest,'buildIdentity':p.build_identity}
-        # The L1 and L2 executions are deliberately independent, each fresh.
-        nonce={'runId':uuid4().hex,'programs':programs,'timeContractIdentity':trace['contractIdentity'],
+        # Bind each observation to its compiler-proven function signature.
+        nonce={'runId':uuid4().hex,'scopeIdentity':scope['scopeIdentity'],'programs':programs,'timeContractIdentity':trace['contractIdentity'],
             'trajectory':config['trajectory'],'observerIdentity':config['observerDigest']}
         for side in ('source','target'):
             load_config(config)
-            executions[side]=observe(side=side,program=programs[side],symbol=scope['functionSymbol'],
+            executions[side]=observe(side=side,program=programs[side],symbol=scope['functionSymbol'],scope=scope,
                 values=config['trajectory'],compiler=config[side+'Compiler'],
                 runner=config['sourceRunner'] if side=='source' else [],contract=trace,
                 timeout=config['timeoutSeconds'])
@@ -196,7 +199,15 @@ def validate_persisted_result(detail):
             raise ValueError('TIME_PERSISTED_EXECUTION_MISMATCH')
 
     values=detail['nonce']['trajectory']
+    from .time_trace_harness import probe_source
+    scope = detail['scope']
+    if (detail['nonce'].get('scopeIdentity') != scope['scopeIdentity']
+            or scope['sourceDigest'] != detail['timeContract']['sourceDigest']):
+        raise ValueError('TIME_PERSISTED_SCOPE_MISMATCH')
+    expected_probe = probe_source(scope['functionSymbol'], len(values), scope)
     for side in ('source','target'):
+        if detail['executions'][side].get('observerSource') != expected_probe:
+            raise ValueError('TIME_PERSISTED_OBSERVER_MISMATCH')
         if detail.get('level')=='L2':
             for d in DIMENSIONS:
                 identity=semantic_identity({'dimension':d.value,'side':side,'observation':detail['executions'][side]})
