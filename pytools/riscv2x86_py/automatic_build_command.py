@@ -2,10 +2,24 @@
 from __future__ import annotations
 
 import argparse
+import json
+import sys
 from pathlib import Path
 import subprocess
 
 from .runtime_dependency_binding import dependencies_from_translated_report
+
+
+def _build_step(stage, command):
+    try:
+        rc = subprocess.run(command, check=False).returncode
+    except OSError as exc:
+        print(str(exc), file=sys.stderr)
+        rc = 2
+    if rc:
+        print(json.dumps({"reasonCode": "evaluation.target-" + stage + "-failed",
+                          "returnCode": rc}), file=sys.stderr)
+    return rc
 
 
 def main() -> int:
@@ -29,7 +43,8 @@ def main() -> int:
             report, root=args.repository_root,
         )
     except (OSError, ValueError) as exc:
-        print("runtime dependency resolution failed: " + str(exc), file=__import__("sys").stderr)
+        print(json.dumps({"reasonCode": "runtime.dependency-resolution-failed",
+                          "detail": "runtime dependency resolution failed: " + str(exc)}), file=sys.stderr)
         return 2
     if args.project_build_contract:
         from .project_build_contract import load
@@ -48,14 +63,13 @@ def main() -> int:
         flags.append("-fPIC")
     flags.extend("-I" + item for item in dependencies.include_directories)
     flags.append("-Werror")
-    compiled = subprocess.run(("gcc", "-c", *flags, args.target, "-o", str(obj)), check=False)
-    if compiled.returncode:
-        return compiled.returncode
+    rc = _build_step("compile", ("gcc", "-c", *flags, args.target, "-o", str(obj)))
+    if rc:
+        return rc
     mode = ("-shared",) if args.kind == "shared_library" else ()
-    return subprocess.run(
+    return _build_step("link",
         ("gcc", "-fno-lto", *mode, str(obj), *dependencies.library_paths, "-o", str(output)),
-        check=False,
-    ).returncode
+    )
 
 
 if __name__ == "__main__":

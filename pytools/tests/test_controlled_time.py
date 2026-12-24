@@ -236,7 +236,7 @@ def test_provider_lifecycle_and_persisted_event_audit_with_mocked_execution(tmp_
     assert value.status.value==('failed' if wrong_target else 'verified'),value.detail
     detail=json.loads(value.detail);runner.validate_persisted_result(detail)
     if level == 'L1' and not wrong_target:
-        _check_static_layer_join(finding, detail, environment)
+        _check_static_layer_join(finding, detail, environment, tmp_path)
     for side in ('source', 'target'):
         bad = deepcopy(detail)
         bad['executions'][side]['observerSource'] += '/* modified */'
@@ -277,7 +277,7 @@ def test_static_time_replays_csr_and_bound_signature(tmp_path, monkeypatch):
         check(result.suggested_replacement)
 
 
-def _check_static_layer_join(finding, detail, environment):
+def _check_static_layer_join(finding, detail, environment, tmp_path):
     from riscv2x86_py import l2_compiler_interface as interface
     from riscv2x86_py.controlled_time_environment import audit_time_layers
     manifest = interface.requirements({'findings':[dict(finding, translationOutcome='emitted')]})
@@ -292,10 +292,44 @@ def _check_static_layer_join(finding, detail, environment):
                    detail=json.dumps(detail)),
               dict(level='L2', status='verified', evidenceIdentity=interface.identity(body),
                    detail=json.dumps(body))]
-    case = dict(targetEnvironment=environment, l2Requirements=manifest, candidateManifestId='m',
+    case = dict(targetEnvironment=environment, translationEvaluationLink=dict(l2Requirements=manifest), candidateManifestId='m',
                 attempts=[dict(findingId=row['findingId'], attemptArtifactId='a',
                                validation=dict(layers=layers))])
+    from riscv2x86_py.evaluation import EVALUATION_RESULT_SCHEMA, persist_evaluation_result
+    from riscv2x86_py.l2_evidence_reader import load_case_evaluation_result
+    case.update(schemaVersion=EVALUATION_RESULT_SCHEMA, status='verified')
+    case['evaluationIdentity'] = semantic_identity(case)
+    relative = 'cases/time/evaluation-result.json'
+    summary = dict(caseId='time', resultPath=relative, status='verified',
+                   evaluationIdentity=case['evaluationIdentity'])
+    persist_evaluation_result(case, tmp_path / relative)
+    case = load_case_evaluation_result(tmp_path, summary)
     assert audit_time_layers(case)['interfaceChecks']['verified'] == 2
+    for key in ('environment', 'attempt', 'fragment', 'digest'):
+        partial = deepcopy(case)
+        attempt = partial['attempts'][0]
+        if key == 'environment':
+            partial['targetEnvironment']['environmentId'] = 'other'
+        elif key == 'attempt':
+            attempt['attemptArtifactId'] = 'other'
+        elif key == 'fragment':
+            partial['translationEvaluationLink']['l2Requirements']['requirements'][0]['fragmentId'] = 'other'
+        else:
+            attempt['validation']['layers'][0]['evidenceIdentity'] = 'other'
+        with pytest.raises(ValueError):
+            audit_time_layers(partial)
+    for key in ('translationEvaluationLink', 'targetEnvironment', 'candidateManifestId'):
+        partial = deepcopy(case)
+        partial['l2Requirements'] = manifest  # cannot substitute for the authoritative link
+        partial.pop(key)
+        with pytest.raises(ValueError):
+            audit_time_layers(partial)
+    for bad in (None, {}, dict(manifest, schemaVersion='wrong'),
+                dict(manifest, requirements=[]), dict(manifest, requirements=[None])):
+        partial = deepcopy(case)
+        partial['translationEvaluationLink']['l2Requirements'] = bad
+        with pytest.raises(ValueError):
+            audit_time_layers(partial)
     for layer in layers:
         partial = deepcopy(case)
         partial['attempts'][0]['validation']['layers'] = [layer]

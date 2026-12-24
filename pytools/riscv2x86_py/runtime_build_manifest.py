@@ -50,7 +50,16 @@ def write_manifest(root,archive,compiler,compiler_id,output,compiler_flags=""):
 
 def validate_manifest(root):
     root=Path(root).resolve();path=root/'build/riscv2x86-runtime-build.json'
-    value=json.loads(path.read_text())
+    if not path.is_file():
+        raise ValueError('runtime.build-manifest-missing: ' + str(path))
+    try:
+        value=json.loads(path.read_text())
+    except (ValueError, UnicodeError) as exc:
+        raise ValueError('RUNTIME_BUILD_MANIFEST_INVALID') from exc
+    if (not isinstance(value, dict) or not isinstance(value.get('sources'), dict)
+            or any(not isinstance(value.get(k), str) for k in
+                   ('archivePath', 'compilerFlags', 'compilerPath'))):
+        raise ValueError('RUNTIME_BUILD_MANIFEST_INVALID')
     expected={'schemaVersion','archivePath','archiveDigest','compilerPath','compilerDigest',
               'compilerId','compilerVersion','buildContract','compilerFlags','unsupportedCompilerFlags','sources','manifestIdentity'}
     if (set(value)!=expected or value['schemaVersion']!=SCHEMA
@@ -62,6 +71,8 @@ def validate_manifest(root):
     if value['unsupportedCompilerFlags']!=unsupported_flags(value['compilerFlags']) or value['unsupportedCompilerFlags']:
         raise ValueError('RUNTIME_BUILD_COMPILER_FLAGS_UNSUPPORTED')
     archive=(root/value['archivePath']).resolve()
+    if not archive.is_file():
+        raise ValueError('runtime.archive-missing: ' + str(archive))
     if archive!=root/'build/libriscv2x86_runtime.a' or digest(archive)!=value['archiveDigest']:
         raise ValueError('RUNTIME_BUILD_ARCHIVE_IDENTITY_MISMATCH')
     if digest(value['compilerPath'])!=value['compilerDigest']:

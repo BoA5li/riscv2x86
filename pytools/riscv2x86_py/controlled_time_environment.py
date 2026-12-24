@@ -97,25 +97,29 @@ def audit_time_layers(case):
     """Require one TIME execution in L1 and both static C interface properties."""
     import json
     from .time_trace_runner import RESULT, validate_persisted_result
-    from .l2_compiler_interface import REQUIREMENTS, audit_checks
+    from .l2_compiler_interface import audit_checks
+    from .l2_evidence_reader import read_static_l2_requirements
 
-    manifest = case['l2Requirements']
-    rows = manifest['requirements']
-    if (manifest.get('schemaVersion') != REQUIREMENTS or len(rows) != 1
+    rows = read_static_l2_requirements(case)
+    if (len(rows) != 1 or rows[0].get('disposition') != 'required'
             or rows[0].get('requiredChecks') != ['operand_interface', 'compiler_visibility']):
         raise ValueError('TIME_INTERFACE_REQUIREMENTS_INVALID')
+    if not isinstance(case.get('attempts'), list) or len(case['attempts']) != 1:
+        raise ValueError('TIME_ATTEMPT_COUNT_INVALID')
     counts = audit_checks(case, rows)
     if counts['verified'] != 2 or counts['invalid'] or counts['resultFragments'] != 1:
         raise ValueError('TIME_STATIC_INTERFACE_NOT_VERIFIED')
-    attempt, = case['attempts']
-    layers = attempt['validation']['layers']
-    layer, = [item for item in layers if item['level'] == 'L1']
-    detail = json.loads(layer['detail'])
-    if (detail['schemaVersion'] != RESULT or detail['level'] != 'L1'
-            or layer['status'] != 'verified' or detail['status'] != 'verified'
-            or detail['fragmentId'] != rows[0]['fragmentId']
-            or detail['environmentId'] != case['targetEnvironment']['environmentId']
-            or layer['evidenceIdentity'] != detail['evidenceIdentity']):
-        raise ValueError('TIME_L1_EVIDENCE_MISMATCH')
-    validate_persisted_result(detail)
+    try:
+        layers = case['attempts'][0]['validation']['layers']
+        layer, = [item for item in layers if item['level'] == 'L1']
+        detail = json.loads(layer['detail'])
+        if (detail['schemaVersion'] != RESULT or detail['level'] != 'L1'
+                or layer['status'] != 'verified' or detail['status'] != 'verified'
+                or detail['fragmentId'] != rows[0]['fragmentId']
+                or detail['environmentId'] != case['targetEnvironment']['environmentId']
+                or layer['evidenceIdentity'] != detail['evidenceIdentity']):
+            raise ValueError('TIME_L1_EVIDENCE_MISMATCH')
+        validate_persisted_result(detail)
+    except (KeyError, TypeError, IndexError, json.JSONDecodeError) as exc:
+        raise ValueError('TIME_L1_EVIDENCE_INVALID') from exc
     return {'timeExecutionIdentity': detail['evidenceIdentity'], 'interfaceChecks': dict(counts)}

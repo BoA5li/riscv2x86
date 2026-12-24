@@ -140,3 +140,12 @@ def dependencies_from_translated_report(
         if contract.required_header not in headers or contract.runtime_library not in libraries:
             raise ValueError("approval/runtime registry dependency mismatch: " + contract_id)
     return resolved
+
+
+def preflight_runtime_contracts(root, contract_ids):
+    """Check explicit runtime prerequisites without granting semantic approval."""
+    from .runtime_build_manifest import validate_manifest
+    ids = tuple(item for item in contract_ids if item not in _NO_RUNTIME)
+    if ids:
+        validate_manifest(root)
+    return resolve_runtime_contracts(ids, root=root)

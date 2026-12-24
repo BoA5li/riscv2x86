@@ -146,6 +146,11 @@ def main():
         template=json.loads(a.architecture_template.read_text())
         from riscv2x86_py.csr_architecture_profile import validate_template
         validate_template(template)
+        if a.time_source and a.stop_after in ('approval', 'complete'):
+            status['currentStage'] = 'time-runtime-preflight'
+            save()
+            from riscv2x86_py.runtime_dependency_binding import preflight_runtime_contracts
+            preflight_runtime_contracts(repo, ['rv2x86.controlled-time.checked.v1@v1'])
         env=dict(os.environ);env['PYTHONPATH']=str(repo/'pytools')+os.pathsep+env.get('PYTHONPATH','')
         def run(name,command,allowed=(0,)):
             status['currentStage']=name

@@ -137,3 +137,19 @@ def audit_provider_references(case_result, case_root):
     from .controlled_time_environment import audit_case_environment
     audit_case_environment(case_result, records)
     return tuple(records)
+
+
+def read_static_l2_requirements(evaluation):
+    """Read only the canonical link of an already authenticated evaluation."""
+    from .l2_compiler_interface import REQUIREMENTS
+    link = evaluation.get('translationEvaluationLink')
+    if not isinstance(link, Mapping):
+        raise ValueError('L2_TRANSLATION_EVALUATION_LINK_MISSING')
+    manifest = link.get('l2Requirements')
+    if manifest is None:
+        raise ValueError('L2_REQUIREMENT_MANIFEST_MISSING')
+    if (not isinstance(manifest, Mapping) or manifest.get('schemaVersion') != REQUIREMENTS
+            or not isinstance(manifest.get('requirements'), list)
+            or not all(isinstance(row, Mapping) for row in manifest['requirements'])):
+        raise ValueError('L2_REQUIREMENT_MANIFEST_INVALID')
+    return manifest['requirements']
