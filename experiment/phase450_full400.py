@@ -71,11 +71,51 @@ def check_revision():
         return subprocess.check_output(['git',*args],text=True).strip()
     head=git('rev-parse','HEAD')
     if head!=base:
-        check(git('rev-parse','HEAD^')==base and
+        check(git('merge-base',base,head)==base and
               git('diff','--name-only',base,head)=='experiment/phase450_full400.py',
               'Expected the Phase450 script-only commit based on Phase449')
     check(not git('diff','HEAD','--','*.py','*.c','*.h','*.S'),'Tracked code differs from HEAD')
     return head
+
+def historical_flags(root,inv,override=None):
+    # The automatic CLI only forwards --closed-program to eligible entries.
+    # Their final L3 validators are selected after translation.
+    routes=set()
+    closed_ids=[]
+    seen=set()
+    for desc in (root/'batch-inventory/cases').rglob('riscv2x86-evaluation.json'):
+        data=read(desc)
+        case=data['caseId']
+        check(case not in seen,f'Duplicate descriptor: {case}')
+        seen.add(case)
+        req=data['request']
+        command=req['translationCommand']
+        if '--closed-program' in command:closed_ids.append(case)
+        l3=req['runtimeRegistryTemplate']['validators'].get('L3')
+        if l3 is not None:check(l3.get('type'),'Missing L3 type')
+        config=(l3 or {}).get('config',{})
+        routes.add(((l3 or {}).get('type'),config.get('backendDigest'),config.get('backendPath'),
+                    '--allow-functional-fallbacks' in command))
+    check(len(seen)==400 and seen=={p['caseId'] for p in inv['programs']},'Historical descriptor set mismatch')
+    check(len(routes)==1,f'Mixed historical backend configurations: {routes}')
+    route,expected,path,fallback=routes.pop()
+    obs=inv.get('l3ObservationEnvironment')
+    flags=[]
+    if route is None:
+        check(not obs and not override and not expected and not path,
+              'Explicit backend conflicts with historical automatic selection')
+        route='automatic'
+    else:
+        check(route in ('l3-executed-mechanism','l3-fence-trace-route'),f'Unexpected L3 route: {route}')
+        backend=(obs or {}).get('backendPath') or path
+        fence=override or (Path(backend) if backend else None)
+        check(fence and fence.is_file(),f'Provide original fence backend with --fence PATH: {backend}')
+        check(expected=='sha256:'+digest(fence.read_bytes()),'Fence manifest differs from Phase436')
+        flags.extend(['--l3-fence-backend',str(fence.resolve())])
+        if route=='l3-executed-mechanism':flags.append('--l3-scoped-fence')
+    if fallback:flags.append('--allow-functional-fallbacks')
+    if closed_ids:flags.append('--closed-program')
+    return flags,route,expected,sorted(closed_ids)
 
 def main():
     ap=argparse.ArgumentParser()
@@ -97,27 +137,8 @@ def main():
     check(os.access(frontend,os.X_OK) and digest(frontend.read_bytes())=='9c8f5455d68fbbc35c5f377abd74778fbd4606dda22db3e4fcfae21d80ed96eb','Frontend mismatch')
     for tool in ['clang','gcc','riscv64-linux-gnu-gcc','qemu-riscv64','qemu-x86_64']:
         print(tool,shutil.which(tool),subprocess.check_output([tool,'--version'],text=True).splitlines()[0])
-    descriptors=list((old/'batch-inventory/cases').rglob('riscv2x86-evaluation.json'))
-    check(len(descriptors)==400,'Expected 400 Phase436 evaluation descriptors')
-    routes=set()
-    for desc in descriptors:
-        req=read(desc)['request']
-        l3=req['runtimeRegistryTemplate']['validators'].get('L3',{})
-        config=l3.get('config',{})
-        routes.add((l3.get('type'),config.get('backendDigest'),
-                    '--allow-functional-fallbacks' in req['translationCommand'],
-                    '--closed-program' in req['translationCommand']))
-    check(len(routes)==1,f'Mixed historical configurations: {routes}')
-    route,expected_digest,fallback,closed=routes.pop()
-    check(route in ('l3-executed-mechanism','l3-fence-trace-route'),f'Inspect historical L3 route: {route}, {desc}')
-    backend=(inv.get('l3ObservationEnvironment') or {}).get('backendPath') or config.get('backendPath')
-    fence=args.fence or (Path(backend) if backend else None)
-    check(fence and fence.is_file(),f'Provide original fence backend with --fence PATH. Historical path: {backend}')
-    check(expected_digest=='sha256:'+digest(fence.read_bytes()),'Fence manifest differs from Phase436')
-    flags=['--l3-fence-backend',str(fence.resolve())]
-    if route=='l3-executed-mechanism':flags+=['--l3-scoped-fence']
-    if fallback:flags.append('--allow-functional-fallbacks')
-    if closed:flags.append('--closed-program')
+    flags,route,fence_digest,closed_ids=historical_flags(old,inv,args.fence)
+    print('Historical closed-program count',len(closed_ids))
     print('Commit',head,'Matched inputs',len(files),'L3 route',route,'Flags',flags,'Free GiB',round(shutil.disk_usage(work).free/2**30,2))
     check(args.jobs>0,'jobs must be positive')
     if not args.run:print('PREFLIGHT PASS');return 0
@@ -127,7 +148,7 @@ def main():
     inp=out/'input';inp.mkdir()
     for name,content in data.items():(inp/(name+'.c')).write_bytes(content)
     cmd=[sys.executable,'-u','-m','riscv2x86_py.automatic_batch_cli','--input',str(inp),'--frontend',str(frontend),'--output-directory',str(out/'batch'),'--jobs',str(args.jobs),'--timeout-seconds','600',*flags]
-    (out/'01-command.json').write_text(json.dumps(dict(commit=head,argv=cmd,baseline=baseline['batchIdentity'],fenceDigest=digest(fence.read_bytes())),indent=2))
+    (out/'01-command.json').write_text(json.dumps(dict(commit=head,argv=cmd,baseline=baseline['batchIdentity'],fenceDigest=fence_digest,closedProgramCases=closed_ids),indent=2))
     start=time.monotonic()
     with (out/'02-batch.log').open('w') as log:
         rc=subprocess.run(cmd,stdout=log,stderr=subprocess.STDOUT).returncode
