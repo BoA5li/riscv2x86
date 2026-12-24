@@ -106,7 +106,7 @@ def compiler_environment():
 
 
 def program_command(value, *, side, source, symbol, operation, output,
-                    optimization, relax_mode):
+                    optimization, relax_mode, observer_abi=None):
     if side not in ('source', 'target') or operation not in ('ecall', 'wfi') or optimization not in OPTIMIZATIONS:
         raise ValueError('SYSTEM_BUILD_PROFILE_INVALID')
     if relax_mode not in RELAX_FLAGS:
@@ -115,9 +115,11 @@ def program_command(value, *, side, source, symbol, operation, output,
     impl = Path(value['implementationDirectory']).resolve()
     workspace = output.parent / (output.name + '.build')
     number = 1 if operation == 'ecall' else 2
+    from .controlled_system_scope import observer_call
+    call = observer_call(symbol, observer_abi)
     text = '#include ' + json.dumps(str(source)) + '\n'
     if side == 'source':
-        text += 'void __rv2x86_probe(void){' + symbol + '();}\n'
+        text += 'void __rv2x86_probe(void){' + call + '}\n'
         flags = ['-std=gnu11', optimization, '-Wall', '-Wextra', '-Werror',
             '-march=' + value['sourceMarch'], '-mabi=lp64', '-mcmodel=medany',
             *RELAX_FLAGS[relax_mode], '-msmall-data-limit=0',
@@ -129,7 +131,7 @@ def program_command(value, *, side, source, symbol, operation, output,
         link_inputs = ['wrapper.o', 'kernel.o', 'boot.o', '-Wl,-T,' + str(impl/'controlled_system.ld')]
     else:
         text += '#include "controlled_system.h"\nint main(void){__rv2x86_system_initialize(' + str(number) + ');'
-        text += '__rv2x86_system_event(' + str(1 if number == 1 else 4) + ');' + symbol + '();'
+        text += '__rv2x86_system_event(' + str(1 if number == 1 else 4) + ');' + call
         text += '__rv2x86_system_event(' + str(3 if number == 1 else 5) + ');__rv2x86_system_finish();return 0;}\n'
         flags = ['-std=gnu11', optimization, '-Wall', '-Wextra', '-Werror', '-fno-inline',
                  '-I', str(impl), '-include', str(impl/'controlled_system.h')]
@@ -215,12 +217,12 @@ def inspect_elf(path, side):
         raise ValueError('SYSTEM_PROGRAM_ELF_CONTRACT_INVALID:' + str(exc)) from exc
 
 
-def compile_program(value, *, side, source, symbol, operation, output, optimization, relax_mode):
+def compile_program(value, *, side, source, symbol, operation, output, optimization, relax_mode, observer_abi=None):
     output = Path(output).resolve()
     if output.exists(): raise ValueError('SYSTEM_PROGRAM_OUTPUT_EXISTS')
     output.parent.mkdir(parents=True, exist_ok=True)
     text, plan = program_command(value, side=side, source=source, symbol=symbol,
-        operation=operation, output=output, optimization=optimization, relax_mode=relax_mode)
+        operation=operation, output=output, optimization=optimization, relax_mode=relax_mode, observer_abi=observer_abi)
     workspace = Path(plan[0]['cwd'])
     workspace.mkdir()  # Never reuse or overwrite retained build evidence.
     wrapper = workspace/'system-wrapper.c'; wrapper.write_text(text)

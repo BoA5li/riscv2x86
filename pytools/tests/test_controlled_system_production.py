@@ -12,7 +12,8 @@ import pytest
 
 
 @pytest.mark.parametrize('operation',['ecall','wfi'])
-def test_real_controlled_m_system_renamed_production(tmp_path,operation):
+@pytest.mark.parametrize('corpus', [False, True], ids=['void', 'original'])
+def test_real_controlled_m_system_renamed_production(tmp_path,operation,corpus):
     backend=os.environ.get('RV2X86_CONTROLLED_SYSTEM_BACKEND','')
     frontend=os.environ.get('RISCV2X86_TEST_FRONTEND','')
     clang=os.environ.get('RV2X86_SYSTEM_CLANG','') or shutil.which('clang')
@@ -25,6 +26,19 @@ def test_real_controlled_m_system_renamed_production(tmp_path,operation):
     inputs=tmp_path/'inputs';inputs.mkdir()
     source=inputs/'unrelated_name.c'
     source.write_text('void independently_renamed(void) { __asm__ volatile("'+operation+'" ::: "memory"); }\n')
+    if corpus:
+        from hashlib import sha256
+        from zipfile import ZipFile
+        name, expected = {
+            'ecall': ('case_148.c','c6520751906efa2b51d709c33b4b450af50771cc5989da58fa05355ce4e981bc'),
+            'wfi': ('case_149.c','7bc6590198accff0bbba57b92cba2112de144a29c2816f08b9e86c300cf5d43c')
+        }[operation]
+        with ZipFile(root/'experiment/corpus/rv64-semantic-corpus-400.zip') as archive:
+            data = archive.read('rv64-semantic-corpus-400/seeds/'+name)
+        assert sha256(data).hexdigest() == expected
+        source.unlink()
+        source = inputs/name
+        source.write_bytes(data)
     output=tmp_path/'production'
     result=subprocess.run([sys.executable,str(root/'experiment/run_controlled_system_routes.py'),
         '--source',str(source),'--frontend',frontend,'--clang',clang,'--backend',backend,

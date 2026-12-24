@@ -1,6 +1,6 @@
 """Explicit single-hart QEMU-system M-mode backend and native logical adapter.
 
-Scope: one void/no-operand SYSTEM fragment, RV64I+Zicsr, bare addressing,
+Scope: one operand-free SYSTEM fragment in a checked entry, RV64I+Zicsr, bare addressing,
 M-mode ECALL return or WFI with MTIP already pending and global MIE clear.
 Not Linux user-mode, future-event liveness, or microarchitecture equivalence.
 """
@@ -189,7 +189,7 @@ def build(source,output,*,source_compiler='riscv64-linux-gnu-gcc',target_compile
     return {'backendPath':str(manifest),'backendIdentity':value['backendIdentity'],'semanticApproval':False}
 
 
-def build_program(*,backend_path,side,source,symbol,operation,output,optimization='-O0'):
+def build_program(*,backend_path,side,source,symbol,operation,output,optimization='-O0',observer_abi=None):
     value=validate_backend(backend_path);output=Path(output).resolve();source=Path(source).resolve()
     if side not in ('source','target') or operation not in ('ecall','wfi') or optimization not in ('-O0','-O2','-O3'):
         raise ValueError('SYSTEM_BUILD_PROFILE_INVALID')
@@ -203,7 +203,7 @@ def build_program(*,backend_path,side,source,symbol,operation,output,optimizatio
     else:
         mode=value.get('buildProfile',{}).get('relaxMode','assembler-norelax')
     record=compile_program(value,side=side,source=source,symbol=symbol,operation=operation,
-        output=output,optimization=optimization,relax_mode=mode)
+        output=output,optimization=optimization,relax_mode=mode,observer_abi=observer_abi)
     record['backendIdentity']=value['backendIdentity']
     if 'buildProfile' in value: record['buildProfileIdentity']=value['buildProfile']['profileIdentity']
     output.with_name(output.name+'.build.json').write_text(json.dumps(record,indent=2)+'\n')
@@ -218,13 +218,14 @@ def main():
     r=sub.add_parser('program')
     for key in ('backend','source','output'):r.add_argument('--'+key,required=True,type=Path)
     r.add_argument('--side',choices=('source','target'),required=True);r.add_argument('--symbol',required=True)
+    r.add_argument('--observer-abi',type=json.loads)
     r.add_argument('--operation',choices=('ecall','wfi'),required=True)
     a=p.parse_args()
     try:
         if a.action=='upgrade-backend':
             print(json.dumps(upgrade_backend(a.backend,a.output)));return 0
         result=build(a.qemu_source,a.output,source_compiler=a.source_compiler,target_compiler=a.target_compiler,jobs=a.jobs) if a.action=='backend' else build_program(
-            backend_path=a.backend,side=a.side,source=a.source,symbol=a.symbol,operation=a.operation,output=a.output)
+            backend_path=a.backend,side=a.side,source=a.source,symbol=a.symbol,operation=a.operation,output=a.output,observer_abi=a.observer_abi)
         print(json.dumps(result));return 0
     except (OSError,ValueError,subprocess.SubprocessError) as exc:
         print(json.dumps({'failureStage':'controlled_system_build','detail':str(exc),

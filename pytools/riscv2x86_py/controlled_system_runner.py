@@ -27,7 +27,7 @@ FIELDS={'schemaVersion','backendPath','approvalPath','environmentPath','sourcePa
 def observer_identity():
     return semantic_identity({'implementation':implementation_identity(),**{name:digest(Path(__file__).with_name(name).read_bytes())
         for name in ('controlled_system_runner.py','controlled_system_backend.py','controlled_system_scope.py',
-                     'controlled_system_contract.py','system_instruction_ingress.py','system_build_profile.py')}})
+                     'controlled_system_contract.py','system_instruction_ingress.py','system_build_profile.py','compiler_time_scope.py','automatic_batch_cli.py')}})
 
 
 def load_config(config):
@@ -164,7 +164,7 @@ def run(config,**kwargs):
         finding=approved_finding(config,artifact)
         from .controlled_system_scope import target_scope
         target_scope(config['targetPath'],config['scope']['functionSymbol'],
-            finding['approvalArtifact']['privilegedCallableIdentifier'],config['clang'],backend['implementationDirectory'])
+            finding['approvalArtifact']['privilegedCallableIdentifier'],config['clang'],backend['implementationDirectory'],config['scope'].get('observerABI'))
         binding=environment(config);actual=kwargs.get('target_environment')
         actual_id=actual.get('environmentId') if isinstance(actual,dict) else getattr(actual,'environment_id',None)
         if actual_id!=environment_id(binding):raise ValueError('SYSTEM_EXECUTION_ENVIRONMENT_MISMATCH')
@@ -187,7 +187,7 @@ def run(config,**kwargs):
                     source=(config['sourcePath'] if side=='source' else config['targetPath'])
                     output=retained/side/opt[1:]/'program.elf'
                     record=build_program(backend_path=config['backendPath'],side=side,source=source,
-                        symbol=config['scope']['functionSymbol'],operation=config['operation'],output=output,optimization=opt)
+                        symbol=config['scope']['functionSymbol'],operation=config['operation'],output=output,optimization=opt,observer_abi=config['scope'].get('observerABI'))
                     if opt=='-O0':
                         require_identical_rebuild(programs[side],record,
                             reason='SYSTEM_L0_INDEPENDENT_REBUILD_MISMATCH:'+side)

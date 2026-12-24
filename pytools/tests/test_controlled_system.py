@@ -48,16 +48,23 @@ def backend(tmp_path,monkeypatch):
 
 @pytest.mark.parametrize('operation',['ecall','wfi'])
 @pytest.mark.parametrize('optimization',['-O0','-O2','-O3'])
-def test_native_runtime_rebuilt_and_actual_target_executed(backend,tmp_path,operation,optimization):
+@pytest.mark.parametrize('typed', [False, True])
+def test_native_runtime_rebuilt_and_actual_target_executed(backend,tmp_path,operation,optimization,typed):
     from riscv2x86_py.controlled_system_runner import expected
     path,value=backend
     assert backend_module.validate_backend(path)==value
     source=tmp_path/'renamed.c'
     call='rv2x86_m_ecall_v1' if operation=='ecall' else 'rv2x86_m_wfi_pending_v1'
     source.write_text('void independent_name(void){'+call+'();}\n')
+    abi = None
+    if typed:
+        abi = dict(parameterTypes=['unsigned long', 'unsigned long', 'unsigned long *'],
+                   returnType='unsigned long', returnParameter=0)
+        source.write_text('typedef unsigned long U; U independent_name(U a,U b,U *p)'
+                          '{(void)a;(void)b;(void)p;'+call+'();return a;}')
     output=tmp_path/'native/program.elf'
     result=backend_module.build_program(backend_path=path,side='target',source=source,
-        symbol='independent_name',operation=operation,output=output,optimization=optimization)
+        symbol='independent_name',operation=operation,output=output,optimization=optimization,observer_abi=abi)
     actual=subprocess.run([str(output)],capture_output=True,text=True,check=False)
     assert actual.returncode==0 and actual.stderr==''
     assert json.loads(actual.stdout.removeprefix('RV2X86_SYSTEM:'))==expected(operation)

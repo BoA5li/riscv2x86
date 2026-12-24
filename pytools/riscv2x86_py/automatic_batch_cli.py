@@ -1910,6 +1910,9 @@ def prepare_automatic_inventory(
                         sys.executable,'-m','riscv2x86_py.controlled_system_backend','program',
                         '--backend',config['backendPath'],'--side',side,'--source',token,
                         '--symbol',config['scope']['functionSymbol'],'--operation',config['operation'],'--output','${OUTPUT}']}
+                if 'observerABI' in config['scope']:
+                    request[side+'Build']['command'].extend([
+                        '--observer-abi', json.dumps(config['scope']['observerABI'], sort_keys=True)])
             plan['sourceRunner']='custom';plan['targetRunner']='logical-csr-runtime'
             if system_l3:
                 from .l3_system_route import POLICY
