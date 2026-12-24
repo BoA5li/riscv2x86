@@ -952,7 +952,7 @@ def materialize_automatic_l2_authority(
         version = approval.get("artifactVersion") if isinstance(approval, Mapping) else ""
         if version=='phase6-csr-runtime-v1' and len(function_matches)==1:
             time_scope=function_matches[0].get('compilerTimeReturnScope')
-            if time_scope is not None:
+            if time_scope is not None and approval.get('proofPayload', {}).get('shellProof', {}).get('timeScopeIdentity'):
                 from .compiler_time_scope import validate_scope as validate_time_scope
                 validate_time_scope(time_scope,raw_fragment,finding.get('sourceDigest'))
                 approval['l2TimeReturnScope']=time_scope

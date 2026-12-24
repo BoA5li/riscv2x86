@@ -787,6 +787,21 @@ def entry_points_from_ast(root, source, *, project_contract=None,
         params = [child for child in node.get("inner", [])
                   if isinstance(child, Mapping) and child.get("kind") == "ParmVarDecl"]
         param_types = [str(child.get("type", {}).get("qualType", "")) for child in params]
+        source_digest = "sha256:" + sha256(source_bytes).hexdigest()
+        function_identity = value_flow_identity({
+            "schemaVersion": "riscv2x86.compiler-function-identity.v1",
+            "sourceDigest": source_digest, "name": name,
+            "sourceRange": list(_source_range(node) or (-1, -1)),
+            "type": qualified,
+            **({'projectBuildContractIdentity':project_contract['contractIdentity'],
+                'compilerDependencyIdentity':project_dependency_identity} if project_contract is not None else {}),
+        })
+        from .compiler_time_scope import time_return_scope
+        time_scope=time_return_scope(node,source_digest=source_digest,
+            function_identity=function_identity,source_range=_source_range,type_resolver=resolve_compiler_type)
+        if time_scope is not None:
+            return_type = time_scope['returnType']
+            param_types = list(time_scope['parameterTypes'])
         safe_scalar = (
             return_type != "void"
             and _INTEGER_TYPE.fullmatch(return_type)
@@ -810,15 +825,6 @@ def entry_points_from_ast(root, source, *, project_contract=None,
         )
         safe_void_call = return_type == "void" and not params
         if translation_only or owning_nodes is not None or safe_scalar or safe_memory_object or safe_void_call:
-            source_digest = "sha256:" + sha256(source_bytes).hexdigest()
-            function_identity = value_flow_identity({
-                "schemaVersion": "riscv2x86.compiler-function-identity.v1",
-                "sourceDigest": source_digest, "name": name,
-                "sourceRange": list(_source_range(node) or (-1, -1)),
-                "type": qualified,
-                **({'projectBuildContractIdentity':project_contract['contractIdentity'],
-                    'compilerDependencyIdentity':project_dependency_identity} if project_contract is not None else {}),
-            })
             function = {"compilerHarnessSignatureSupported": bool(safe_scalar or safe_memory_object or safe_void_call),
                         "name": name,
                         "functionId": function_identity,
@@ -836,9 +842,6 @@ def entry_points_from_ast(root, source, *, project_contract=None,
             sync_scope=instruction_sync_scope(node,source_digest=source_digest,
                 function_identity=function_identity,source_range=_source_range)
             if sync_scope is not None:function['compilerInstructionSyncScope']=sync_scope
-            from .compiler_time_scope import time_return_scope
-            time_scope=time_return_scope(node,source_digest=source_digest,
-                function_identity=function_identity,source_range=_source_range)
             if time_scope is not None:function['compilerTimeReturnScope']=time_scope
             function.update(_counter_return_semantics(node))
             from .compiler_continuation_sites import continuation_sites
@@ -1732,6 +1735,12 @@ def prepare_automatic_inventory(
                     "providers": l2_providers,
                 },
             }
+            if time_providers:
+                # The explicit manifest selects the L1 environment only.
+                from .l2_compiler_interface import descriptor as interface_descriptor
+                if len(explicit_l2_providers) != 1:
+                    raise ValueError('TIME_EXECUTION_ENVIRONMENT_AMBIGUOUS')
+                validators['L2'] = interface_descriptor()
             if "L2" in validators:
                 profile = "architectural"
                 plan["profile"] = profile

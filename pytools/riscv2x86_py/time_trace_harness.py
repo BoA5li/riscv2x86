@@ -44,7 +44,13 @@ def function_extent(data, symbol, machine):
     return matches[0]
 
 
-def probe_source(symbol, count):
+def probe_source(symbol, count, scope=None):
+    from .compiler_time_scope import observer_signature
+    result, params = observer_signature(scope)
+    if scope is not None and scope.get('functionSymbol') != symbol:
+        raise ValueError('TIME_SYMBOL_MISMATCH')
+    prototype = ', '.join(params) or 'void'
+    arguments = ', '.join('(' + t + ')0' for t in params)
     if re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*',symbol) is None:raise ValueError('TIME_SYMBOL_INVALID')
     return r'''#define _GNU_SOURCE
 #include <stdint.h>
@@ -56,18 +62,18 @@ int main(int argc, char **argv) {
  if(argc!=2)return 20;
  void *h=dlopen(argv[1],RTLD_NOW|RTLD_LOCAL);if(!h)return 21;
  void *entry=dlsym(h,"SYMBOL");if(!entry)return 22;
- uint64_t (*call)(void);memcpy(&call,&entry,sizeof(call));
+ RESULT (*call)(PROTOTYPE);memcpy(&call,&entry,sizeof(call));
  printf("site %" PRIxPTR "\n",(uintptr_t)entry);
  for(unsigned int i=0;i<COUNT;i++) {
-   uint64_t value=call();
+   uint64_t value=call(ARGUMENTS);
    if(printf("%u %016" PRIx64 "\n",i,value)<0)return 23;
  }
  return dlclose(h)!=0;
 }
-'''.replace('SYMBOL',symbol).replace('COUNT',str(count))
+'''.replace('RESULT',result).replace('PROTOTYPE',prototype).replace('ARGUMENTS',arguments).replace('COUNT',str(count)).replace('SYMBOL',symbol)
 
 
-def observe(*,side,program,symbol,values,compiler,runner,contract,timeout):
+def observe(*,side,program,symbol,values,compiler,runner,contract,timeout,scope=None):
     validate_time_contract(contract)
     if side not in {'source','target'}:raise ValueError('TIME_SIDE_INVALID')
     data=Path(program['path']).read_bytes()
@@ -81,7 +87,7 @@ def observe(*,side,program,symbol,values,compiler,runner,contract,timeout):
     elif runner:raise ValueError('TIME_TARGET_RUNNER_UNSUPPORTED')
     with tempfile.TemporaryDirectory(prefix='rv2x86-controlled-time-') as directory:
         root=Path(directory);source=root/'observer.c';binary=root/'observer';library=root/'program.so'
-        source.write_text(probe_source(symbol,len(values)));library.write_bytes(data)
+        source.write_text(probe_source(symbol,len(values),scope));library.write_bytes(data)
         command=[str(compiler),'-std=gnu11','-O0','-fno-lto','-Wall','-Wextra','-Werror',
                  str(source),'-ldl','-o',str(binary)]
         built=subprocess.run(command,capture_output=True,text=True,timeout=timeout,check=False)
