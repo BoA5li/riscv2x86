@@ -159,6 +159,10 @@ def produce_intents(source, report, manifest_path, *, replay=False):
             # precondition refusal so L2 requirements can still be classified.
             from .l3_intent_requirements import _unknown_profile
             profile = _unknown_profile(fid).to_dict()
+            from .l3_discovery import POLICY
+            if value['reviewBasis'] == POLICY and value['command'][1:3] == ['-m', 'riscv2x86_py.l3_discovery']:
+                from .l3_pending import pending_profile
+                profile = pending_profile(bound, artifact)
             decision = {'schemaVersion':'riscv2x86.l3-intent-disposition.v1',
                 'fragmentId':fid,'profileIdentity':profile['profileIdentity'],
                 'status':'prerequisites_missing','reasonCodes':['l3.intent.effect-relation-required']}

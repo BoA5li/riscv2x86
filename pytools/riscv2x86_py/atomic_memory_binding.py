@@ -114,10 +114,27 @@ def model_binding_reason(item, operands, atom, fragment_id):
     return ''
 
 
+def sequence_memory_matches(item, sequence):
+    """A sequence binds the object directly, without the single-AMO carrier schema."""
+    address = getattr(item, 'address', None)
+    return bool(address and address.memory_object_identity and
+                item.source_operand_index == sequence.memory_operand_index and
+                item.width_bits == sequence.memory_width_bits and
+                address.memory_object_identity == sequence.memory_object_identity and
+                address.byte_offset == 0 and address.provenance_known)
+
+
 def model_binding_diagnostics(fragment_id, model):
     operands=getattr(getattr(model,'operands',None),'operands',())
     atom=getattr(model,'atomic',None)
     if not getattr(atom,'present',False):return []
+    sequence = getattr(model, 'lrsc_sequence', None)
+    if sequence is not None:
+        memory = [x for x in operands if getattr(x.kind,'value','') == 'memory']
+        if len(memory) == 1 and sequence_memory_matches(memory[0], sequence):
+            return []
+        return [{'operandIndex':sequence.memory_operand_index,
+                 'reasonCode':'L2_LRSC_MEMORY_BINDING_MISMATCH'}]
     return [{'operandIndex':x.source_operand_index,'reasonCode':reason}
         for x in operands if getattr(x.kind,'value','')=='memory'
         for reason in [model_binding_reason(x,operands,atom,fragment_id)] if reason]

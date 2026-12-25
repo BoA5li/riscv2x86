@@ -80,7 +80,7 @@ def validate(finding):
 
 def materialize(finding,functions,producer_digest,*,failure_details=None):
     from .l2_authority import (L2AuthoritySidecar,L2AuthorityProducer,L2OperandAuthority,
-        L2MemoryObjectAuthority,L2_EXPRESSION_AUTHORITY_SIDECAR_SCHEMA)
+        L2MemoryObjectAuthority,L2_EXPRESSION_AUTHORITY_SIDECAR_SCHEMA,L2_AUTHORITY_SIDECAR_SCHEMA)
     from .automatic_l2_authority import _proof_effect_authority
     from .compiler_operand_type import compiler_operand_type_from_dict
     try:
@@ -90,15 +90,39 @@ def materialize(finding,functions,producer_digest,*,failure_details=None):
                  and fn.get('sourceDigest')==compiler['sourceDigest']]
         if len(matches)!=1:raise ValueError('L2_LRSC_COMPILER_FUNCTION_JOIN_REQUIRED')
         boundary=matches[0]['l2OperandBoundary'];parameters=boundary['parameterDeclarationIds']
-        operands=[];expression=candidate['expressionEvaluation'];raw=fragment['outputs']+fragment['inputs']
+        operands=[];raw=fragment['outputs']+fragment['inputs']
+        binding=finding['translationRuntimeFacts']['lrscSequenceEvidence']['binding']
+        obj=binding['memoryObjectBinding']
+        index=source.lrsc_sequence.memory_operand_index
+        if (len(raw)!=len(candidate['operandBindings']) or len(raw)!=len(candidate['operandCarriers'])
+                or not 0 <= index < len(raw) or binding['memoryOperandIndex']!=index
+                or binding['operandBindings']!=candidate['operandBindings']
+                or binding['compilerAuthorityIdentity']!=compiler['authorityIdentity']
+                or binding['compilerClosureIdentity']!=candidate['closureIdentity']):
+            raise ValueError('L2_LRSC_OPERAND_JOIN_INVALID')
         for i,(b,carrier,gnu) in enumerate(zip(candidate['operandBindings'],candidate['operandCarriers'],raw)):
             typ=compiler_operand_type_from_dict(compiler['compilerTypeBindings'][str(i)]['compilerType'])
             if not typ.side_effect_free or typ.qualifiers or typ.pointee_qualifiers:
                 raise ValueError('L2_LRSC_OPERAND_TYPE_DOMAIN_UNSUPPORTED')
             decl=b['declarationIdentity'];memory=i==source.lrsc_sequence.memory_operand_index
             access=b['access'];kwargs={}
-            if memory:
-                evaluated=expression['bindings'][i]
+            if b['operandIndex']!=i or carrier['operandIndex']!=i or b['complete'] is not True:
+                raise ValueError('L2_LRSC_OPERAND_ORDER_INVALID')
+            if memory and decl:
+                from .memory_address_projection import project_declared_local
+                projection=project_declared_local(candidate,b,compiler['compilerTypeBindings'][str(i)],
+                                                  obj,compiler['sourceDigest'])
+                if (projection!=binding['memoryAddressProjection'] or access!='read_write'
+                        or atom['address_operand_index']!=i or gnu['constraint']!='+A'
+                        or carrier['carrierKind']!='integer' or typ.width_bits!=atom['width_bits']
+                        or carrier['declarationIdentity']!=decl):
+                    raise ValueError('L2_LRSC_LOCAL_ADDRESS_MISMATCH')
+                name=boundary['declarations'][decl]['name']
+                kind='aggregate';signed='not_applicable';parameter=None
+            elif memory:
+                evaluated=candidate['expressionEvaluation']['bindings'][i]
+                if evaluated['role']!='memory_lvalue' or evaluated['access']!=access or access!='read_write':
+                    raise ValueError('L2_LRSC_EXPRESSION_MISMATCH')
                 kwargs={'expression_identity':evaluated['expressionIdentity'],
                     'evaluation_binding_identity':evaluated['bindingIdentity'],'operand_role':'memory_lvalue'}
                 name='memory_lvalue:'+str(i);kind='aggregate';signed='not_applicable';parameter=None
@@ -112,7 +136,6 @@ def materialize(finding,functions,producer_digest,*,failure_details=None):
                 'memory_object' if kind in {'aggregate','pointer'} else 'function_return' if decl==boundary.get('returnDeclarationId')
                 else 'function_argument' if parameter is not None else 'non_escaping',
                 b['valueNodeIdentity'],decl,parameter,gnu['constraint'],True,**kwargs))
-        binding=finding['translationRuntimeFacts']['lrscSequenceEvidence']['binding'];obj=binding['memoryObjectBinding']
         if obj['objectIdentity']!=atom['memory_object_identity']:
             raise ValueError('L2_LRSC_MEMORY_OBJECT_IDENTITY_MISMATCH')
         memory=L2MemoryObjectAuthority(obj['objectIdentity'],obj['bindingOrigin'],obj['objectSizeBytes'],
@@ -123,7 +146,8 @@ def materialize(finding,functions,producer_digest,*,failure_details=None):
         effects,relations,shell=joined
         return L2AuthoritySidecar(fragment['id'],L2AuthorityProducer('translation-proof-sidecar',
             'automatic-lrsc-sequence-authority','v1',producer_digest),shell,tuple(operands),(memory,),
-            effects,relations,(),(),True,schema_version=L2_EXPRESSION_AUTHORITY_SIDECAR_SCHEMA)
+            effects,relations,(),(),True,schema_version=(L2_EXPRESSION_AUTHORITY_SIDECAR_SCHEMA
+                if any(x.expression_identity for x in operands) else L2_AUTHORITY_SIDECAR_SCHEMA))
     except (ValueError,KeyError,TypeError,IndexError) as exc:
         if failure_details is not None:
             failure_details.append({'reasonCode':'L2_LRSC_AUTHORITY_MATERIALIZATION_REJECTED',

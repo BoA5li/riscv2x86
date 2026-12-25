@@ -98,12 +98,14 @@ def summarize_l3_case(evaluation: Mapping[str, object], fragments: Sequence[Mapp
     eligibility = Counter(x["eligibilityStatus"] for x in requirements)
     counts = Counter()
     properties, pending, incomplete = Counter(), Counter(), Counter()
+    blocked = Counter()
     if len({r["fragmentId"] for r in requirements}) != len(requirements):
         raise ValueError("l3.coverage.duplicate-requirement")
     for requirement in requirements:
         properties.update(p["propertyId"] for p in requirement["requiredProperties"])
         if requirement["eligibilityStatus"] == "inconclusive":
             incomplete.update(requirement["reasonCodes"])
+            blocked.update(p["propertyId"] for p in requirement["requiredProperties"])
         if requirement["eligibilityStatus"] != "eligible":
             continue
         fid = requirement["fragmentId"]
@@ -152,6 +154,7 @@ def summarize_l3_case(evaluation: Mapping[str, object], fragments: Sequence[Mapp
             "recognizedFragmentCount": len(identified),
             "classificationReasonCounts": dict(incomplete),
             "requiredPropertyCounts": dict(properties),
+            "prerequisiteBlockedPropertyCounts": dict(blocked),
             "uninvokedPropertyCounts": dict(pending),
             "unclassifiedWithoutRequirement": len(identified - {r["fragmentId"] for r in requirements}),
             "requirementManifestIdentity": (raw.get("manifestIdentity", "") if isinstance(raw, Mapping) else ""),
@@ -168,7 +171,7 @@ def merge_l3_coverage(cases: Sequence[Mapping[str, object]]) -> dict[str, object
     versions = set(); recognized = 0
     platform_adapters = 0
     totals = {k: Counter() for k in ("classificationReasonCounts", "requiredPropertyCounts",
-                                    "uninvokedPropertyCounts")}
+                                    "prerequisiteBlockedPropertyCounts", "uninvokedPropertyCounts")}
     absent = errors = 0
     for case in cases:
         value = case.get("l3Coverage", {})

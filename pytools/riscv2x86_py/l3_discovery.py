@@ -82,6 +82,11 @@ def produce(request):
         except (KeyError, TypeError, ValueError, IndexError, AttributeError, OSError) as exc:
             reason = 'l3.discovery.prerequisite:' + (str(exc) or type(exc).__name__)[:300]
             ob, props = None, []
+            # A later observer/boundary refusal must not erase source obligations.
+            from types import SimpleNamespace
+            from .l3_pending import pending_profile
+            pending = pending_profile(f, SimpleNamespace(**artifact), allow_relation=True)
+            props = pending['requiredProperties']
         classes = sorted({CLASSES[p['dimension']] for p in props})
         kind = ('unknown' if reason else 'none' if not classes else
                 classes[0] if len(classes) == 1 else 'composite')
