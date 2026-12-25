@@ -683,7 +683,10 @@ def _l2_coverage_diagnostics(result: Mapping[str, object], case_root: Path) -> d
         "fragmentCounts": {
             "planned": len(required_fragments & planned_fragments),
             "required": checks["requiredFragments"] if static else len(required_fragments),
-            **({"with_interface_result": checks["resultFragments"]} if static else {}),
+            **({"static_required": checks["requiredFragments"],
+                "with_interface_result": checks["resultFragments"],
+                "without_interface_result": checks["requiredFragments"] - checks["resultFragments"]}
+               if static else {"legacy_required": len(required_fragments)}),
             "with_dimension_result": len(required_fragments & {pair[0] for pair in result_required_pairs}),
         },
         "requiredDimensionCounts": {

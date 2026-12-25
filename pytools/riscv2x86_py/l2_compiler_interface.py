@@ -107,6 +107,44 @@ def enabled(request):
         "type") == VALIDATOR
 
 
+def _automatic_catalog(config):
+    """Discovery of a possible L1 observation is not a request to run it at L2."""
+    from .l2_validator_resolution import L2BindingKind, provider_from_dict
+    providers = config.get("providers")
+    if providers == []:
+        return True
+    if (not isinstance(providers, list)
+            or config.get("schemaVersion") != "riscv2x86.l2-requirement-driven-registry.v3"
+            or config.get("executionProfile") != "rv64gc-user-to-x86_64-user"
+            or config.get("providerSelectionUnit") != "fragment"
+            or config.get("semanticProfileSource") != "translated-report"):
+        return False
+    # Only unscoped built-ins from automatic_batch_cli may yield to static replay.
+    families = {
+        "operand": {"automatic-l2-operand-v2", "automatic-l2-composite-operand-v1"},
+        "effect": {"automatic-l2-scalar-effect-v2", "automatic-l2-control-flow-v1",
+                   "automatic-l2-asm-goto-continuation-v1", "automatic-l2-atomic-rmw-v1",
+                   "automatic-l2-memory-object-v1", "automatic-l2-fence-ordering-v1"},
+    }
+    seen = set()
+    for raw in providers:
+        if not isinstance(raw, dict):
+            return False
+        try:
+            provider = provider_from_dict(raw)
+        except (ValueError, TypeError, KeyError):
+            return False
+        name = provider.provider_id
+        if (provider.binding_kind is not L2BindingKind.AUTOMATIC or name in seen
+                or raw["fragmentIds"] or raw.get("semanticProfileIds")
+                or not any(name in ids and provider.validator_type == f"automatic-l2-{kind}-differential"
+                           and raw["configSchemaVersion"] == f"riscv2x86.auto-l2-{kind}-runner.v1"
+                           for kind, ids in families.items())):
+            return False
+        seen.add(name)
+    return True
+
+
 def resolve_automatic(request, report_path):
     """Resolve from translated semantic profiles, before any provider runs."""
     from dataclasses import replace
@@ -116,7 +154,7 @@ def resolve_automatic(request, report_path):
     if ("riscv2x86_py.automatic_translation_command" not in request.translation_command
             or request.translation_artifacts or request.validation_unit != "program"
             or current.get("type") != "requirement-driven"
-            or current.get("config", {}).get("providers") != []
+            or not _automatic_catalog(current.get("config", {}))
             or not report_path.is_file()):
         return request
     report = json.loads(report_path.read_bytes())
