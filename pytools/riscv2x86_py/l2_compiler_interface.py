@@ -60,6 +60,9 @@ _SYSTEM_FIELDS = ('operation', 'scope', 'clang', 'clangDigest', 'frontendDigest'
 
 
 def system_descriptor(config):
+    missing = [key for key in _SYSTEM_FIELDS if key not in config]
+    if missing:
+        raise ValueError('SYSTEM_INTERFACE_CONFIG_MISSING:' + ','.join(missing))
     result = descriptor()
     result['config']['systemInterface'] = {k: config[k] for k in _SYSTEM_FIELDS}
     return result

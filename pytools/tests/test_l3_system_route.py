@@ -5,13 +5,12 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
-from types import SimpleNamespace
 import pytest
 
 from riscv2x86_py import l3_system_route as route
 from riscv2x86_py import controlled_system_runner as system
 from riscv2x86_py.translation_validation import ValidationLevel
-from riscv2x86_py.l3_trace_support import identity
+from riscv2x86_py.l3_trace_support import digest, identity
 from tests.test_l3_production_acceptance import evaluated
 
 
@@ -40,10 +39,15 @@ def test_whole_entry_decoder_with_real_native_direct_call(tmp_path, monkeypatch,
                         {'approvalArtifact':{'privilegedCallableIdentifier':'adapter'}})
 
 
-def test_legacy_runner_cannot_silently_label_an_l1_execution_as_l3():
-    result = system.run({}, level=ValidationLevel.L3)
+@pytest.mark.parametrize('level', [ValidationLevel.L2, ValidationLevel.L3])
+def test_build_and_functional_runner_rejects_other_layers(level):
+    result = system.run({}, level=level)
     assert result.status.value == 'inconclusive'
-    assert 'SYSTEM_LEGACY_RUNNER_L3_POLICY_REQUIRED' in result.detail
+    detail = json.loads(result.detail)
+    assert detail['reasonCode'] == 'SYSTEM_BUILD_OR_FUNCTIONAL_LEVEL_REQUIRED'
+    assert detail['executions'] == {}
+    assert detail['executionDisposition'] == 'precondition_rejected'
+    assert detail['evidenceProductionDisposition'] == 'not_produced'
 
 
 def accepted_fixture(tmp_path, monkeypatch):
@@ -54,6 +58,12 @@ def accepted_fixture(tmp_path, monkeypatch):
         'digest':report[side+'ProgramArtifact']['artifact_digest'],
         'buildIdentity':report[side+'ProgramArtifact']['build_identity']} for side in ('source','target')}
     from riscv2x86_py.translation_validation import translation_artifact_from_dict
+    from riscv2x86_py import l2_compiler_interface as interface
+    attempt['translationArtifact'].update(
+        translation_plan_id='privileged-runtime.ecall-environment.v1',
+        semantic_class='system', target_route='phase6f_rendered',
+        l2_authority_complete=True, l2_authority_identity=identity('authority'),
+        shell_facts_identity=identity('shell'))
     artifact = translation_artifact_from_dict(attempt['translationArtifact'])
     from riscv2x86_py.translation_validation import program_artifact_from_dict
     from riscv2x86_py.l3_execution_context import L3ExecutionContext
@@ -62,7 +72,7 @@ def accepted_fixture(tmp_path, monkeypatch):
     binding = {'backendIdentity':identity('backend'), 'observerIdentity':identity('observer'),
                'qemuBinary':'/synthetic/qemu','qemuBinaryDigest':identity('qemu')}
     binding['environmentProfileIdentity'] = system.semantic_identity(binding)
-    config = {'operation':'ecall'}
+    config = {'operation':'ecall', 'scope':{'fragmentId':artifact.fragment_id}}
     executions = {}
     for side in ('source','target'):
         command = ([binding['qemuBinary'],'-machine','virt','-cpu',system.CPU_PROFILE,'-smp','1',
@@ -80,6 +90,29 @@ def accepted_fixture(tmp_path, monkeypatch):
         'nonce':{'programs':programs,'operation':'ecall','backendIdentity':binding['backendIdentity'],
                  'observerIdentity':binding['observerIdentity'],'runId':'synthetic-protocol-only'}}
     observation['evidenceIdentity'] = system.semantic_identity(observation)
+
+    # Bind independent prerequisites before sealing the L3 observation.
+    build = {k:observation[k] for k in ('schemaVersion','status','environment','environmentId')}
+    build.update(level='L0', builds=[])
+    functional = deepcopy(observation)
+    functional.pop('evidenceIdentity')
+    functional['nonce']['runId'] = 'synthetic-functional-only'
+    for layer, data in zip(layers[:2], (build, functional)):
+        data['evidenceIdentity'] = system.semantic_identity(data)
+        layer.update(detail=json.dumps(data), evidenceIdentity=data['evidenceIdentity'])
+
+    requirements = interface.requirements({'findings':[
+        {'fragment':{'id':artifact.fragment_id}, 'translationOutcome':'emitted'}]})
+    row, = requirements['requirements']
+    report['translationEvaluationLink']['l2Requirements'] = requirements
+    report['candidateManifestId'] = identity('candidate')
+    attempt.update(findingId=row['findingId'], attemptArtifactId=identity('attempt'))
+    shell = dict(schemaVersion=interface.RESULT, scope='compiler-and-c-interface',
+                 fragmentId=artifact.fragment_id, findingId=row['findingId'],
+                 requirementIdentity=row['requirementIdentity'], attemptId=attempt['attemptArtifactId'],
+                 candidateManifestId=report['candidateManifestId'], shellRelationIdentity=artifact.shell_facts_identity,
+                 status='verified', reasonCodes=[], checks=[dict(property='compiler_visibility', status='verified')])
+    layers[2].update(detail=json.dumps(shell), evidenceIdentity=interface.identity(shell))
     detail = route._seal({'schemaVersion':route.SCHEMA,'status':'verified','policy':route.POLICY,
         'implementationIdentity':route.implementation_identity(),
         'systemL3':True,'claimScope':'bounded-controlled-environment-intent',
@@ -92,7 +125,6 @@ def accepted_fixture(tmp_path, monkeypatch):
         'executionBindings':{side:context.request_binding(side) for side in ('source','target')},
         'prerequisites':{r['level']:r['evidenceIdentity'] for r in layers[:3]}})
     layers[-1].update(detail=json.dumps(detail), evidenceIdentity=detail['evidenceIdentity'])
-    layers[0]['detail'] = json.dumps({'schemaVersion':system.RESULT,'level':'L0','builds':[]})
     report['targetEnvironment'] = {'environmentId':detail['environmentId']}
     report['validationPlan'] = {'profile':'microarch','experimentContractId':route.POLICY['policyId']}
     monkeypatch.setattr(system,'load_config',lambda c:{'buildProfile':{}})
@@ -104,13 +136,6 @@ def accepted_fixture(tmp_path, monkeypatch):
     monkeypatch.setattr(route,'rebuild',lambda *a:calls.append('rebuilt'))
     monkeypatch.setattr(route,'mechanism',lambda *a:{'synthetic':'machine-fixture'})
     monkeypatch.setattr(route,'intent_evidence',lambda *a:deepcopy(detail['systemIntent']))
-    index = tmp_path/'index.json'
-    import riscv2x86_py.l2_evidence_reader as reader
-    import riscv2x86_py.l2_provider_artifacts as providers
-    monkeypatch.setattr(reader,'read_l2_fragment_results',lambda r:[('attempt',SimpleNamespace(
-        provider_evidence_index={'artifactPath':str(index)}))])
-    monkeypatch.setattr(providers,'read_provider_evidence',lambda *a,**k:[{'providerDefinition':{
-        'validatorType':'controlled-system-validation','config':config}}])
     return report, calls
 
 
@@ -124,7 +149,7 @@ def test_explicit_policy_audit_replays_before_acceptance(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize('mutation',['no-l3','extra-attempt','wrong-policy','missing-l2',
     'stale-program','wrong-machine','boolean-state','boolean-return','duplicate-state-key',
-    'wrong-operation','wrong-environment','wrong-prerequisite'])
+    'wrong-operation','wrong-environment','wrong-prerequisite','missing-functional','dynamic-interface'])
 def test_rehashed_records_cannot_erase_obligations(tmp_path, monkeypatch, mutation):
     report, _ = accepted_fixture(tmp_path,monkeypatch)
     layers = report['attempts'][0]['validation']['layers']
@@ -133,6 +158,11 @@ def test_rehashed_records_cannot_erase_obligations(tmp_path, monkeypatch, mutati
     elif mutation=='extra-attempt': report['attempts'].append(deepcopy(report['attempts'][0]))
     elif mutation=='wrong-policy': detail['policy']['excluded']=[]
     elif mutation=='missing-l2': layers[2]['status']='not_run'
+    elif mutation=='missing-functional':
+        layers[1].pop('detail')
+    elif mutation=='dynamic-interface':
+        layers[2].update(detail=layers[1]['detail'], evidenceIdentity=layers[1]['evidenceIdentity'])
+        detail['prerequisites']['L2'] = layers[2]['evidenceIdentity']
     elif mutation=='stale-program': Path(detail['programs']['source']['path']).write_bytes(b'changed')
     elif mutation=='wrong-machine': detail['machineMechanism']['synthetic']='changed'
     elif mutation=='boolean-state':
@@ -214,7 +244,12 @@ def test_automatic_inventory_selects_explicit_system_policy_only_when_requested(
     from riscv2x86_py import automatic_batch_cli as auto
     source = tmp_path/'input.c'; source.write_text('void entry(void){__asm__ volatile("ecall" ::: "memory");}')
     frontend = tmp_path/'frontend'; frontend.write_text('fixture'); frontend.chmod(0o755)
-    config = {'backendPath':'explicit-backend','scope':{'functionSymbol':'entry'},'operation':'ecall'}
+    clang = tmp_path/'clang'
+    clang.write_text('compiler fixture')
+    clang.chmod(0o755)
+    static = {'scope':{'functionSymbol':'entry','fragmentId':'fragment'},'operation':'ecall',
+              'clang':str(clang),'clangDigest':digest(clang),'frontendDigest':digest(frontend)}
+    config = dict(static, backendPath='explicit-backend')
     provider = {'providerId':'fixture-system','supportedDimensions':[d.value for d in system.DIMENSIONS],
         'supportedPatterns':['privileged_write'],'requiredCapabilities':['privileged_state_observation','shell_observation'],
         'executionProfiles':[system.EXECUTION_PROFILE],'bindingKind':'explicit','validatorType':'controlled-system-validation',
@@ -227,6 +262,7 @@ def test_automatic_inventory_selects_explicit_system_policy_only_when_requested(
     auto.prepare_automatic_inventory(source,directory,frontend=frontend,system_l3=enabled)
     payload = json.loads((directory/'cases/input/riscv2x86-evaluation.json').read_text())
     validators = payload['request']['runtimeRegistryTemplate']['validators']
+    assert validators['L2']['config']['systemInterface'] == static
     plan = json.loads((directory/'cases/input/validation-plan.json').read_text())
     if enabled:
         assert validators['L3']['type']=='controlled-system-l3'
@@ -242,3 +278,13 @@ def test_system_l3_flag_without_environment_provider_rejects(tmp_path, monkeypat
     monkeypatch.setattr(auto,'inspect_entry_points',lambda *a:(False,[]))
     with pytest.raises(ValueError,match='SYSTEM_L3_EXPLICIT_SYSTEM_PROVIDER_REQUIRED'):
         auto.prepare_automatic_inventory(source,tmp_path/'inventory',frontend=front,system_l3=True)
+
+
+@pytest.mark.parametrize('field', ['operation', 'scope', 'clang', 'clangDigest', 'frontendDigest'])
+def test_static_system_descriptor_rejects_incomplete_binding(field):
+    from riscv2x86_py.l2_compiler_interface import system_descriptor
+    config = dict(operation='ecall', scope={'fragmentId':'fragment'}, clang='/fixture/clang',
+                  clangDigest=identity('compiler'), frontendDigest=identity('frontend'))
+    del config[field]
+    with pytest.raises(ValueError, match='^SYSTEM_INTERFACE_CONFIG_MISSING:' + field + '$'):
+        system_descriptor(config)
