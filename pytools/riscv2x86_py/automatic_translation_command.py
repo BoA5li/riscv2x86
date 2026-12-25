@@ -308,6 +308,7 @@ def prepare_l2_authority(translated, compiler_functions, frontend, *, closed_pro
 def main() -> int:
     parser = argparse.ArgumentParser("riscv2x86-automatic-translation")
     parser.add_argument("--frontend", required=True)
+    parser.add_argument("--discover-l3", action="store_true")
     parser.add_argument("--immutable-driver")
     parser.add_argument("--closed-program", action="store_true")
     parser.add_argument("--inspection-sysroot")
@@ -338,7 +339,7 @@ def main() -> int:
 
     if any(Path(str(report) + suffix).exists() for suffix in (
             "", ".attempts.json", ".requirement-staging.json", ".requirement-failure.json",
-            ".l2-requirements.json", ".l3-requirements.json", ".l3-intent-production.json", ".preflight.json",
+            ".l2-requirements.json", ".l3-requirements.json", ".l3-intent-production.json", ".l3-discovery.json", ".preflight.json",
             ".pipeline-failure.json", ".backend-failure.json")):
         if Path(str(report) + ".preflight.json").exists():
             print("Preflight artifact already exists; use a fresh work directory", file=sys.stderr)
@@ -646,6 +647,14 @@ def main() -> int:
             elif any(f.get("l3IntentProfile") is not None or f.get("l3IntentReceipt") is not None
                      for f in translated.get("findings", [])):
                 raise ValueError("l3.intent.explicit-producer-not-selected")
+            elif ((args.closed_program or args.discover_l3) and not args.immutable_driver
+                  and not args.csr_environment_contract and not args.privileged_environment_sidecar
+                  and not args.instruction_stream_sync_registry):
+                from .l3_discovery import discover
+                discovered = discover(args.source, report, translated)
+                if discovered is not translated:
+                    atomic_json(report, discovered)
+                    translated = discovered
             failure_stage = "requirement_classification"
             manifest = classify_l2_requirements(translated)
             atomic_json(str(report) + ".l2-requirements.json", manifest)

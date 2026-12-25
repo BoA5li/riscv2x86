@@ -1811,6 +1811,11 @@ def prepare_automatic_inventory(
                 and project_contract is None and "L3" not in validators
                 and not allow_functional_fallbacks):
             translation.extend(["--closed-program", "--inspection-sysroot", _sysroot()])
+        if (mode == "main" and not inspection_error and project_contract is None
+                and not allow_functional_fallbacks and "L3" not in validators
+                and "--l3-intent-producer" not in translation and "--closed-program" not in translation
+                and not explicit_l2_providers and not experiment_environment):
+            translation.append("--discover-l3")
         _write_json(case_dir / "validation-plan.json", plan)
         request = {"schemaVersion": "riscv2x86.evaluation-request.v2",
                    "sourceRoot": str(source_root), "sourceRelativePath": relative,

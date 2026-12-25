@@ -97,7 +97,13 @@ def summarize_l3_case(evaluation: Mapping[str, object], fragments: Sequence[Mapp
                     missing[reason] += 1
     eligibility = Counter(x["eligibilityStatus"] for x in requirements)
     counts = Counter()
+    properties, pending, incomplete = Counter(), Counter(), Counter()
+    if len({r["fragmentId"] for r in requirements}) != len(requirements):
+        raise ValueError("l3.coverage.duplicate-requirement")
     for requirement in requirements:
+        properties.update(p["propertyId"] for p in requirement["requiredProperties"])
+        if requirement["eligibilityStatus"] == "inconclusive":
+            incomplete.update(requirement["reasonCodes"])
         if requirement["eligibilityStatus"] != "eligible":
             continue
         fid = requirement["fragmentId"]
@@ -119,6 +125,7 @@ def summarize_l3_case(evaluation: Mapping[str, object], fragments: Sequence[Mapp
             counts["attempted"] += 1
         else:
             counts["notRun"] += 1
+            pending.update(p["propertyId"] for p in requirement["requiredProperties"])
         if result is None or result["requirementIdentity"] != requirement["requirementIdentity"]:
             if attempted:
                 counts["inconclusive"] += 1
@@ -143,6 +150,10 @@ def summarize_l3_case(evaluation: Mapping[str, object], fragments: Sequence[Mapp
     counts["eligibility"] = eligibility["eligible"]
     return {**({"boundedSystemEvidence": bounded} if bounded else {}),
             "recognizedFragmentCount": len(identified),
+            "classificationReasonCounts": dict(incomplete),
+            "requiredPropertyCounts": dict(properties),
+            "uninvokedPropertyCounts": dict(pending),
+            "unclassifiedWithoutRequirement": len(identified - {r["fragmentId"] for r in requirements}),
             "requirementManifestIdentity": (raw.get("manifestIdentity", "") if isinstance(raw, Mapping) else ""),
             "eligibilityCounts": dict(sorted(eligibility.items())),
             "counts": {key: counts[key] for key in DEFINITIONS},
@@ -156,17 +167,26 @@ def merge_l3_coverage(cases: Sequence[Mapping[str, object]]) -> dict[str, object
     counts = Counter(); eligibility = Counter(); kinds = Counter(); missing = Counter()
     versions = set(); recognized = 0
     platform_adapters = 0
+    totals = {k: Counter() for k in ("classificationReasonCounts", "requiredPropertyCounts",
+                                    "uninvokedPropertyCounts")}
+    absent = errors = 0
     for case in cases:
         value = case.get("l3Coverage", {})
         if not isinstance(value, Mapping):
             continue
+        for key, total in totals.items():
+            total.update(value.get(key, {}))
+        absent += value.get("unclassifiedWithoutRequirement", 0)
+        errors += int("error" in value)
         recognized += int(value.get("recognizedFragmentCount", 0))
         counts.update(value.get("counts", {})); eligibility.update(value.get("eligibilityCounts", {}))
         kinds.update(value.get("providerInvocationCounts", {}))
         missing.update(value.get("missingCapabilityCounts", {}))
         versions.update(value.get("contractSchemaVersions", []))
         platform_adapters += int(value.get("platformAdapterInvocationCount", 0))
-    return {"recognizedFragmentCount": recognized,
+    return {"recognizedFragmentCount": recognized, "unclassifiedWithoutRequirement": absent,
+            "coverageErrorCases": errors,
+            **{key: dict(sorted(total.items())) for key,total in totals.items()},
             "eligibilityCounts": dict(sorted(eligibility.items())),
             "counts": {key: counts[key] for key in DEFINITIONS},
             "providerInvocationCounts": dict(sorted(kinds.items())),

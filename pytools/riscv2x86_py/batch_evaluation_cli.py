@@ -386,13 +386,18 @@ def _run_case(case: Mapping[str, object], output: Path) -> dict[str, object]:
             program_levels["L3"] = "inconclusive"
         if l3_fragments and len(sidecars) != 1:
             program_levels["L3"] = "inconclusive"
-        if len(sidecars) == 1:
+        # A requirement plan without any L3 invocation is not an executed group.
+        if len(sidecars) == 1 and (l3_fragments or program_levels["L3"] != "not_run"):
             from .l3_intent_requirements import parse_l3_requirement_manifest
             from .l3_evidence_closure import close_program, validate_fragment_against_requirement, aggregate_statuses
             manifest = parse_l3_requirement_manifest(json.loads(sidecars[0].read_text(encoding="utf-8")))
             authority = {x["fragmentId"]: x for x in manifest.requirements}
             checked = []
             l3_group_statuses = []
+            if (len(authority) != len(manifest.requirements) or
+                    (l3_fragments and any(r["eligibilityStatus"] not in {"eligible", "not_applicable"}
+                                          for r in manifest.requirements))):
+                l3_group_statuses.append("inconclusive")
             for member in l3_fragments:
                 try:
                     checked.append(dict(validate_fragment_against_requirement(
