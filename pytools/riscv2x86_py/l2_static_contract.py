@@ -107,6 +107,17 @@ def export(source, target, renderer, approval, fragment):
         from dataclasses import asdict
         from .local_gpr import mapping
         body["localRegister"] = mapping(asdict(fragment), body, approval)
+    # A separate AMO address register is a semantic address and a GNU input.
+    # Archive the compiler/decoder join, never infer this from a pointer spelling.
+    atom = getattr(source, "atomic", None)
+    if getattr(atom, "present", False) and any(r["access"] == "address" for r in rows):
+        from .atomic_memory_binding import model_binding_reason
+        for item in source.operands.operands:
+            link = getattr(getattr(item, "address", None), "memory_access_binding", None)
+            if link is not None and link["memoryOperandIndex"] != link["addressOperandIndex"]:
+                require("atomicAddressBinding" not in body and not model_binding_reason(
+                    item, source.operands.operands, atom, fragment.id), "atomic-address-binding")
+                body["atomicAddressBinding"] = link
     frame = getattr(target, "virtual_private_frame_constraint", None)
     if frame is not None:
         from .l2_private_frame import capture
@@ -291,6 +302,33 @@ def _compiler_bindings(fragment, digest):
     return candidate["operandBindings"]
 
 
+def _atomic_input(fragment, contract, approval, digest, bindings, source):
+    from .atomic_memory_binding import validate_binding
+    from .l2_atomic_authority import validate_atomic_proof_facts
+    require(approval.get("l2PatternKind") == "atomic", "atomic-pattern")
+    link = validate_binding(contract.get("atomicAddressBinding"))
+    atom, _ = validate_atomic_proof_facts(approval["l2AtomicProofFacts"], approval, fragment["id"])
+    i, m = link["addressOperandIndex"], link["memoryOperandIndex"]
+    authority = fragment["compilerFragmentAuthority"]
+    require(digest and link["sourceDigest"] == digest and link["fragmentId"] == fragment["id"]
+            and link["compilerAuthorityIdentity"] == authority["authorityIdentity"]
+            and link["authorityIdentity"] == atom["authority_identity"]
+            and link["memoryObjectIdentity"] == atom["memory_object_identity"]
+            and i == atom["address_operand_index"] and m < len(fragment["outputs"]) <= i < len(bindings)
+            and source[i]["access"] == "address" and source[m]["access"] == "read_write"
+            and source[m]["width"] == link["widthBits"] == atom["width_bits"]
+            and bindings[i]["valueNodeIdentity"] == link["addressValueNodeIdentity"]
+            and bindings[m]["valueNodeIdentity"] == link["memoryAddressValueNodeIdentity"],
+            "atomic-address-binding")
+    require(authority["candidate"]["operandCarriers"][i]["carrierKind"] == "pointer"
+            and bindings[i]["access"] == "input" and bindings[m]["access"] == "read_write",
+            "atomic-carrier")
+    ev = authority["candidate"]["expressionEvaluation"]["bindings"][m]
+    require(ev["role"] == "memory_lvalue" and ev["bindingIdentity"] == link["evaluationBindingIdentity"]
+            and ev["expressionIdentity"] == link["memoryExpressionIdentity"], "atomic-expression")
+    return i
+
+
 def check_operands(fragment, contract, bindings=None, *, approval=None, replacement=None, digest=None):
     from . import rvc_interface
     if digest is not None:
@@ -323,6 +361,11 @@ def check_operands(fragment, contract, bindings=None, *, approval=None, replacem
                 and sorted(contract["gnuInputs"]) == list(range(len(outputs), count))
                 and len(target) == count, "renderer-operand-coverage")
     require(len(bindings) == count and contract["complete"] is True, "operand-incomplete")
+    atomic_input = None
+    if "atomicAddressBinding" in contract or (
+            (approval or {}).get("l2PatternKind") == "atomic"
+            and any(row["access"] == "address" for row in source.values())):
+        atomic_input = _atomic_input(fragment, contract, approval or {}, digest, bindings, source)
     for i, (operand, relation, binding) in enumerate(zip(operands, relations["operands"], bindings)):
         op = source[i]
         require(binding["complete"] is True and type(binding["operandIndex"]) is int
@@ -334,7 +377,8 @@ def check_operands(fragment, contract, bindings=None, *, approval=None, replacem
                 and isinstance(op.get("expression"), str)
                 and operand["exprText"].strip() == op["expression"].strip(),
                 "expression-text-mismatch")
-        require(binding["access"] == relation["access"] == op["access"]
+        gnu_access = "input" if i == atomic_input else op["access"]
+        require(binding["access"] == relation["access"] == gnu_access
                 and relation["earlyClobber"] == op["early"]
                 and relation["matchingOutput"] == op["tie"], "operand-relation")
         if operand.get("compilerType"):
@@ -349,7 +393,7 @@ def check_operands(fragment, contract, bindings=None, *, approval=None, replacem
                 "operand-type")
         if target:
             dest = target[i]
-            require(dest["classes"] and dest["access"] == op["access"]
+            require(dest["classes"] and dest["access"] == gnu_access
                     and dest["width"] in (None, width)
                     and dest["sign"] in (None, "signless", sign)
                     and (not op["early"] or dest["early"] is True)

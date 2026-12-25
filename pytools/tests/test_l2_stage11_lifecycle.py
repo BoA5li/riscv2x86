@@ -1,3 +1,4 @@
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -24,7 +25,10 @@ def test_backend_lifecycle_never_publishes_partial_requirement_bundle(tmp_path, 
         if "-print-sysroot" in argv:
             return subprocess.CompletedProcess(argv, 0, "/test/sysroot", "")
         if "--analysis-only" in argv:
-            (tmp_path / "raw_report.json").write_text("{}")
+            (tmp_path / "raw_report.json").write_text(json.dumps({
+                "frontendAnalysis": {"schemaVersion": "riscv2x86.frontend-analysis.v1",
+                                     "status": "complete", "clangExitCode": 0},
+                "findings": []}))
             return subprocess.CompletedProcess(argv, 0, "", "")
         save_report([finding], str(report))
         save_translation_attempt_archive((terminal_attempt_from_finding(finding, 0),),
@@ -32,9 +36,9 @@ def test_backend_lifecycle_never_publishes_partial_requirement_bundle(tmp_path, 
         if fault == "malformed_report": report.write_text("{")
         return subprocess.CompletedProcess(argv, -11 if fault == "crash" else 0, "", "")
     monkeypatch.setattr(command.subprocess, "run", run)
-    monkeypatch.setattr(command, "inspect_entry_points", lambda _: (False, ()))
-    monkeypatch.setattr(command, "_inject_compiler_fragment_authority", lambda *a: None)
-    monkeypatch.setattr(command, "materialize_automatic_l2_authority", lambda *a: 0)
+    monkeypatch.setattr(command, "inspect_entry_points", lambda *a, **kw: (False, ()))
+    monkeypatch.setattr(command, "_inject_compiler_fragment_authority", lambda *a, **kw: None)
+    monkeypatch.setattr(command, "materialize_automatic_l2_authority", lambda *a, **kw: 0)
     if fault == "classification_failure":
         def fail(*a): raise ValueError("classifier rejected semantic authority")
         monkeypatch.setattr(command, "classify_l2_requirements", fail)

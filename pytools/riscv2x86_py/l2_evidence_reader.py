@@ -153,3 +153,20 @@ def read_static_l2_requirements(evaluation):
             or not all(isinstance(row, Mapping) for row in manifest['requirements'])):
         raise ValueError('L2_REQUIREMENT_MANIFEST_INVALID')
     return manifest['requirements']
+
+
+def read_static_l2_checks(evaluation):
+    """Audit static evidence without manufacturing legacy execution records.
+
+    The caller must authenticate the enclosing evaluation first. Missing checks
+    remain not_run. An invalid or unaccounted-for result is never a pass.
+    """
+    from .l2_compiler_interface import audit_checks
+    requirements = read_static_l2_requirements(evaluation)
+    counts = audit_checks(evaluation, requirements)
+    actual = sum(1 for attempt in evaluation['attempts']
+                 for layer in (attempt.get('validation') or {}).get('layers', [])
+                 if layer.get('level') == 'L2' and layer.get('status') != 'not_run')
+    if counts['invalid'] or actual != counts['resultFragments']:
+        raise ValueError('L2_STATIC_EVIDENCE_INVALID')
+    return counts

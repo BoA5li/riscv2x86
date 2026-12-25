@@ -94,7 +94,7 @@ def _setup(tmp_path, count=3):
         archived.append(terminal_attempt_from_finding(finding, index))
     save_translation_attempt_archive(tuple(archived), str(path) + ".attempts.json")
     write_requirement_staging(path, returncode=1)
-    request = SimpleNamespace(translated_report=path.name, attempt_archive=path.name+".attempts.json",
+    request = SimpleNamespace(runtime_registry_template={"validators": {}}, translated_report=path.name, attempt_archive=path.name+".attempts.json",
                               source_relative_path="case.c")
     return request, manifest["requirements"]
 

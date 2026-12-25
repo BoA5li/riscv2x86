@@ -344,6 +344,12 @@ class StaticInterfaceTests(unittest.TestCase):
                              attemptArtifactId="attempt", validation=dict(layers=[layer]))])
                 rows = interface.requirements(report)["requirements"]
                 self.assertEqual(interface.audit_checks(batch,rows)["verified"],2)
+                from riscv2x86_py.l2_evidence_reader import read_static_l2_checks
+                batch["translationEvaluationLink"] = {"l2Requirements": interface.requirements(report)}
+                self.assertEqual(read_static_l2_checks(batch)["verified"], 2)
+                layer["evidenceIdentity"] = "invalid"
+                with self.assertRaisesRegex(ValueError, "L2_STATIC_EVIDENCE_INVALID"):
+                    read_static_l2_checks(batch)
                 staged.write_text(source)
                 invalid = validate(level=interface.ValidationLevel.L2, translation_artifact=artifact)
                 self.assertEqual(invalid.status.value,"inconclusive")

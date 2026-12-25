@@ -84,6 +84,44 @@ def _objects(value):
         yield from _objects(decoded)
 
 
+def _static(output, batch, fragments, *, continuation=False):
+    from riscv2x86_py.l2_evidence_reader import read_static_l2_checks, read_static_l2_requirements
+    case, = batch["cases"]
+    evaluation = load_case_evaluation_result(output, case)
+    counts = read_static_l2_checks(evaluation)
+    assert counts["requiredFragments"] == counts["resultFragments"] == fragments
+    expected = {"operand_interface", "compiler_visibility"}
+    if continuation:
+        expected.add("c_continuation")
+    rows = read_static_l2_requirements(evaluation)
+    assert all(set(r["requiredChecks"]) == expected and r["contractIdentity"] for r in rows)
+    assert counts["required"] == counts["verified"] == len(expected) * fragments
+    assert all(case["programValidationLevels"][k] == "verified" for k in ("L0", "L1", "L2"))
+    coverage = case["l2CoverageDiagnostics"]
+    assert not coverage["fragmentCounts"]["with_dimension_result"]
+    assert not any(coverage["providerInvocationCounts"].values())
+    assert not list(output.glob("cases/*/work/replay/*-l2-resolved-plan.json"))
+
+
+def _explicit_mechanism(tmp_path, source, frontend):
+    """Exercise the original observation assertions in an independent explicit run."""
+    from riscv2x86_py.automatic_batch_cli import prepare_automatic_inventory
+    from riscv2x86_py.batch_evaluation_cli import BATCH_DESCRIPTOR_NAME, run_batch_evaluation
+    inventory = tmp_path / "mechanism-inventory"
+    output = tmp_path / "mechanism-results"
+    prepare_automatic_inventory(source, inventory, frontend=frontend, timeout=120)
+    path, = (inventory / "cases").rglob(BATCH_DESCRIPTOR_NAME)
+    descriptor = json.loads(path.read_text())
+    providers = descriptor["request"]["runtimeRegistryTemplate"]["validators"]["L2"]["config"]["providers"]
+    assert providers and all(p["bindingKind"] == "automatic" for p in providers)
+    for provider in providers:
+        provider["bindingKind"] = "explicit"
+    path.write_text(json.dumps(descriptor))
+    batch = run_batch_evaluation(inventory / "cases", output, jobs=1)
+    assert batch["statusCounts"] == {"verified": 1}, _case_failure_details(output)
+    return output, batch
+
+
 @pytest.mark.parametrize("route", ["scalar", "fence"])
 def test_real_production_chain_closes_required_dimensions(tmp_path, route):
     frontend = _tools()
@@ -107,6 +145,13 @@ def test_real_production_chain_closes_required_dimensions(tmp_path, route):
     assert approval["l2EffectProofFacts"]["complete"] is True
     assert approval["l2AuthoritySidecar"]["complete"] is True
     assert Path(str(report_path) + ".requirement-staging.json").is_file()
+    if route == "scalar":
+        _static(output, batch, 1)
+        output, batch = _explicit_mechanism(tmp_path, source, frontend)
+        report_path, = output.glob("cases/*/work/translation-work/translated_report.json")
+        report = json.loads(report_path.read_text())
+        finding, = report["findings"]
+        approval = finding["approvalArtifact"]
     assert list(output.glob("cases/*/work/replay/*-l2-resolved-plan.json")), "resolver plan missing"
     if route == "scalar":
         # The report preserves the closed provenance as compilerCandidateIdentity.
@@ -178,6 +223,8 @@ def test_real_downstream_fragment_program_observation(tmp_path, cc_members):
     assert completed.returncode == 0, completed.stdout + completed.stderr
     batch = json.loads((output / 'batch-evaluation.json').read_text())
     assert batch['statusCounts'] == {'verified': 1}
+    _static(output, batch, 2)
+    output, batch = _explicit_mechanism(tmp_path, source, frontend)
     observations = list(output.glob('cases/*/work/**/operand-observation.json'))
     assert len(observations) >= 2
     observed = [json.loads(p.read_text()) for p in observations]
@@ -205,6 +252,8 @@ def test_real_asm_goto_observes_actual_continuations(tmp_path,taken_return):
     assert batch['statusCounts']=={'verified':1}, _case_failure_details(output)
     assert batch['programValidationCounts']['L0']=={'verified':1}
     assert batch['programValidationCounts']['L1']=={'verified':1}
+    _static(output, batch, 1, continuation=True)
+    output, batch = _explicit_mechanism(tmp_path, source, frontend)
     case,=batch['cases']; evaluation=load_case_evaluation_result(output,case)
     results=read_l2_fragment_results(evaluation)
     assert len(results)==1
@@ -251,6 +300,15 @@ def test_real_atomic_expression_chain_closes_all_dimensions(tmp_path,opcode,widt
     assert completed.returncode==0,completed.stdout+completed.stderr+_case_failure_details(output)
     batch=json.loads((output/'batch-evaluation.json').read_text())
     assert batch['statusCounts']=={'verified':1},_case_failure_details(output)
+    _static(output, batch, 1)
+    static_report, = output.glob("cases/*/work/translation-work/translated_report.json")
+    static_finding = json.loads(static_report.read_text())["findings"][0]
+    approved = static_finding["approvalArtifact"]
+    if not memory_only:
+        link = approved["compilerInterfaceContract"]["atomicAddressBinding"]
+        assert link == static_finding["translationRuntimeFacts"]["atomicMemoryObjects"]["1"]["memoryAccessBinding"]
+        assert (link["memoryOperandIndex"], link["addressOperandIndex"], link["widthBits"]) == (1, 3, width)
+    output, batch = _explicit_mechanism(tmp_path, source, frontend)
     case,=batch['cases']
     evaluation=load_case_evaluation_result(output,case)
     fragments=read_l2_fragment_results(evaluation)

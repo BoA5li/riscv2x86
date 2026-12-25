@@ -12,6 +12,13 @@ from riscv2x86_py.automatic_l2_authority import _asm_goto_authority
 
 def finding():
     fragment=asdict(_fragment()); fragment['enclosingFunction']='probe'
+    fragment['inputs'][0].update(exprText='x', compilerType={
+        'schemaVersion': 'riscv2x86.clang-operand-type.v1', 'canonicalType': 'unsigned long',
+        'widthBits': 64, 'alignmentBytes': 8, 'isInteger': True, 'isPointer': False,
+        'isSigned': False, 'pointeeType': '', 'pointeeWidthBits': 0,
+        'pointeeAlignmentBytes': 0, 'pointeeIsInteger': False, 'sideEffectFree': True,
+        'modifiableLvalue': False, 'qualifiers': '', 'pointeeQualifiers': '',
+        'expressionRepeatable': True})
     model=_model()
     proof='sha256:'+'2'*64; renderer='sha256:'+'3'*64
     approval={'proofStatus':'approved','proofIdentity':proof,'planId':'plan','constraintsId':'constraints',
