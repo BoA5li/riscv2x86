@@ -184,10 +184,12 @@ def test_control_entry_selection_does_not_use_unrelated_function_count(tmp_path,
     monkeypatch.setattr(automatic_batch_cli,'inspect_entry_points',lambda *a,**kw:(False,[fn,other]))
     monkeypatch.setattr(approved_replacement,'approved_replacement',lambda f:'Y')
     src=tmp_path/'source';target=tmp_path/'target';src.write_text('aXz');target.write_text('aYz')
-    assert module.bound_inputs(src,target,'report',f,'clang')[-1]==fn
+    report = tmp_path / 'report.json'
+    report.write_text(json.dumps({'findings': [f]}), encoding='utf-8')
+    assert module.bound_inputs(src,target,report,f,'clang')[-1]==fn
     monkeypatch.setattr(automatic_batch_cli,'inspect_entry_points',lambda *a,**kw:(False,[fn,fn,other]))
     with pytest.raises(ValueError,match='COMPILER_FACT_REBUILD_MISMATCH'):
-        module.bound_inputs(src,target,'report',f,'clang')
+        module.bound_inputs(src,target,report,f,'clang')
 
 
 def test_unrelated_native_function_keeps_marked_control_region_bytes(tmp_path):

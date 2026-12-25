@@ -1,11 +1,13 @@
-import ctypes, pytest
+import subprocess
+import pytest
+from riscv2x86_py.lrsc_sequence import candidate, SequenceError
 from riscv2x86_py.schema import AsmFragment, AsmOperand
 from riscv2x86_py.assemble import assemble
 from riscv2x86_py.lift import lift
 from riscv2x86_py.pcode_ir import from_lifted
 from riscv2x86_py.translate import translate
 from tests.e2e.unicorn_runner import run_rv64
-from tests.e2e.test_diff_unicorn import _compile_c   # 复用
+from tests.test_lrsc_target import case as bound_case
 from riscv2x86_py.assemble import _PLACEHOLDER_REGS_INT as PHR
 
 CASES = [
@@ -57,43 +59,72 @@ def test_lrsc_rmw_unicorn(case):
     )
     a = assemble(frag); assert a.ok, a.error
     l = lift(a.machine_code); assert l.ok
-    _, s = from_lifted(l.insns)
-    tr = translate(frag, l, s, machine_code=a.machine_code, xlen=64)
-    assert tr.kind == "pure_c", f"{name}: {tr.notes}"
-    assert any("LR/SC RMW" in n for n in tr.notes), tr.notes
+    blocks, s = from_lifted(l.insns)
+    # This source-only fixture lacks a compiler-bound read/write object.
+    # Check the semantic gate, not a refusal due to missing API arguments.
+    tr = translate(frag, l, s, machine_code=a.machine_code, xlen=64,
+                   blocks=blocks, runtime_facts=a.translation_runtime_facts)
+    assert tr.kind == 'unsupported', tr
+    assert 'phase6e.no_approved_plan' in tr.reasonCodes, tr.notes
+    observed = _execute(a.machine_code, _frag_to_reg_inputs(frag, [DATA, val]),
+                        _output_reg_names(frag), init, width)
+    assert observed == (exp_old, exp_new, 0, exp_new)
+    if name == 'fetch_addi_imm':
+        # The registered sequence requires a register ALU input.
+        with pytest.raises(SequenceError, match='LRSC_ALU_UNSUPPORTED'):
+            candidate(a.machine_code)
+    else:
+        sequence = candidate(a.machine_code)
+        assert sequence['operation'] == name.rsplit('_',1)[0]
+        assert sequence['memoryWidthBits'] == width*8
 
-    # 1) Unicorn 参考
-    DATA = 0x30000
-    raw = init.to_bytes(width, "little") + b"\0" * (8 - width)
 
-    regs_in = _frag_to_reg_inputs(frag, [DATA, val])
-    out_regs = _output_reg_names(frag)
+DATA = 0x30000
 
-    rv = run_rv64(
-        a.machine_code,
-        reg_inputs=regs_in,
-        reg_outputs=[out_regs[0]],   # old_v 对应的真实占位寄存器
-        mem_inputs={DATA: raw[:8]},
-        mem_outputs={DATA: 8},
-    )
 
+def _execute(machine, inputs, outputs, init, width):
+    raw = init.to_bytes(width, 'little') + bytes([0xa5]) * (8-width)
+    rv = run_rv64(machine, reg_inputs=inputs, reg_outputs=outputs,
+                  mem_inputs={DATA:raw}, mem_outputs={DATA:8})
     assert rv.error is None, rv.error
+    assert rv.mem_out[DATA][width:] == raw[width:]
+    return (*(rv.regs_out[reg] for reg in outputs),
+            int.from_bytes(rv.mem_out[DATA][:width], 'little'))
 
-    old_mask = (1 << (width * 8)) - 1
-    assert (rv.regs_out[out_regs[0]] & old_mask) == exp_old
 
-    new_mem = int.from_bytes(rv.mem_out[DATA][:width], "little", signed=False)
-    assert new_mem == exp_new
+@pytest.mark.parametrize('case', CASES[:3], ids=[c[0] for c in CASES[:3]])
+def test_bound_lrsc_rmw_unicorn(case, tmp_path):
+    # Execute exactly the bytes bound to the compiler fixture and passed to translate.
+    name, _, init, val, exp_old, exp_new, width = case
+    bits = width * 8
+    frag, facts, machine, _, env, _, _ = bound_case(bits, name.rsplit('_',1)[0])
+    lifted = lift(machine)
+    assert lifted.ok, lifted.error
+    blocks, summary = from_lifted(lifted.insns)
+    result = translate(frag, lifted, summary, machine_code=machine, xlen=64,
+                       blocks=blocks, runtime_facts=facts, target_environment=env)
+    assert result.kind == 'x86_inline_asm', result.notes
+    approval = result.metadata['approvalArtifact']
+    assert approval['proofStatus'] == 'approved'
+    assert approval['l2LrscProofFacts']['complete'] is True
+    seq = candidate(machine)
+    regs = ['x'+str(seq[k+'Register']) for k in ('old','next','status')]
+    inputs = {'x'+str(seq['addressRegister']):DATA, 'x'+str(seq['inputRegister']):val}
+    expected = _execute(machine, inputs, regs, init, width)
+    assert expected == (exp_old, exp_new, 0, exp_new)
+    source = tmp_path/'probe.c'
+    target = tmp_path/'probe'
+    source.write_text('#include <stdint.h>\n#include <stdio.h>\n'
+        f'static void probe(uint{bits}_t *p, unsigned long value) {{'
+        'unsigned long old, next, status;\n' + result.replacement +
+        '\nprintf("%lu %lu %lu %lu\\n",old,next,status,(unsigned long)*p); }\n'
+        f'int main(void){{ uint{bits}_t data[2]={{ {init}, 123 }};'
+        f'probe(data,{val}); return data[1]!=123; }}\n')
+    subprocess.run(['gcc','-std=gnu11','-O2','-Wall','-Wextra','-Werror',
+                    str(source),'-o',str(target)],check=True,timeout=30)
+    actual = subprocess.check_output([str(target)],text=True,timeout=10)
+    assert tuple(map(int,actual.split())) == expected
 
-    # 2) C 译文
-    lib = _compile_c(tr.replacement, ["old_v","scratch","status","addr","v"])
-    buf = (ctypes.c_uint64)(init)
-    out_old = ctypes.c_long(0)
-    out_scratch = ctypes.c_long(0)
-    out_status = ctypes.c_long(0)
-    # _compile_c 包出的函数签名是 long f(long,long,long,long,long)
-    # 这里 out 通过 driver 内部赋值；我们改造 _compile_c 让 outputs 通过
-    # 内部变量返回。为简化，把 c_body 包裹时显式把 outputs 作为指针返回：
 
 def _frag_to_reg_inputs(frag, vals):
     n_out = len(frag.outputs)

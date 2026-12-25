@@ -79,7 +79,7 @@ def test_extrema_preserves_order_and_executes(tmp_path, width, opcode, form, pai
     function = (f"unsigned long run(__UINT{width}_TYPE__ *ptr, unsigned long {parameter}) "
                 f"{{ {declaration} {text} return result; }}")
     if paired:
-        mnemonic = f"{operation.removeprefix('fetch_')}.{'w' if width == 32 else 'd'}.aqrl"
+        mnemonic = f"amo{operation.removeprefix('fetch_')}.{'w' if width == 32 else 'd'}.aqrl"
         if separate:
             asm = f'"{mnemonic} %0, %2, (%1)" : "=r"(result) : "r"(ptr), "r"(value) : "memory"'
         elif discard:

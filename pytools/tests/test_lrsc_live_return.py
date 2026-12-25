@@ -1,5 +1,6 @@
 """Completion sinks are actual C returns, never synthetic register readings."""
 from copy import deepcopy
+import json
 import subprocess
 
 import pytest
@@ -150,13 +151,15 @@ def test_deployment_selects_entry_identity_without_requiring_unrelated_functions
     monkeypatch.setattr(module,'spec',lambda f,functions:{'functionId':'entry'})
     monkeypatch.setattr(module,'samples',lambda s:{'sample':'plan'})
     src=tmp_path/'source.c';target=tmp_path/'target.c';src.write_text('aXz');target.write_text('aYz')
-    assert module.bound_inputs(src,target,'report',finding,'clang')[2]==function
+    report = tmp_path / 'report.json'
+    report.write_text(json.dumps({'findings': [finding]}), encoding='utf-8')
+    assert module.bound_inputs(src,target,report,finding,'clang')[2]==function
     monkeypatch.setattr(automatic_batch_cli,'inspect_entry_points',lambda *a,**kw:(False,[function,function,unrelated]))
     with pytest.raises(ValueError,match='COMPILER_REBUILD_MISMATCH'):
-        module.bound_inputs(src,target,'report',finding,'clang')
+        module.bound_inputs(src,target,report,finding,'clang')
     snapshot['functions']=[unrelated,function,function]
     with pytest.raises(ValueError,match='COMPILER_FINDING_MISMATCH'):
-        module.bound_inputs(src,target,'report',finding,'clang')
+        module.bound_inputs(src,target,report,finding,'clang')
 
 
 @pytest.mark.parametrize('width',[32,64])
