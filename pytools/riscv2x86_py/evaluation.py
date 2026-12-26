@@ -949,7 +949,8 @@ def run_evaluation(
                 l3_execution_context=l3_context,
                 l3_requirement_manifest=l3_manifest,
                 l3_intent_profile=l3_profile,
-                l3_attempt_binding=(attempt.artifact_id, candidate_manifest.manifest_id) if scoped_l3 else None,
+                l3_attempt_binding=(attempt.artifact_id, candidate_manifest.manifest_id)
+                    if scoped_l3 or interface_l2.enabled(request) else None,
                 l3_intent_issue=l3_intent_issue,
                 l3_plan_directory=str(replay) if effective_plan.profile in {
                     ValidationProfile.MICROARCH, ValidationProfile.MICROARCH_DIAGNOSTIC} else None,

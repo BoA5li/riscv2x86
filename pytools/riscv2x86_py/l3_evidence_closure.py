@@ -61,7 +61,9 @@ def parse_dimension(value: object, *, source_report: Mapping | None = None,
     if (value["status"] not in _STATUSES or value["claimScope"] not in _SCOPES or
             value["l2ClaimScope"] not in set(_L2_SCOPE.values()) or
             (value["claimScope"] != "target_experiment_diagnostic" or value["status"] == "verified")
-            and value["l2ClaimScope"] != _L2_SCOPE[value["claimScope"]]):
+            and value["l2ClaimScope"] != _L2_SCOPE[value["claimScope"]]
+            and not (value["claimScope"] == "architectural_intent"
+                     and value["l2ClaimScope"] == INTERFACE_SCOPE)):
         raise ValueError("L3 claim scope or prerequisite invalid")
     for name in ("fragmentId", "programId", "propertyId", "dimension"):
         if not isinstance(value[name], str) or not value[name]:

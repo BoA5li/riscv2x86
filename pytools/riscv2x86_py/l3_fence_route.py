@@ -1,5 +1,6 @@
 """Normal-production fence capture, property comparison and independent replay."""
 import json
+from .l3_route_prerequisites import route_scope, replay_scope
 from pathlib import Path
 import shutil
 import subprocess
@@ -172,10 +173,9 @@ def build_route(config, *, provider_config=None, direct_scoped=False):
                     if (provider_config is not None and provider_config[side + 'Command']
                             != [backend[side + 'Executor'], *backend[side + 'RunnerArguments']]):
                         raise ValueError('L3_MECHANISM_RUNNER_MISMATCH')
-            else:
-                l2_scope=json.loads(prior[2].detail)['claimScope']
-                if l2_scope!='architectural':raise ValueError('L3_FENCE_ARCHITECTURAL_PREREQUISITE_REQUIRED')
             data = json.loads(Path(config['reportPath']).read_text())
+            if not scoped:
+                l2_scope=route_scope(prior,artifact,req,kwargs.get("l3_attempt_binding"),data)
             findings = [row for row in data['findings'] if row['fragment']['id'] == artifact.fragment_id]
             if len(findings) != 1:
                 raise ValueError('L3_FENCE_FRAGMENT_BINDING_REQUIRED')
@@ -224,7 +224,6 @@ def audit_prerequisites(evaluation):
 def audit_result(evaluation, *, scoped=False, fragment_id=None):
     """Audit verified AND counterexample results; never promote a failed result."""
     from .translation_validation import program_artifact_from_dict,translation_artifact_from_dict
-    from types import SimpleNamespace
     if scoped and fragment_id is not None:
         from .l3_audit_prerequisites import check
         check(dict(evaluation, attempts=[a for a in evaluation['attempts'] if a['fragmentId'] == fragment_id]),
@@ -273,12 +272,11 @@ def audit_result(evaluation, *, scoped=False, fragment_id=None):
         if detail.get('providerContractIdentity') != provider_contract.identity:
             raise ValueError('L3_MECHANISM_AUDIT_CONTRACT_MISMATCH')
     else:
-        prior = [SimpleNamespace(evidence_identity=row['evidenceIdentity']) for row in layers[:3]]
-        l2_scope = json.loads(layers[2]['detail'])['claimScope']
+        prior,l2_scope=replay_scope(evaluation,attempt,artifact,req,contract)
     expected,cmp=dimensions(contract,detail['platformReports'],bindings,artifact,source,target,prior,l2_scope,provider_contract)
     require_json_match(expected,detail['fragmentResult'],'L3_FENCE_AUDIT_RESULT_REPLAY_MISMATCH')
     require_json_match(cmp,detail['comparison'],'L3_FENCE_AUDIT_RESULT_REPLAY_MISMATCH')
-    if (l2_scope!=(INTERFACE_SCOPE if scoped else 'architectural') or expected!=detail['fragmentResult'] or cmp!=detail['comparison']
+    if (expected!=detail['fragmentResult'] or cmp!=detail['comparison']
             or detail.get('physicalMicroarchitectureClaimed') is not False
             or detail.get('reasonCodes')!=sorted({r for c in cmp.values() for r in c['reasonCodes']})
             or detail['propertyObligations']!=contract['deployment']['spec']['obligations'] or evidence_identity!=identity(detail)):

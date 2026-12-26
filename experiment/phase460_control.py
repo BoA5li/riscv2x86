@@ -79,10 +79,13 @@ def main():
     dest=out/'configured'
     batch=run(dest,set(sources),sources,args,args.selections)
     check(not batch['l3Coverage']['coverageErrorCases'],'Coverage audit failed')
-    for k,row in rows(batch).items():
+    configured=rows(batch)
+    check(set(configured)==set(sources),"Control batch membership mismatch")
+    for k,row in configured.items():
+        print(k,row["programValidationLevels"],row["l3Coverage"]["counts"],row.get("reasonCodes"),flush=True)
+    for k,row in configured.items():
         req=demands(dest,row)
         counts=row['l3Coverage']['counts']
-        print(k,row['programValidationLevels'],counts,row.get('reasonCodes'))
         check(preserves_demand(out,dest,k,sources[k],seen[k],req) and row['status']=='verified'
               and all(row['programValidationLevels'][l]=='verified' for l in ('L0','L1','L2','L3'))
               and all(counts.get(field)==1 for field in ('attempted','completeExecution','architecturalIntentVerified')),

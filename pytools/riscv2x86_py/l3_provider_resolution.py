@@ -545,12 +545,23 @@ def build_l3_capability_registry_validator(
                         raise ValueError("L3 independent prerequisites incomplete")
                     for index, name in enumerate(("l0EvidenceIdentity", "l1EvidenceIdentity", "l2EvidenceIdentity")):
                         context[name] = _sha(prior[index].evidence_identity, name)
-                    scope = l2_scope if scoped else json.loads(prior[2].detail)["claimScope"]
-                    if not scoped and scope not in {"architectural", "approved_functional_relation"}:
+                    from .l3_scoped_policy import INTERFACE_SCOPE
+                    from .l3_route_prerequisites import route_scope
+                    from .l2_compiler_interface import RESULT
+                    body = json.loads(prior[2].detail)
+                    if scoped:
+                        scope = l2_scope
+                    elif kwargs.get("l3_attempt_binding") is not None or body.get("schemaVersion") == RESULT:
+                        scope = route_scope(prior, artifact, requirement, kwargs.get("l3_attempt_binding"))
+                    else:
+                        scope = body.get("claimScope")
+                        if scope == INTERFACE_SCOPE:
+                            raise ValueError("L3 unbound static claim")
+                    if not scoped and scope not in {"architectural", "approved_functional_relation", INTERFACE_SCOPE}:
                         raise ValueError("L3 independent L2 claim scope invalid")
                     context["l2ClaimScope"] = scope
                     context["claimScope"] = (CLAIM_SCOPE if scoped else
-                        "architectural_intent" if scope == "architectural" else "target_experiment_diagnostic")
+                        "architectural_intent" if scope in {"architectural", INTERFACE_SCOPE} else "target_experiment_diagnostic")
                     fragment = validate_fragment_against_requirement(fragment_raw, requirement,
                         source_report=reports["source"], target_report=reports["target"],
                         expected_context=context)

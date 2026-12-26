@@ -1,5 +1,6 @@
 """Normal-production control capture, property comparison and independent replay."""
 import json
+from .l3_route_prerequisites import route_scope, replay_scope
 from pathlib import Path
 import shutil
 import subprocess
@@ -140,14 +141,13 @@ def build_route(config):
             if kwargs['validation_plan'].profile is not ValidationProfile.MICROARCH:raise ValueError('L3_CONTROL_MICROARCH_PROFILE_REQUIRED')
             prior=kwargs['prior_layer_results']
             if len(prior)!=3 or tuple(p.level.value for p in prior)!=('L0','L1','L2') or any(p.status is not ValidationStatus.VERIFIED for p in prior):raise ValueError('L3_CONTROL_PRIOR_LAYER_REQUIRED')
-            l2_scope=json.loads(prior[2].detail)['claimScope']
-            if l2_scope!='architectural':raise ValueError('L3_CONTROL_ARCHITECTURAL_PREREQUISITE_REQUIRED')
             if digest(config['backendPath'])!=config['backendDigest']:raise ValueError('L3_CONTROL_BACKEND_CHANGED')
             backend=backend_validate(config['backendPath']);source=kwargs['source_program_artifact'];target=kwargs['target_program_artifact'];artifact=kwargs['translation_artifact']
             manifest=parse_l3_requirement_manifest(kwargs['l3_requirement_manifest']);reqs=[r for r in manifest.requirements if r['fragmentId']==artifact.fragment_id]
             if len(reqs)!=1 or reqs[0]['eligibilityStatus']!='eligible':raise ValueError('L3_CONTROL_REQUIREMENT_INELIGIBLE:'+json.dumps(reqs))
             req=reqs[0];data=json.loads(Path(config['reportPath']).read_text());findings=data['findings']
             if len(findings)!=1 or findings[0]['fragment']['id']!=artifact.fragment_id:raise ValueError('L3_CONTROL_SINGLE_FRAGMENT_REQUIRED')
+            l2_scope=route_scope(prior,artifact,req,kwargs.get("l3_attempt_binding"),data)
             from .l3_intent_ingress import validate_receipt
             profile=validate_receipt(findings[0],artifact,config['sourcePath'],config['reportPath'])
             work=Path(config['workDirectory']).resolve();work.mkdir(parents=True,exist_ok=False);stage='deployment'
@@ -186,7 +186,6 @@ def audit_prerequisites(evaluation):
 def audit_result(evaluation):
     """Audit verified AND counterexample results; never promote a failed result."""
     from .translation_validation import program_artifact_from_dict,translation_artifact_from_dict
-    from types import SimpleNamespace
     audit_prerequisites(evaluation)
     source=program_artifact_from_dict(evaluation['sourceProgramArtifact']);target=program_artifact_from_dict(evaluation['targetProgramArtifact'])
     requirements=parse_l3_requirement_manifest(evaluation['translationEvaluationLink']['l3Requirements']).requirements
@@ -206,11 +205,11 @@ def audit_result(evaluation):
     if not bindings['source']['invocationId'] or bindings['source']['invocationId']!=bindings['target']['invocationId']:raise ValueError('L3_CONTROL_AUDIT_INVOCATION_MISMATCH')
     context=identity({'schemaVersion':'riscv2x86.l3-execution-context.v1','invocationId':bindings['source']['invocationId'],'source':bindings['source']['program'],'target':bindings['target']['program']})
     if any(b['contextIdentity']!=context for b in bindings.values()):raise ValueError('L3_CONTROL_AUDIT_CONTEXT_MISMATCH')
-    prior=[SimpleNamespace(evidence_identity=l['evidenceIdentity']) for l in layers[:3]];l2_scope=json.loads(layers[2]['detail'])['claimScope']
+    prior,l2_scope=replay_scope(evaluation,attempt,artifact,req,contract)
     expected,cmp=dimensions(contract,detail['platformReports'],bindings,artifact,source,target,prior,l2_scope)
     require_json_match(expected,detail['fragmentResult'],'L3_CONTROL_AUDIT_RESULT_REPLAY_MISMATCH')
     require_json_match(cmp,detail['comparison'],'L3_CONTROL_AUDIT_RESULT_REPLAY_MISMATCH')
-    if (l2_scope!='architectural' or expected!=detail['fragmentResult'] or cmp!=detail['comparison']
+    if (expected!=detail['fragmentResult'] or cmp!=detail['comparison']
             or detail.get('physicalMicroarchitectureClaimed') is not False
             or detail.get('reasonCodes')!=sorted({r for c in cmp.values() for r in c['reasonCodes']})
             or detail['propertyObligations']!=contract['deployment']['spec']['obligations'] or layers[3]['evidenceIdentity']!=identity(detail)):

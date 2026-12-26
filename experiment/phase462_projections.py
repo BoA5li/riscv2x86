@@ -36,6 +36,8 @@ int main(void){
 
 
 def measure(work,backend,fn,projection,side,code):
+    check(side in ('source','target'),'Invalid projection side')
+    work=work/side
     work.mkdir()
     cc=backend[side+'Compiler']
     flags=['-std=gnu11','-O0','-fno-lto','-DRV2X86_NO_MAIN']

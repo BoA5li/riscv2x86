@@ -306,11 +306,11 @@ def build_observer(config):
             contract_properties = (scoped_properties(raw) if scoped else raw['requiredProperties'])
             if properties != contract_properties:
                 raise ValueError('L3_TRACE_REQUIREMENT_MISMATCH')
+            from .l3_route_prerequisites import route_scope
             l2_scope = (interface_prerequisites(prior, kwargs['translation_artifact'], req,
                                                 kwargs.get('l3_attempt_binding'))
-                        if scoped else json.loads(prior[2].detail)['claimScope'])
-            if not scoped and l2_scope != 'architectural':
-                raise ValueError('L3_TRACE_ARCHITECTURAL_PREREQUISITE_REQUIRED')
+                        if scoped else route_scope(prior, kwargs['translation_artifact'], req,
+                                                   kwargs.get('l3_attempt_binding')))
             if scoped and raw['cacheModel'] is None:
                 raise ValueError('L3_SCOPED_CACHE_MODEL_REQUIRED')
             profile=parse_l3_intent_profile(kwargs['l3_intent_profile'],fragment_id=raw['fragmentId'])

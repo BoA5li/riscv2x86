@@ -1,5 +1,6 @@
 """One dual-ISA capture, all ordered scalar regions, per-member closed results."""
 import json
+from .l3_route_prerequisites import route_scope, replay_scope
 from pathlib import Path
 from .l3_trace_support import digest,identity,save
 from .l3_program_backend import validate as backend_validate,capture,parse_capture,command
@@ -61,7 +62,7 @@ def comparison(reports):
     return {'status':'failed' if reasons else 'verified','reasonCodes':reasons}
 
 
-def fragment_result(req,group,reports,artifact,source,target,prior):
+def fragment_result(req,group,reports,artifact,source,target,prior,l2_scope):
     cmp=comparison(reports);items=[]
     for prop in req['requiredProperties']:
         if prop!={'dimension':'access_pattern','propertyId':'memory.fragment-access','unit':'fragment'}:raise ValueError('L3_PROGRAM_PROPERTY_SET_UNSUPPORTED')
@@ -74,7 +75,7 @@ def fragment_result(req,group,reports,artifact,source,target,prior):
             'executionIdentity':identity({'captureGroup':group['groupIdentity'],'unit':'whole-program'}),
             'comparisonEvidenceIdentity':identity({'property':prop,'comparison':cmp,'reports':reports}),
             'l0EvidenceIdentity':prior[0].evidence_identity,'l1EvidenceIdentity':prior[1].evidence_identity,'l2EvidenceIdentity':prior[2].evidence_identity,
-            'l2ClaimScope':'architectural','declaredLimitations':sorted(LIMITS),'uncoveredEffects':[],'reasonCodes':cmp['reasonCodes']}
+            'l2ClaimScope':l2_scope,'declaredLimitations':sorted(LIMITS),'uncoveredEffects':[],'reasonCodes':cmp['reasonCodes']}
         items.append(dict(body,resultIdentity=identity(body)))
     return close_fragment(req,items,claim_scope='architectural_intent'),cmp
 
@@ -87,12 +88,13 @@ def build_route(config):
         try:
             prior=kw['prior_layer_results'];source=kw['source_program_artifact'];target=kw['target_program_artifact'];artifact=kw['translation_artifact']
             if (kw['validation_plan'].profile is not ValidationProfile.MICROARCH or len(prior)!=3
-                    or tuple(x.level.value for x in prior)!=('L0','L1','L2') or any(x.status is not ValidationStatus.VERIFIED for x in prior)
-                    or json.loads(prior[2].detail)['claimScope']!='architectural'):raise ValueError('L3_PROGRAM_PRIOR_ARCHITECTURAL_LAYERS_REQUIRED')
+                    or tuple(x.level.value for x in prior)!=('L0','L1','L2') or any(x.status is not ValidationStatus.VERIFIED for x in prior)):raise ValueError('L3_PROGRAM_PRIOR_ARCHITECTURAL_LAYERS_REQUIRED')
             if digest(config['backendPath'])!=config['backendDigest']:raise ValueError('L3_PROGRAM_BACKEND_CHANGED')
             b=backend_validate(config['backendPath']);requirements=parse_l3_requirement_manifest(kw['l3_requirement_manifest']).requirements
             report=Path(config['reportPath']);findings=json.loads(report.read_text())['findings'];selected=[f for f in findings if f['fragment']['id']==artifact.fragment_id]
             if len(selected)!=1:raise ValueError('L3_PROGRAM_SELECTED_FRAGMENT_AMBIGUOUS')
+            member_req, = [r for r in requirements if r['fragmentId']==artifact.fragment_id]
+            l2_scope=route_scope(prior,artifact,member_req,kw.get("l3_attempt_binding"),{"findings":findings})
             from .l3_intent_ingress import validate_receipt
             profile=validate_receipt(selected[0],artifact,config['sourcePath'],report)
             work=Path(config['workDirectory']).resolve();work.mkdir(parents=True,exist_ok=True);group_path=work/'capture-group.json';stage='capture'
@@ -112,7 +114,7 @@ def build_route(config):
                     or profile.observation_boundary_kind!='compiler-program-regions' or profile.observation_boundary_identity!=group['deployment']['spec']['specIdentity']
                     or tuple(profile.source_capabilities)!=(CAPABILITY,) or tuple(profile.target_capabilities)!=(CAPABILITY,)
                     or [p.to_dict() for p in profile.required_properties]!=req['requiredProperties']):raise ValueError('L3_PROGRAM_PROFILE_OR_PROOF_MISMATCH')
-            reports=project(group,index);result,cmp=fragment_result(req,group,reports,artifact,source,target,prior)
+            reports=project(group,index);result,cmp=fragment_result(req,group,reports,artifact,source,target,prior,l2_scope)
             context=kw['l3_execution_context'];context.validate(source,target)
             detail={'programCapturePath':str(group_path),'programCaptureDigest':digest(group_path),'programCaptureIdentity':group['groupIdentity'],
                 'platformReports':reports,'fragmentResult':result,'comparison':cmp,'reasonCodes':cmp['reasonCodes'],
@@ -129,7 +131,6 @@ def audit_prerequisites(evaluation):
 
 
 def audit_result(evaluation):
-    from types import SimpleNamespace
     from .translation_validation import program_artifact_from_dict,translation_artifact_from_dict
     from .l3_execution_context import L3ExecutionContext
     from .l3_evidence_closure import aggregate_statuses
@@ -140,7 +141,7 @@ def audit_result(evaluation):
     if len(reqs)!=len(requirements) or len(attempts)!=len(reqs) or any(r['eligibilityStatus']!='eligible' for r in requirements):raise ValueError('L3_PROGRAM_AUDIT_COMPLETE_MEMBERS_REQUIRED')
     for attempt in attempts:
         fid=attempt['fragmentId'];artifact=translation_artifact_from_dict(attempt['translationArtifact']);layers=attempt['validation']['layers']
-        if fid in seen or fid not in reqs or [l['level'] for l in layers]!=['L0','L1','L2','L3'] or any(l['status']!='verified' for l in layers[:3]) or json.loads(layers[2]['detail'])['claimScope']!='architectural':raise ValueError('L3_PROGRAM_AUDIT_PRIOR_OR_MEMBER_INVALID')
+        if fid in seen or fid not in reqs or [l['level'] for l in layers]!=['L0','L1','L2','L3'] or any(l['status']!='verified' for l in layers[:3]):raise ValueError('L3_PROGRAM_AUDIT_PRIOR_OR_MEMBER_INVALID')
         seen.add(fid);req=reqs[fid];detail=json.loads(layers[3]['detail']);p=Path(detail['programCapturePath'])
         if digest(p)!=detail['programCaptureDigest']:raise ValueError('L3_PROGRAM_AUDIT_CAPTURE_CHANGED')
         group=json.loads(p.read_text())
@@ -161,8 +162,9 @@ def audit_result(evaluation):
         context=L3ExecutionContext(source,target,invocation)
         context.validate(source,target)
         if bindings!={s:context.request_binding(s) for s in ('source','target')}:raise ValueError('L3_PROGRAM_AUDIT_CONTEXT_CHANGED')
-        reports=project(group,ids.index(fid));prior=[SimpleNamespace(evidence_identity=l['evidenceIdentity']) for l in layers[:3]]
-        result,cmp=fragment_result(req,group,reports,artifact,source,target,prior)
+        reports=project(group,ids.index(fid))
+        prior,l2_scope=replay_scope(evaluation,attempt,artifact,req,group)
+        result,cmp=fragment_result(req,group,reports,artifact,source,target,prior,l2_scope)
         require_json_match({'reports':reports,'result':result,'comparison':cmp},
             {'reports':detail['platformReports'],'result':detail['fragmentResult'],'comparison':detail['comparison']},'L3_PROGRAM_AUDIT_RESULT_CHANGED')
         if (detail['platformReports']!=reports or detail['fragmentResult']!=result or detail['comparison']!=cmp or detail['reasonCodes']!=cmp['reasonCodes']

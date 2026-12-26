@@ -828,8 +828,12 @@ def run_l3_experiment_validation(config: ExperimentRunnerConfig, **kwargs: objec
         try:
             l2_detail = json.loads(prior[2].detail)
             l2_scope = (interface_prerequisites(prior, artifact, requirement, kwargs.get("l3_attempt_binding"))
-                        if scoped else l2_detail["claimScope"])
-            if not scoped and l2_scope not in {"architectural", "approved_functional_relation"}:
+                        if scoped else l2_detail.get("claimScope"))
+            from .l2_compiler_interface import RESULT
+            if not scoped and (kwargs.get("l3_attempt_binding") is not None or l2_detail.get("schemaVersion") == RESULT):
+                from .l3_route_prerequisites import route_scope
+                l2_scope = route_scope(prior, artifact, requirement, kwargs.get("l3_attempt_binding"))
+            elif not scoped and l2_scope not in {"architectural", "approved_functional_relation"}:
                 raise ValueError("L2 claim scope is not approved")
             from .l2_results import L2_FRAGMENT_RESULT_SCHEMAS, L2FragmentResult
             if l2_detail.get("schemaVersion") in L2_FRAGMENT_RESULT_SCHEMAS:
