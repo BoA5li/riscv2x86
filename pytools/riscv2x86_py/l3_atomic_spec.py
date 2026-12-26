@@ -24,7 +24,7 @@ def unsigned_width(typ):
     return int(m[1]) if m[1] else 32 if m[2]=='int' else 64
 
 
-def spec(finding,functions,*,_sequence=False):
+def spec(finding,functions,*,_sequence=False, _local_probe=False):
     if not _sequence and (finding.get("approvalArtifact") or {}).get("l2LrscProofFacts") is not None:
         raise ValueError("L3_LRSC_SOURCE_OBSERVATION_BACKEND_REQUIRED")
     ob=analyze(finding,functions);a=finding['approvalArtifact'];f=finding['fragment'];sync=ob.get('synchronizationObligations') or {}
@@ -48,7 +48,10 @@ def spec(finding,functions,*,_sequence=False):
     matches=[fn for fn in functions if fn.get('functionId')==f['compilerFragmentAuthority']['functionIdentity']]
     if len(matches)!=1:raise ValueError('L3_ATOMIC_FUNCTION_BINDING_AMBIGUOUS')
     fn=matches[0];scope=fn.get('compilerAtomicFunctionScope') or {};key=f['compilerFragmentAuthority']['fragmentBindingKey']
-    if (scope.get('scope')!='single_asm_no_other_memory_or_control_effects'
+    local=fn.get('compilerLocalRmwScope')
+    if _local_probe and not local:
+        raise ValueError('L3_LOCAL_RMW_COMPILER_SCOPE_REQUIRED')
+    if not local and (scope.get('scope')!='single_asm_no_other_memory_or_control_effects'
             or scope.get('scopeIdentity')!=identity({k:v for k,v in scope.items() if k!='scopeIdentity'})
             or scope.get('sourceDigest')!=fn['sourceDigest'] or scope.get('functionIdentity')!=fn['functionId']
             or (scope.get('asmBegin'),scope.get('asmEnd'))!=(key['beginOffset'],key['endOffset'])):
@@ -65,6 +68,14 @@ def spec(finding,functions,*,_sequence=False):
             or sidecar.runtime_contracts or sidecar.ignored_state):
         raise ValueError('L3_ATOMIC_OBJECT_DOMAIN_UNSUPPORTED')
     by_index={o.operand_index:o for o in sidecar.operands};address=by_index[atom['address_operand_index']];value=by_index[atom['value_operand_index']]
+    if local:
+        from .local_rmw_probe import bind
+        trial=bind(fn,atom,width,key,sidecar,ob,returned_role)
+        if not _local_probe:
+            # The external-object backend needs a pointer to the actual RMW.
+            # The output buffer does not identify this stack object.
+            raise ValueError('L3_LOCAL_RMW_STACK_ADDRESS_EVIDENCE_REQUIRED')
+        return trial
     parameters=fn['l2OperandBoundary']['parameterDeclarationIds'];projection=atom.get('address_projection')
     pointer=parameters.index(projection['baseDeclarationIdentity']) if projection else address.parameter_index
     offset=projection['offsetBytes'] if projection else 0

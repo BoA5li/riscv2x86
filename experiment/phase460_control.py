@@ -1,6 +1,7 @@
 """Rebuild the two control regressions and optionally execute a calibrated control route."""
 import argparse
 import hashlib
+import json
 import tempfile
 import zipfile
 from pathlib import Path
@@ -15,7 +16,10 @@ EXPECTED={'case_013':('asm_goto',25),'case_037':('jump',5)}
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument('--frontend',type=Path,required=True)
-    parser.add_argument('--selections',type=Path)
+    backend=parser.add_mutually_exclusive_group()
+    backend.add_argument('--selections',type=Path)
+    backend.add_argument('--control-backend',type=Path)
+    backend.add_argument('--base-backend',type=Path)
     parser.add_argument('--jobs',type=int,default=1)
     args=parser.parse_args()
     check(args.frontend.is_file() and args.jobs>0,'Invalid frontend or jobs')
@@ -29,6 +33,14 @@ def main():
     root.mkdir(exist_ok=True)
     out=Path(tempfile.mkdtemp(dir=root.resolve(),prefix='phase460-control-'))
     print('OUT='+str(out),flush=True)
+    if args.base_backend:
+        from riscv2x86_py.l3_control_backend import prepare
+        prepare(args.base_backend,out/'control-backend')
+        args.control_backend=out/'control-backend'/'backend.json'
+    if args.control_backend:
+        args.selections=out/'control-selections.json'
+        args.selections.write_text(json.dumps(dict(schemaVersion=routes.SCHEMA,
+            backends={'control':str(args.control_backend.resolve(strict=True))}),indent=2))
     initial=rows(run(out,set(sources),sources,args))
     capabilities=routes.load(args.selections) if args.selections else {'control'}
     check('control' in capabilities,'Control selection required')
