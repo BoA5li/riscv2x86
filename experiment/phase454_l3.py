@@ -60,6 +60,27 @@ def demands(out, row):
     return list(parse_l3_requirement_manifest(manifest).requirements)
 
 
+def preserves_demand(left, right, key, source, before, after):
+    """Compare locations only across two copies of the same original input."""
+    def index(root, items):
+        path = (root/'input'/(key+'.c')).resolve()
+        check(path.read_bytes()==source, 'Source changed: '+key)
+        result = {}
+        for x in items:
+            prefix = str(path)+':'
+            fid = x['fragmentId']
+            check(fid.startswith(prefix), 'Foreign fragment: '+fid)
+            loc = fid[len(prefix):]
+            check(loc and loc not in result, 'Missing or duplicate location: '+fid)
+            result[loc] = (x['eligibilityStatus'],{
+                (p['propertyId'],p['dimension'],p['unit']) for p in x['requiredProperties']})
+        return result
+    old, new = index(left,before), index(right,after)
+    return bool(old) and old.keys()==new.keys() and all(
+        (status!='eligible' or new[loc][0]=='eligible') and props<=new[loc][1]
+        for loc,(status,props) in old.items())
+
+
 def main():
     ap=argparse.ArgumentParser()
     ap.add_argument('--baseline',type=Path,required=True)
@@ -138,16 +159,12 @@ def main():
         for k,r in sorted(rows(observed).items()):
             req=demands(dest,r)
             levels=r['programValidationLevels']
-            def obligations(items):
-                return {(x['fragmentId'],p['propertyId'],p['dimension'],p['unit'])
-                        for x in items for p in x['requiredProperties']}
-            actual={x['fragmentId'] for x in req}
+            matched = preserves_demand(out, dest, k, sources[k], selected[k], req)
             receipts=r.get('l3Coverage',{}).get('counts',{})
             eligible=sum(x['eligibilityStatus']=='eligible' for x in req)
             if (not eligible or any(receipts.get(field)!=eligible for field in
                                     ('attempted','completeExecution','architecturalIntentVerified'))
-                    or len(req)!=len(actual) or actual!={x['fragmentId'] for x in selected[k]}
-                    or not obligations(selected[k])<=obligations(req)
+                    or not matched
                     or any(x['eligibilityStatus'] not in ('eligible','not_applicable') for x in req)
                     or r['status']!='verified' or any(levels.get(l)!='verified' for l in ('L0','L1','L2','L3'))):
                 errors.append([k,'incomplete configured evaluation',levels,r.get('reasonCodes')])

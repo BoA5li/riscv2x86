@@ -83,6 +83,9 @@ def _load(path,*,progress=None):
 def plan(findings,functions,selections):
     p=build(findings,functions,set(selections));mechanisms={m['mechanism'] for m in p['members']}
     from .l3_intent_refusal import RouteUnavailable
+    # A joint plan cannot turn a logical projection into an observed access.
+    if any(m['obligations'].get('logicalProjection') is not None for m in p['members']):
+        raise RouteUnavailable('L3_PLAN_LOGICAL_PROJECTION_OBSERVER_REQUIRED',plan=p)
     if len(findings)>1 and 'joint' in selections and any(fn.get('compilerJointScope') for fn in functions):
         try:
             from .l3_joint_spec import spec
