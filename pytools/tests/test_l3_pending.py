@@ -104,13 +104,13 @@ def test_discovery_preserves_demand_on_late_refusal(monkeypatch):
     assert result['dispositions'][0]['status']=='prerequisites_missing'
 
 
-@pytest.mark.parametrize('fault',['','stale','width','constraint','carrier','slot'])
+@pytest.mark.parametrize('fault',['','stale','width','constraint','carrier','slot','sign'])
 def test_lrsc_local_declaration_without_expression_evaluation(monkeypatch, fault):
     from riscv2x86_py import l2_lrsc_authority as route, compiler_operand_type as types
     from riscv2x86_py import memory_address_projection as projection
     from riscv2x86_py.l2_authority import L2_AUTHORITY_SIDECAR_SCHEMA
     f,_=sample(atomic=True)
-    op=dict(operandIndex=0,complete=True,declarationIdentity='decl',valueNodeIdentity=_hash('v'),access='read_write')
+    op=dict(operandIndex=0,complete=True,widthBits=32,signedness='unsigned',declarationIdentity='decl',valueNodeIdentity=_hash('v'),access='read_write')
     carrier=dict(operandIndex=0,carrierKind='integer',declarationIdentity='decl')
     candidate=dict(closureIdentity='closure',operandBindings=[op],operandCarriers=[carrier])
     compiler=dict(candidate=candidate,authorityIdentity='compiler',functionIdentity='fn',
@@ -127,13 +127,14 @@ def test_lrsc_local_declaration_without_expression_evaluation(monkeypatch, fault
     atom=dict(address_operand_index=0,width_bits=32,memory_object_identity='object')
     monkeypatch.setattr(route,'validate',lambda f:(atom,{},NS(lrsc_sequence=NS(memory_operand_index=0))))
     monkeypatch.setattr(types,'compiler_operand_type_from_dict',lambda t:NS(
-        side_effect_free=True,qualifiers=(),pointee_qualifiers=(),width_bits=32))
+        is_integer=True,is_signed=False,side_effect_free=True,qualifiers=(),pointee_qualifiers=(),width_bits=32))
     monkeypatch.setattr(projection,'project_declared_local',lambda *args:{'offsetBytes':0})
     if fault=='stale':binding['memoryAddressProjection']={'offsetBytes':4}
     if fault=='width':atom['width_bits']=64
     if fault=='constraint':gnu['constraint']='=A'
     if fault=='carrier':carrier['declarationIdentity']='another'
     if fault=='slot':carrier['operandIndex']=1
+    if fault=='sign':op['signedness']='signed'
     failures=[]
     result=route.materialize(f,[fn],_hash('frontend'),failure_details=failures)
     if fault:
@@ -142,6 +143,7 @@ def test_lrsc_local_declaration_without_expression_evaluation(monkeypatch, fault
         assert not failures, failures
         assert result.schema_version==L2_AUTHORITY_SIDECAR_SCHEMA
         assert result.operands[0].declaration_id=='decl'
+        assert result.operands[0].signedness=='unsigned'
 
 
 @pytest.mark.parametrize('standard',[True,False])

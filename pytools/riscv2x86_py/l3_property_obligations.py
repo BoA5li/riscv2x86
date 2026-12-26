@@ -23,33 +23,44 @@ def analyze(finding, functions=None):
             or a.get('shellSemanticsPreserved') is not True
             or finding.get('translationOutcome') not in {'emitted','strengthened'}):
         raise ValueError('L3_OBLIGATION_APPROVAL_REQUIRED')
-    profile=profile_from_finding(finding); sidecar=l2_authority_sidecar_from_dict(a['l2AuthoritySidecar'])
+    profile=profile_from_finding(finding)
     proof=effect_proof_facts_from_dict(a['l2EffectProofFacts'])
     boundary=a['l2FragmentOperandBoundary']
     atomic=profile.pattern_kind.value=='atomic'
-    if atomic:
-        from .l3_source_eligibility import atomic_boundary
-        boundary=atomic_boundary(finding,functions,sidecar)
-    if (not profile.complete or not sidecar.complete or not proof.complete or
-            any(x!=fid for x in (profile.fragment_id,sidecar.fragment_id,proof.fragment_id,boundary.get('fragmentId')))
-            or proof.proof_identity!=a['proofIdentity'] or (not atomic and not boundary.get('complete'))
-            or not boundary.get('programId') or sidecar.effect_relation_set_identity==''):
+    sidecar = None
+    if 'l2AuthoritySidecar' in a:
+        sidecar = l2_authority_sidecar_from_dict(a['l2AuthoritySidecar'])
+        if atomic:
+            from .l3_source_eligibility import atomic_boundary
+            boundary=atomic_boundary(finding,functions,sidecar)
+        if (not sidecar.complete or sidecar.fragment_id != fid
+                or (not atomic and not boundary.get('complete'))):
+            raise ValueError('L3_OBLIGATION_FACTS_INCOMPLETE')
+        authority_id = sidecar.authority_identity
+        relation_id = sidecar.effect_relation_set_identity
+    else:
+        from .l3_source_eligibility import static_boundary
+        relation_id, authority_id = static_boundary(finding, functions, profile, proof)
+    if (not profile.complete or not proof.complete or not relation_id
+            or any(x!=fid for x in (profile.fragment_id,proof.fragment_id,boundary.get('fragmentId')))
+            or proof.proof_identity!=a['proofIdentity'] or not boundary.get('programId')):
         raise ValueError('L3_OBLIGATION_FACTS_INCOMPLETE')
     # All shapes are needed to make cross-family negative classifications;
     # L2 pattern-specific completeness alone does not establish these absences.
     shapes=(profile.memory_shape,profile.control_flow_shape,profile.ordering_shape,
             profile.privileged_shape,profile.internal_state_shape)
     if any(not x.complete for x in shapes) or not profile.ordering_shape.ordering_known:raise ValueError('L3_OBLIGATION_SHAPES_INCOMPLETE')
-    if [x.to_dict() for x in proof.source_effects]!=[x.to_dict() for x in sidecar.source_effects]:
-        raise ValueError('L3_OBLIGATION_SOURCE_EFFECT_MISMATCH')
-    for relation in sidecar.approved_effect_relations:
-        matches=[r for r in proof.relations if r.relation_id==relation.relation_id]
-        if (len(matches)!=1 or matches[0].source_effect_id!=relation.source_effect_id
-                or matches[0].target_effect_ids!=relation.target_effect_ids
-                or matches[0].relation_kind!=relation.relation_kind):
+    if sidecar is not None:
+        if [x.to_dict() for x in proof.source_effects]!=[x.to_dict() for x in sidecar.source_effects]:
+            raise ValueError('L3_OBLIGATION_SOURCE_EFFECT_MISMATCH')
+        for relation in sidecar.approved_effect_relations:
+            matches=[r for r in proof.relations if r.relation_id==relation.relation_id]
+            if (len(matches)!=1 or matches[0].source_effect_id!=relation.source_effect_id
+                    or matches[0].target_effect_ids!=relation.target_effect_ids
+                    or matches[0].relation_kind!=relation.relation_kind):
+                raise ValueError('L3_OBLIGATION_EFFECT_RELATION_MISMATCH')
+        if len(proof.relations)!=len(sidecar.approved_effect_relations):
             raise ValueError('L3_OBLIGATION_EFFECT_RELATION_MISMATCH')
-    if len(proof.relations)!=len(sidecar.approved_effect_relations):
-        raise ValueError('L3_OBLIGATION_EFFECT_RELATION_MISMATCH')
     raw=profile.to_dict(); control=raw['controlFlowShape']; order=raw['orderingShape']
     props=[{'propertyId':'memory.fragment-access','dimension':'access_pattern','unit':'fragment'}]
     if (control['continuationCount'] or any(control.get(k) for k in
@@ -65,8 +76,8 @@ def analyze(finding, functions=None):
     body={'schemaVersion':'riscv2x86.l3-property-obligations.v1','fragmentId':fid,
         'programId':boundary['programId'],'policy':POLICY,'policyIdentity':identity(POLICY),
         'proofIdentity':a['proofIdentity'],'sourceProfileIdentity':profile.profile_identity,
-        'authorityIdentity':sidecar.authority_identity,'effectProofIdentity':proof.to_dict()['factsIdentity'],
-        'approvedTargetRelationIdentity':sidecar.effect_relation_set_identity,
+        'authorityIdentity':authority_id,'effectProofIdentity':proof.to_dict()['factsIdentity'],
+        'approvedTargetRelationIdentity':relation_id,
         'requiredProperties':props,'decisions':decisions,'physicalMicroarchitectureClaimed':False}
     if any(p['dimension']=='synchronization' for p in props):
         from .l3_sync_obligations import build

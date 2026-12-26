@@ -118,7 +118,10 @@ def materialize(finding,functions,producer_digest,*,failure_details=None):
                         or carrier['declarationIdentity']!=decl):
                     raise ValueError('L2_LRSC_LOCAL_ADDRESS_MISMATCH')
                 name=boundary['declarations'][decl]['name']
-                kind='aggregate';signed='not_applicable';parameter=None
+                # Preserve the declared integer type independently of storage
+                # role. Expression-only lvalues below have no declaration.
+                kind='aggregate';parameter=None
+                signed=declared_storage_sign(typ,b)
             elif memory:
                 evaluated=candidate['expressionEvaluation']['bindings'][i]
                 if evaluated['role']!='memory_lvalue' or evaluated['access']!=access or access!='read_write':
@@ -159,3 +162,11 @@ def require_observable_scope(finding,function,source):
     """Require every live output to have a measured, compiler-bound sink."""
     from .lrsc_output_observation import return_role
     return return_role(finding, function, source)
+
+
+def declared_storage_sign(typ, binding):
+    if (not typ.is_integer or type(typ.is_signed) is not bool
+            or typ.width_bits not in (32, 64) or typ.width_bits != binding['widthBits']
+            or binding.get('signedness') != ('signed' if typ.is_signed else 'unsigned')):
+        raise ValueError('L2_LRSC_DECLARED_TYPE_MISMATCH')
+    return binding['signedness']

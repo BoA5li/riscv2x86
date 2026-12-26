@@ -396,6 +396,9 @@ def terminal_attempt_from_finding(finding: object, finding_index: int) -> Transl
         l2_identity = authority.authority_identity
         relation_identity = authority.effect_relation_set_identity
         l2_complete = authority.complete
+    elif approval.get("compilerInterfaceContract"):
+        from .l2_effect_proof import static_relation_binding
+        relation_identity = static_relation_binding(approval, fragment_id)
     return TranslationAttempt(
         finding_id=finding_id,
         fragment_id=fragment_id or str(artifact.get("fragmentId", "")),

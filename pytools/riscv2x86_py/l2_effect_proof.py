@@ -399,3 +399,32 @@ def build_effect_proof_facts(request, evidence, fragment_id: str) -> L2EffectPro
     return L2EffectProofFacts(
         fragment_id, proof_identity(evidence), plan.plan_id, evidence.constraints_id,
         renderer_identity, source_effects, target_effects, relations, shell, True)
+
+
+def static_relation_binding(approval, fragment_id):
+    """Bind exact, closed proof relations independently of observation authority.
+
+    Reuse the sidecar producer's typed join and ordering. A relation digest
+    alone never attests a compiler boundary, an observer or an execution.
+    """
+    from .automatic_l2_authority import _proof_effect_authority
+    from .l2_authority import effect_relation_set_identity
+    if (approval.get('proofStatus') != 'approved'
+            or approval.get('architectureSemanticsPreserved') is not True
+            or approval.get('shellSemanticsPreserved') is not True
+            or not approval.get('compilerInterfaceContract')
+            or 'l2AuthoritySidecar' in approval):
+        return ''
+    joined = _proof_effect_authority(approval, fragment_id)
+    if not joined:
+        return ''
+    effects, relations, _ = joined
+    facts = effect_proof_facts_from_dict(approval['l2EffectProofFacts'])
+    if (len(relations) != len(effects)
+            or len({r.relation_id for r in relations}) != len(relations)
+            or any(r.relation_kind != 'exact' or r.runtime_contract_id
+                   or r.not_claimed_properties or not r.target_effect_ids for r in facts.relations)
+            or {t for r in relations for t in r.target_effect_ids}
+               != {t.effect_id for t in facts.target_effects}):
+        return ''
+    return effect_relation_set_identity(fragment_id, relations)

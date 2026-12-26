@@ -43,3 +43,81 @@ def atomic_boundary(finding, functions, sidecar):
     if boundary is None or boundary.to_dict() != approval.get('l2FragmentOperandBoundary'):
         raise ValueError('L3_ATOMIC_PROGRAM_BOUNDARY_REPLAY_MISMATCH')
     return boundary.to_dict()
+
+
+def static_boundary(finding, functions, profile, proof):
+    """Replay the compiler event scope only, without granting execution.
+
+    A dynamic L2 observation sink is not required to classify a compiler
+    region. Never use this path for a rejected sidecar or for synchronization.
+    """
+    from .approved_replacement import approved_replacement
+    from .l2_effect_proof import static_relation_binding
+    from .l2_fragment_execution import (fragment_boundary_from_dict, materialize_fragment_execution_authority,
+                                        program_execution_authority_from_dict)
+    from .l2_static_contract import replay
+    a = finding['approvalArtifact']
+    frag = finding['fragment']
+    fid = frag['id']
+    relation = static_relation_binding(a, fid)
+    if not relation or profile.profile_identity != a['l2SemanticProfileIdentity']:
+        raise ValueError('L3_STATIC_RELATION_REQUIRED')
+    compiler = frag['compilerFragmentAuthority']
+    matched = [fn for fn in functions if fn.get('functionId') == compiler['functionIdentity']]
+    if (len(matched) != 1 or not finding.get('sourceDigest')
+            or matched[0].get('sourceDigest') != finding['sourceDigest']
+            or compiler['sourceDigest'] != finding['sourceDigest']):
+        raise ValueError('L3_STATIC_FUNCTION_MISMATCH')
+    fn = matched[0]
+    raw = a['l2FragmentOperandBoundary']
+    boundary = fragment_boundary_from_dict(raw, expected_fragment_id=fid)
+    program = program_execution_authority_from_dict(a['l2ProgramExecutionAuthority'], expected_fragment_id=fid)
+    if (boundary.function_id != compiler['functionIdentity']
+            or program.function_id != boundary.function_id
+            or (fn.get('programId') and fn['programId'] != boundary.program_id)
+            or program.program_id != boundary.program_id):
+        raise ValueError('L3_STATIC_PROGRAM_MISMATCH')
+    rebuilt, _, _ = materialize_fragment_execution_authority([finding], fn, boundary.program_id)
+    if fid not in rebuilt or rebuilt[fid].to_dict() != raw:
+        raise ValueError('L3_STATIC_BOUNDARY_REPLAY_MISMATCH')
+    shell_id = replay(frag, a, finding['sourceDigest'], proof.shell_relation,
+                      replacement=approved_replacement(finding))
+    if 'privateFrame' in a['compilerInterfaceContract']:
+        # A scalarized frame has no one-to-one access trace on the host.
+        raise ValueError('L3_PRIVATE_FRAME_EVENT_PROJECTION_REQUIRED')
+    if profile.pattern_kind.value == 'asm_goto':
+        from .l2_asm_goto import validate_asm_goto_proof_facts
+        validate_asm_goto_proof_facts(a['l2AsmGotoProofFacts'], frag, a)
+    check_static_effects(profile, proof)
+    return relation, identity(dict(schemaVersion='riscv2x86.static-region.v1',
+        fragmentId=fid, sourceDigest=finding['sourceDigest'], shell=shell_id,
+        boundary=raw['boundaryIdentity'], facts=proof.to_dict()['factsIdentity'],
+        compiler=compiler['authorityIdentity'], relation=relation))
+
+
+def check_static_effects(profile, proof):
+    from .l3_pending import source_demands
+    memory = {'kind','value','subject','memory_coordinates','memory_order'}
+    allowed = {
+        'scalar': ('ScalarResult', {'kind','value','branch_continuation'}, set()),
+        'memory_load': ('ReadMemory', memory, {'memory.fragment-access'}),
+        'memory_store': ('WriteMemory', memory, {'memory.fragment-access'}),
+        'asm_goto': ('ControlTransfer', {'kind','value','target','branch_condition',
+                     'branch_continuation','branch_outcome'}, {'control.fragment-events'})}
+    kind = profile.pattern_kind.value
+    if kind not in allowed:
+        raise ValueError('L3_STATIC_EVENT_DOMAIN_UNSUPPORTED')
+    effect, keys, demands = allowed[kind]
+    if ({p['propertyId'] for p in source_demands(profile)} != demands
+            or len(proof.source_effects) != 1 or len(proof.target_effects) != 1
+            or len(proof.relations) != 1
+            or proof.source_effects[0].effect_kind != effect
+            or proof.target_effects[0].effect_kind != effect
+            or not proof.source_effects[0].logical_subject
+            or proof.source_effects[0].logical_subject != proof.target_effects[0].logical_subject
+            or not keys.issubset(proof.relations[0].preserved_properties)):
+        raise ValueError('L3_STATIC_EVENT_PROOF_INCOMPLETE')
+    m = profile.memory_shape
+    if kind in ('memory_load','memory_store') and (
+            not m.object_relative or (m.reads,m.writes) != (kind=='memory_load',kind=='memory_store')):
+        raise ValueError('L3_STATIC_OBJECT_COORDINATES_REQUIRED')

@@ -124,8 +124,13 @@ def translation_artifact_from_approval(
                 or l2.effect_relation_set_identity != relation_identity
                 or l2.complete != attempt.l2_authority_complete):
             raise ValueError("approval/attempt L2 authority binding mismatch")
-    elif l2_identity or relation_identity or attempt.l2_authority_complete:
+    elif l2_identity or attempt.l2_authority_complete:
         raise ValueError("attempt L2 authority is absent from approval")
+    elif relation_identity:
+        # Older archives without a binding remain unbound; never repair them.
+        from .l2_effect_proof import static_relation_binding
+        if relation_identity != static_relation_binding(approval, attempt.fragment_id):
+            raise ValueError("attempt static effect relation binding mismatch")
     profile_identity = "" if semantic_profile is None else semantic_profile.profile_identity
     pattern_kind = "" if semantic_profile is None else semantic_profile.pattern_kind.value
     if semantic_profile is not None and (
