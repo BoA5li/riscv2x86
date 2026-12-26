@@ -14,7 +14,10 @@ POLICY = {'schemaVersion':'riscv2x86.l3-evaluation-policy.v1',
                 'physical-timing','prediction','speculation']}
 
 
-def analyze(finding, functions=None):
+REGION_SCHEMA = 'riscv2x86.l3-property-obligations.v3'
+
+
+def analyze(finding, functions=None, discovery=False):
     from .l2_semantic_profile import profile_from_finding
     from .l2_authority import l2_authority_sidecar_from_dict
     from .l2_effect_proof import effect_proof_facts_from_dict
@@ -27,6 +30,8 @@ def analyze(finding, functions=None):
     proof=effect_proof_facts_from_dict(a['l2EffectProofFacts'])
     boundary=a['l2FragmentOperandBoundary']
     atomic=profile.pattern_kind.value=='atomic'
+    original_identity = profile.profile_identity
+    projection = None
     sidecar = None
     if 'l2AuthoritySidecar' in a:
         sidecar = l2_authority_sidecar_from_dict(a['l2AuthoritySidecar'])
@@ -40,7 +45,7 @@ def analyze(finding, functions=None):
         relation_id = sidecar.effect_relation_set_identity
     else:
         from .l3_source_eligibility import static_boundary
-        relation_id, authority_id = static_boundary(finding, functions, profile, proof)
+        relation_id, authority_id, profile, projection = static_boundary(finding, functions, profile, proof)
     if (not profile.complete or not proof.complete or not relation_id
             or any(x!=fid for x in (profile.fragment_id,proof.fragment_id,boundary.get('fragmentId')))
             or proof.proof_identity!=a['proofIdentity'] or not boundary.get('programId')):
@@ -69,13 +74,21 @@ def analyze(finding, functions=None):
     if (order['instructionVisibility'] or order['memoryBarrier'] or raw['memoryShape']['atomic']
             or raw['privilegedShape']['present']):
         props.append({'propertyId':'synchronization.fragment-events','dimension':'synchronization','unit':'fragment'})
+    # Default discovery follows source events. An explicitly selected
+    # control trace still checks the stronger absence-of-access property.
+    control_only = (discovery and profile.pattern_kind.value in ('branch','jump','asm_goto')
+                    and not (profile.memory_shape.reads or profile.memory_shape.writes
+                             or profile.memory_shape.atomic)
+                    and {p['dimension'] for p in props} == {'control_flow','access_pattern'})
+    if control_only:
+        props = [p for p in props if p['dimension']=='control_flow']
     props.sort(key=lambda x:x['propertyId'])
     decisions=[{'dimension':d,'status':'required' if any(p['dimension']==d for p in props)
-                else 'not_applicable_with_basis','basisIdentity':profile.profile_identity}
+                else 'not_applicable_with_basis','basisIdentity':original_identity}
                for d in POLICY['dimensions']]
     body={'schemaVersion':'riscv2x86.l3-property-obligations.v1','fragmentId':fid,
         'programId':boundary['programId'],'policy':POLICY,'policyIdentity':identity(POLICY),
-        'proofIdentity':a['proofIdentity'],'sourceProfileIdentity':profile.profile_identity,
+        'proofIdentity':a['proofIdentity'],'sourceProfileIdentity':original_identity,
         'authorityIdentity':authority_id,'effectProofIdentity':proof.to_dict()['factsIdentity'],
         'approvedTargetRelationIdentity':relation_id,
         'requiredProperties':props,'decisions':decisions,'physicalMicroarchitectureClaimed':False}
@@ -83,6 +96,8 @@ def analyze(finding, functions=None):
         from .l3_sync_obligations import build
         body['schemaVersion']='riscv2x86.l3-property-obligations.v2'
         body['synchronizationObligations']=build(finding,profile,proof,sidecar)
+    if projection is not None or control_only:
+        body.update(schemaVersion=REGION_SCHEMA, logicalProjection=projection)
     return validate(dict(body,obligationIdentity=identity(body)))
 
 
@@ -99,6 +114,9 @@ def validate(value):
     fields={'schemaVersion','fragmentId','programId','policy','policyIdentity','proofIdentity',
         'sourceProfileIdentity','authorityIdentity','effectProofIdentity','approvedTargetRelationIdentity',
         'requiredProperties','decisions','physicalMicroarchitectureClaimed','obligationIdentity'}
+    region = isinstance(value,dict) and value.get('schemaVersion') == REGION_SCHEMA
+    if region:
+        fields.add('logicalProjection')
     if isinstance(value,dict) and value.get('schemaVersion')=='riscv2x86.l3-property-obligations.v2':
         fields.add('synchronizationObligations')
         from .l3_sync_obligations import validate as validate_sync
@@ -111,7 +129,7 @@ def validate(value):
             if sync[k]!=value[k]:raise ValueError('L3_SYNC_OBLIGATION_BINDING_MISMATCH')
         if sync['effectRelationIdentity']!=value['approvedTargetRelationIdentity']:raise ValueError('L3_SYNC_OBLIGATION_BINDING_MISMATCH')
     if (not isinstance(value,dict) or set(value)!=fields
-            or value['schemaVersion'] not in {'riscv2x86.l3-property-obligations.v1','riscv2x86.l3-property-obligations.v2'}
+            or value['schemaVersion'] not in {REGION_SCHEMA,'riscv2x86.l3-property-obligations.v1','riscv2x86.l3-property-obligations.v2'}
             or value['policy']!=POLICY or value['policyIdentity']!=identity(POLICY)
             or value['physicalMicroarchitectureClaimed'] is not False
             or value['obligationIdentity']!=identity({k:v for k,v in value.items() if k!='obligationIdentity'})):
@@ -125,7 +143,14 @@ def validate(value):
     allowed=[{'propertyId':p,'dimension':d,'unit':'fragment'} for p,d in (
         ('control.fragment-events','control_flow'),('memory.fragment-access','access_pattern'),
         ('synchronization.fragment-events','synchronization'))]
-    if (not isinstance(props,list) or not props or props!=[p for p in allowed if p in props]
+    if region:
+        projection = value['logicalProjection']
+        if projection is not None:
+            from .l3_region_projection import validate_projection
+            validate_projection(projection)
+        if props != [allowed[0] if projection is None else allowed[1]]:
+            raise ValueError('L3_REGION_PROPERTY_MISMATCH')
+    elif (not isinstance(props,list) or not props or props!=[p for p in allowed if p in props]
             or not any(p['dimension']=='access_pattern' for p in props)):
         raise ValueError('L3_OBLIGATION_PROPERTY_SET_INVALID')
     if ('synchronizationObligations' in value) != any(p['dimension']=='synchronization' for p in props):

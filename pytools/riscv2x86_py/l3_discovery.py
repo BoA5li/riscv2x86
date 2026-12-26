@@ -8,9 +8,11 @@ import json
 import sys
 
 from .l3_intent_requirements import INTENT_SCHEMA, _hash, parse_l3_intent_profile
-from .l3_property_obligations import analyze
+from functools import partial
+from .l3_property_obligations import analyze as analyze_obligations
 from .l3_trace_support import emit_json
 
+analyze = partial(analyze_obligations, discovery=True)
 POLICY = 'proof-bound-region-events.v1'
 CLASSES = {'access_pattern': 'memory_access', 'control_flow': 'control_flow',
            'synchronization': 'synchronization'}
@@ -39,7 +41,7 @@ def _classify(item):
     from .l2_semantic_profile import profile_from_finding
     f = item['finding']
     artifact = item['translationArtifact']
-    ob = analyze(f, item['compilerFunctions'])
+    ob = analyze(f, item["compilerFunctions"])
     if (ob['fragmentId'] != f['fragment']['id'] or
             ob['proofIdentity'] != artifact['proof_identity'] or
             ob['approvedTargetRelationIdentity'] != artifact['effect_relation_set_identity']):

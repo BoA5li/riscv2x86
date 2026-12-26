@@ -31,6 +31,12 @@ def build(findings,functions,capabilities):
                 mechanism='lrsc' if sequence else 'atomic'
             except (OSError,ValueError,KeyError,TypeError,IndexError) as exc:
                 route_reasons.append('L3_PLAN_ATOMIC_PREREQUISITE:'+str(exc))
+        if mechanism == "control" and "l2AuthoritySidecar" not in f["approvalArtifact"]:
+            mechanism = "unavailable"
+            route_reasons.append("L3_PLAN_CONTROL_AUTHORITY_REQUIRED")
+        if obligations.get("logicalProjection") is not None:
+            mechanism = "unavailable"
+            route_reasons.append("L3_PLAN_LOGICAL_PROJECTION_OBSERVER_REQUIRED")
         available=mechanism != 'unavailable' and mechanism in capabilities
         members.append({'fragmentId':f['fragment']['id'],'obligations':obligations,'mechanism':mechanism,
             'status':'candidate_available' if available else 'capability_unavailable','reasonCodes':[] if available else route_reasons+['L3_PLAN_CAPABILITY_MISSING:'+mechanism]})

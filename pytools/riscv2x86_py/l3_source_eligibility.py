@@ -82,17 +82,38 @@ def static_boundary(finding, functions, profile, proof):
         raise ValueError('L3_STATIC_BOUNDARY_REPLAY_MISMATCH')
     shell_id = replay(frag, a, finding['sourceDigest'], proof.shell_relation,
                       replacement=approved_replacement(finding))
-    if 'privateFrame' in a['compilerInterfaceContract']:
-        # A scalarized frame has no one-to-one access trace on the host.
-        raise ValueError('L3_PRIVATE_FRAME_EVENT_PROJECTION_REQUIRED')
+    from .l3_region_projection import array_projection, frame_projection, validate_projection
+    from .l3_pending import source_demands
+    from dataclasses import replace
+    contract = a['compilerInterfaceContract']
+    kind = profile.pattern_kind.value
+    projection = None
+    if 'privateFrame' in contract:
+        projection = frame_projection(contract, profile, proof)
+    elif kind in ('memory_load','memory_store') and not profile.memory_shape.object_relative:
+        projection = array_projection(frag, fn, contract, kind)
+    checked = profile
+    if projection is not None:
+        validate_projection(projection)
+        if (not profile.ordering_shape.complete or not profile.ordering_shape.ordering_known
+                or [x['propertyId'] for x in source_demands(profile)] != ['memory.fragment-access']):
+            raise ValueError('L3_REGION_UNPROVEN_ORDER_OR_EVENTS')
+        # Restricted derived view only. Never alter the archived profile or
+        # confer dynamic authority on the static interface.
+        checked = replace(profile, profile_identity='', memory_shape=replace(
+            profile.memory_shape, object_relative=True, complete=True))
     if profile.pattern_kind.value == 'asm_goto':
         from .l2_asm_goto import validate_asm_goto_proof_facts
         validate_asm_goto_proof_facts(a['l2AsmGotoProofFacts'], frag, a)
-    check_static_effects(profile, proof)
-    return relation, identity(dict(schemaVersion='riscv2x86.static-region.v1',
+    if 'privateFrame' not in contract:
+        check_static_effects(checked, proof)
+    basis = dict(schemaVersion='riscv2x86.static-region.v1',
         fragmentId=fid, sourceDigest=finding['sourceDigest'], shell=shell_id,
         boundary=raw['boundaryIdentity'], facts=proof.to_dict()['factsIdentity'],
-        compiler=compiler['authorityIdentity'], relation=relation))
+        compiler=compiler['authorityIdentity'], relation=relation)
+    if projection is not None:
+        basis['logicalProjection'] = projection
+    return relation, identity(basis), checked, projection
 
 
 def check_static_effects(profile, proof):
