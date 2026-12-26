@@ -71,6 +71,10 @@ def spec(finding,functions,*,_sequence=False, _local_probe=False):
     if local:
         from .local_rmw_probe import bind
         trial=bind(fn,atom,width,key,sidecar,ob,returned_role)
+        if _sequence:
+            trial.pop('probeIdentity')
+            trial['sequence']=sequence
+            trial['probeIdentity']=identity(trial)
         if not _local_probe:
             # The external-object backend needs a pointer to the actual RMW.
             # The output buffer does not identify this stack object.

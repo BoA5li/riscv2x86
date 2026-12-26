@@ -44,7 +44,7 @@ def compare(root, req, args, key):
     probe = spec(finding, functions, _sequence=sequence, _local_probe=True)
     op = probe['operation']
     check((op['rmw_operation'],op['width_bits'],op['success_ordering'])==CASES[key], 'Operation mismatch')
-    (root/'probe.json').write_text(json.dumps(probe,indent=2))
+
     raw = source.read_bytes()
     start,end = finding['rewriteBeginOffset'],finding['rewriteEndOffset']
     check(0<=start<end<=len(raw) and raw[start:end].decode()==finding['rawSourceText'],'Source extent')
@@ -53,14 +53,22 @@ def compare(root, req, args, key):
     (root/'target.c').write_bytes(target)
     (root/'driver.c').write_text(harness(probe))
     observed = []
+    traces = {}
+    if args.trace_backends:
+        from riscv2x86_py.l3_local_observation import capture
+        manifest = args.trace_backends.resolve()/('lrsc' if sequence else 'atomic')/'backend.json'
+        check(manifest.is_file(),str(manifest))
+
+
+    (root/'probe.json').write_text(json.dumps(probe,indent=2))
     for side,cc,flags,runner in (
             ('source',args.cross,['-march=rv64gc','-mabi=lp64d','-static'],[args.qemu]),
             ('target',args.native,[],[])):
-        execute(root,side+'-build',[cc,'-std=gnu11','-O2','-DRV2X86_NO_MAIN',*flags,
+        execute(root,side+'-build',[cc,'-std=gnu11','-O2',*(['-no-pie'] if args.trace_backends else []),'-DRV2X86_NO_MAIN',*flags,
                                    side+'.c','driver.c','-o',side])
         # Preserve actual compiled function bytes for subsequent trace attribution.
         disassembler = args.cross_objdump if side=='source' else args.native_objdump
-        listing = execute(root,side+'-disassembly',[disassembler,'-d',side])
+        listing = execute(root,side+'-disassembly',[disassembler,'-w','-d',side])
         marker = '<'+probe['name']+'>:'
         check(listing.count(marker)==1, 'Expected one compiled function: '+side)
         section = listing.split(marker,1)[1].split('\n\n',1)[0]
@@ -69,8 +77,11 @@ def compare(root, req, args, key):
         stdout = execute(root,side+'-run',runner+['./'+side])
         observed.append(stdout)
         count = audit(probe,stdout)
+        if args.trace_backends:
+            traces[side] = capture(root,side,probe,listing,manifest)
+            print(key,side,traces[side],flush=True)
     check(observed[0]==observed[1],'Differential mismatch')
-    return dict(observationsPerSide=count,probeIdentity=probe['probeIdentity'],sequence=sequence,
+    return dict(traces=traces,observationsPerSide=count,probeIdentity=probe['probeIdentity'],sequence=sequence,
                 source=digest(root/'source.c'),target=digest(root/'target.c'))
 
 
@@ -83,6 +94,7 @@ def main():
     parser.add_argument('--cross-objdump',default='riscv64-linux-gnu-objdump')
     parser.add_argument('--native-objdump',default='objdump')
     parser.add_argument('--qemu',default='qemu-riscv64')
+    parser.add_argument('--trace-backends',type=Path)
     parser.add_argument('--jobs',type=int,default=1)
     args = parser.parse_args()
     archive = Path('experiment/corpus/rv64-semantic-corpus-400.zip')
@@ -102,7 +114,7 @@ def main():
         source = Path((doc.get('request') or {}).get('sourcePath',''))
         if source.parent==out/'input':
             records.setdefault(source.stem,[]).append(doc)
-    summary = dict(scope='bounded functional differential only',claimsL3=False,matched={},errors={})
+    summary = dict(scope='bounded local machine observations' if args.trace_backends else 'bounded functional differential only',claimsL3=False,matched={},errors={})
     for key in sorted(inputs):
         root = out/key
         root.mkdir()
