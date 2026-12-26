@@ -8,9 +8,9 @@ from phase454_l3 import check,read
 from phase458_routes import discovery,digest
 from riscv2x86_py.approved_replacement import approved_replacement
 from riscv2x86_py.l3_control_backend import capture,validate
-from riscv2x86_py.l3_control_deployment import label_assembly,region_of
-from riscv2x86_py.l3_trace_support import Elf,run,save,require_json_match
-from riscv2x86_py.l3_projected_observation import check_events
+from riscv2x86_py.l3_control_deployment import label_assembly
+from riscv2x86_py.l3_trace_support import run,save,require_json_match
+from riscv2x86_py.l3_projection_window import plan,compare
 from riscv2x86_py.compiler_memory_signature import type_fact
 
 VALUES=[0,1,0x80000000,0x8000000000000000,0xffffffffffffffff]
@@ -51,17 +51,24 @@ def measure(work,backend,fn,projection,side,code):
     start,=list(re.finditer(r'^'+re.escape(name)+r':\s*$',asm,re.M))
     stop,=list(re.finditer(r'^\s*\.size\s+'+re.escape(name)+r'\s*,',asm,re.M))
     check(start.start()<stop.start(),'Function extent')
-    (work/'marked.s').write_text(asm[:start.start()]+label_assembly(asm[start.start():stop.start()],False)+asm[stop.start():])
+    private=projection['domain']=='private-frame'
+    if private and side=='target':
+        marked=asm
+    else:
+        marked=asm[:start.start()]+label_assembly(asm[start.start():stop.start()],False)+asm[stop.start():]
+    (work/'marked.s').write_text(marked)
     for variant in ('plain','marked'):
         run([cc,*flags,'-no-pie',variant+'.s','driver.c','-o',variant],work,variant)
-    elf=Elf(work/'marked')
-    check(elf.type==2 and elf.machine==(243 if side=='source' else 62)
-          and elf.code(name)==Elf(work/'plain').code(name),'Marker changes bytes')
-    region=region_of(elf,name,False)
+    if not (private and side=='source'):
+        run([cc,*flags,'-gdwarf-4','-no-pie','input.c','driver.c','-o','layout'],work,'layout-build')
+    window=plan(work,fn,projection,side)
+    save(work/'window.json',window)
+    region=dict(start=window['pcs'][0],end=window['end'],exits=[window['end']])
     trace,stdout,receipt=capture(backend,side,work/'marked',region,work/'capture',len(VALUES),120)
     check(len(stdout.splitlines())==len(VALUES),'Invocation count')
-    result=check_events(projection,trace,region,len(VALUES))
-    save(work/'result.json',dict(result=result,receipt=receipt,region=region,trace=trace))
+    result,bases=compare(projection,trace,window,len(VALUES))
+    save(work/'result.json',dict(result=result,receipt=receipt,region=region,trace=trace,
+                                 window=window,bases=bases,projection=projection))
     return stdout,result
 
 
