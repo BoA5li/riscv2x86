@@ -8,6 +8,13 @@ LIMITS=['bounded-acyclic-integer64-control-regions-only','listed-input-vectors-o
         'outside-fragment-effects-not-compared']
 
 
+def scope_matches_region(scope, key):
+    begin, end = scope.get('asmBegin'), scope.get('asmEnd')
+    return (scope.get('schemaVersion')=='riscv2x86.compiler-atomic-function-scope.v1'
+            and all(type(x) is int for x in (begin,end,key.get('beginOffset'),key.get('endOffset')))
+            and 0 <= begin < end and (begin,end)==(key['beginOffset'],key['endOffset']))
+
+
 def spec(finding,functions):
     from .l2_authority import l2_authority_sidecar_from_dict
     from .compiler_provenance import bind_compiler_provenance
@@ -60,6 +67,9 @@ def spec(finding,functions):
         else:conditions=None;arms={'selected':parameter(facts.selected_value_operand_index)}
         proof_identity=facts.facts_identity
         scope=function.get('compilerAtomicFunctionScope') or {}
+        key=fragment['compilerFragmentAuthority'].get('fragmentBindingKey') or {}
+        if not scope_matches_region(scope,key):
+            raise ValueError('L3_CONTROL_COMPILER_REGION_SCOPE_REQUIRED')
         if scope.get('scope')!='single_asm_no_other_memory_or_control_effects' or scope.get('sourceDigest')!=function['sourceDigest'] or scope.get('functionIdentity')!=function['functionId'] or scope.get('scopeIdentity')!=identity({k:v for k,v in scope.items() if k!='scopeIdentity'}):
             raise ValueError('L3_CONTROL_COMPILER_REGION_SCOPE_REQUIRED')
     body={'schemaVersion':'riscv2x86.l3-control-spec.v1','fragmentId':fragment['id'],'programId':ob['programId'],

@@ -852,7 +852,8 @@ def entry_points_from_ast(root, source, *, project_contract=None,
                 function['compilerContinuationSites'] = site_facts
             from .compiler_continuation_sites import atomic_function_scope
             atomic_scope = atomic_function_scope(node, source_digest=source_digest,
-                function_identity=function_identity,source_range=_source_range)
+                function_identity=function_identity,source_range=_source_range,
+                type_resolver=resolve_compiler_type)
             if atomic_scope is not None:
                 function['compilerAtomicFunctionScope'] = atomic_scope
             from .compiler_continuation_sites import memory_store_function_scope

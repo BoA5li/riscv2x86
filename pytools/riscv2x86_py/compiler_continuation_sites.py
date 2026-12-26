@@ -47,11 +47,34 @@ def continuation_sites(function, *, source_digest, function_identity, source_ran
     return {**payload,'siteFactsIdentity':identity(payload)}
 
 
-def atomic_function_scope(function, *, source_digest, function_identity, source_range):
+def _inert_prefix(function, statements, resolve):
+    """Remove only direct nonvolatile scalar parameter discards before the body."""
+    from .compiler_time_scope import _discard_parameter, PARAMETERS
+    params = [n for n in function.get('inner', []) if n.get('kind') == 'ParmVarDecl']
+    ids = [p.get('id') for p in params]
+    if any(not isinstance(i, str) or not i for i in ids) or len(set(ids)) != len(ids):
+        return statements
+    allowed = set()
+    for p in params:
+        typ = p.get('type') or {}
+        spelling = typ.get('desugaredQualType') or typ.get('qualType') or ''
+        if not p.get('inner') and ' '.join(resolve(spelling).split()) in PARAMETERS:
+            allowed.add(p['id'])
+    for i, stmt in enumerate(statements):
+        if not _discard_parameter(stmt, allowed):
+            return statements[i:]
+    return []
+
+
+def atomic_function_scope(function, *, source_digest, function_identity, source_range, type_resolver=str):
     """A before/after-call observation equals the sole asm RMW only in this scope."""
     bodies=[x for x in function.get('inner',[]) if x.get('kind')=='CompoundStmt']
     if len(bodies)!=1:return None
     statements=bodies[0].get('inner',[])
+    if statements and statements[0].get('kind')=='CStyleCastExpr':
+        statements=_inert_prefix(function, statements, type_resolver)
+    if any(s.get('kind')=='ReturnStmt' for s in statements[:-1]):
+        return None
     asm=[x for x in statements if x.get('kind')=='GCCAsmStmt']
     if len(asm)!=1:return None
     declarations={x.get('id') for x in function.get('inner',[]) if x.get('kind')=='ParmVarDecl'}
