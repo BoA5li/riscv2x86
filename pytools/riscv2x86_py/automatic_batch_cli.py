@@ -874,6 +874,10 @@ def entry_points_from_ast(root, source, *, project_contract=None,
             from .compiler_memory_signature import export as memory_signature
             memory_call=memory_signature(function,param_types,return_type,resolve_compiler_type)
             if memory_call is not None:function['compilerMemoryCallSignature']=memory_call
+            from .l3_control_binding import region as control_region
+            control=control_region(node,function,_source_range,_asm_operand_expressions,
+                                   _decl_identity,resolve_compiler_type)
+            if control is not None:function['compilerControlRegion']=control
             from .compiler_program_regions import export as program_regions
             regions=program_regions(node,source_digest=source_digest,function_identity=function_identity,source_range=_source_range)
             if regions is not None:function['compilerProgramRegions']=regions

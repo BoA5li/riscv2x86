@@ -69,9 +69,9 @@ def bound_inputs(source,target,report,finding,clang):
     if len(matches)!=1:raise ValueError('L3_CONTROL_FUNCTION_IDENTITY_MISMATCH')
     function=matches[0];call=signature(function);plan=samples(control,call)
     from .automatic_batch_cli import inspect_entry_points
-    _,fresh=inspect_entry_points(Path(source),clang=clang)
+    _,fresh=inspect_entry_points(Path(source),clang=clang,translation_only=True)
     used=('functionId','sourceDigest','parameterTypes','returnType','l2OperandBoundary',
-          'compilerIntegerCallSignature','compilerAtomicFunctionScope','compilerContinuationSites')
+          'compilerControlRegion','compilerMemoryCallSignature','compilerIntegerCallSignature','compilerAtomicFunctionScope','compilerContinuationSites')
     matches=[fn for fn in fresh if fn.get('functionId')==function['functionId']]
     if len(matches)!=1 or any(matches[0].get(k)!=function.get(k) for k in used):raise ValueError('L3_CONTROL_COMPILER_FACT_REBUILD_MISMATCH')
     if function['functionId']!=control['functionId']:raise ValueError('L3_CONTROL_FUNCTION_IDENTITY_MISMATCH')
@@ -83,13 +83,19 @@ def bound_inputs(source,target,report,finding,clang):
 def side_source(path,side,control,function,clang):
     data=Path(path).read_bytes()
     if control['kind']!='asm_goto':return data,None
-    if side=='source':sites=function['compilerContinuationSites']
+    if side=='source':sites=function.get('compilerContinuationSites') or function.get('compilerControlRegion')
     else:
         from .automatic_batch_cli import inspect_entry_points
-        _,functions=inspect_entry_points(Path(path),clang=clang,target_isa='x86_64')
+        _,functions=inspect_entry_points(Path(path),clang=clang,target_isa='x86_64',translation_only=True)
         matches=[f for f in functions if f['name']==function['name']]
         if len(matches)!=1:raise ValueError('L3_CONTROL_TARGET_COMPILER_FUNCTION_AMBIGUOUS')
-        sites=matches[0].get('compilerContinuationSites')
+        sites=matches[0].get('compilerContinuationSites') or matches[0].get('compilerControlRegion')
+    if sites and sites.get('schemaVersion')=='riscv2x86.compiler-control-region.v1':
+        if not sites.get('labels'):
+            raise ValueError('L3_CONTROL_TARGET_CONTINUATIONS_REQUIRED')
+        if side!='source' and (sites['inputParameters']!=function['compilerControlRegion']['inputParameters']
+                              or sites['inertPointers']!=function['compilerControlRegion']['inertPointers']):
+            raise ValueError('L3_CONTROL_TARGET_PARAMETERS_CHANGED')
     if not sites or sites['sourceDigest']!=digest(path):raise ValueError('L3_CONTROL_CONTINUATION_SOURCE_CHANGED')
     return instrument(data,sites),sites
 
@@ -115,7 +121,7 @@ def build_side(path,side,control,call,plan,function,backend,artifact,work,clang)
     c=work/'input.c';c.write_bytes(data);assembly=work/'compiler.s';marked=work/'region.s';obj=work/'region.o';wrapper=work/'harness.c';binary=work/'program';cc=backend[side+'Compiler']
     from .project_validation_operation import require_compiler
     require_compiler(side,cc)
-    run([cc,*flags(side),'-S',c,'-o',assembly],work,'compile')
+    run([cc,*flags(side),'-Dmain=__rv2x86_uninvoked_entry','-S',c,'-o',assembly],work,'compile')
     marked.write_text(label_assembly(assembly.read_text(),control['kind']=='asm_goto'))
     run([cc,*flags(side),'-c',marked,'-o',obj],work,'assemble')
     original=Elf(artifact.artifact_path)

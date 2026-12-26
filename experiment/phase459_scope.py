@@ -16,13 +16,13 @@ def main():
     root=args.pilot.resolve()
     audit=read(root/'audit.json')
     check(audit['defaultBatch']==read(root/'batch/batch-evaluation.json')['batchIdentity'],'Wrong batch')
-    wanted={str((root/'input'/(key+'.c')).resolve()) for key in audit['requiresExecution']}
+    wanted={(root/'input'/(key+'.c')).resolve() for key in audit['requiresExecution']}
     seen=set()
     for path in sorted(root.rglob('*.l3-intent-production.json')):
         if path.relative_to(root).parts[0]=='configured':
             continue
         req=read(path).get('request') or {}
-        if req.get('sourcePath') not in wanted:
+        if not req.get('sourcePath') or Path(req['sourcePath']) not in wanted:
             continue
         src=Path(req['sourcePath'])
         check(src not in seen and req['sourceDigest']==digest(src),'Duplicate or changed input')
@@ -32,7 +32,7 @@ def main():
         if not relevant:
             continue
         print(src.name,src.read_text(),flush=True)
-        _,fresh=inspect_entry_points(src,clang=args.clang,target_isa='riscv64')
+        _,fresh=inspect_entry_points(src,clang=args.clang,target_isa='riscv64',translation_only=True)
         for item in relevant:
             f=item['finding']
             frag=f['fragment']
@@ -51,7 +51,8 @@ def main():
                 scope=fn.get('compilerAtomicFunctionScope') or {}
                 result={k:fn.get(k) for k in ('parameterTypes','pointerParameters','returnType','arity')}
                 result.update(scope=scope.get('scope'),regionMatch=scope_matches_region(scope,key),
-                              continuation=bool(fn.get('compilerContinuationSites')),
+                              continuation=bool(fn.get('compilerContinuationSites') or (fn.get('compilerControlRegion') or {}).get('labels')),
+                              controlRegion=fn.get('compilerControlRegion'),
                               callFacts=sorted(k for k in fn if 'Call' in k or 'Signature' in k))
                 if f['l2SemanticProfile']['patternKind']!='atomic':
                     try:

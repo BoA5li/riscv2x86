@@ -32,8 +32,16 @@ def build(findings,functions,capabilities):
             except (OSError,ValueError,KeyError,TypeError,IndexError) as exc:
                 route_reasons.append('L3_PLAN_ATOMIC_PREREQUISITE:'+str(exc))
         if mechanism == "control" and "l2AuthoritySidecar" not in f["approvalArtifact"]:
-            mechanism = "unavailable"
-            route_reasons.append("L3_PLAN_CONTROL_AUTHORITY_REQUIRED")
+            if kind=='asm_goto' and f['approvalArtifact'].get('l2AsmGotoProofFacts'):
+                from .l3_control_spec import spec
+                try:
+                    spec(f,functions)
+                except (KeyError,ValueError,TypeError,IndexError) as exc:
+                    mechanism='unavailable'
+                    route_reasons.append('L3_PLAN_CONTROL_PREREQUISITE:'+str(exc))
+            else:
+                mechanism = "unavailable"
+                route_reasons.append("L3_PLAN_CONTROL_AUTHORITY_REQUIRED")
         if obligations.get("logicalProjection") is not None:
             mechanism = "unavailable"
             route_reasons.append("L3_PLAN_LOGICAL_PROJECTION_OBSERVER_REQUIRED")

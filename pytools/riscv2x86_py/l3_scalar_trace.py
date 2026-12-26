@@ -89,7 +89,7 @@ def vector_harness(scope, samples, *, plan=None):
     signature=scope['callSignature']
     if plan is None:plan=sample_plan(signature,samples)
     else:
-        from .l3_scalar_call import validate_signature
+        from .l3_control_binding import validate as validate_signature
         from .l3_trace_support import identity
         validate_signature(signature)
         if (plan.get('signatureIdentity')!=signature['signatureIdentity'] or type(samples) is not int
@@ -102,6 +102,9 @@ def vector_harness(scope, samples, *, plan=None):
     data=',\n'.join('{'+','.join('UINT64_C(0x'+x+')' for x in row)+'}' for row in plan['inputs'])
     arguments=[]
     for i,p in enumerate(signature['parameters']):
+        if i in signature.get('inertPointers',[]):
+            arguments.append('&('+p['pointee']['cType']+'){0}')
+            continue
         x=f'inputs[sample][{i}]'
         # Every conversion to int64_t is in range; subtraction remains in range.
         arguments.append(f'({x} <= INT64_MAX ? (int64_t){x} : -INT64_C(1)-(int64_t)(UINT64_MAX-{x}))'
