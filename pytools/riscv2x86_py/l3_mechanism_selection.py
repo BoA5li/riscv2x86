@@ -12,6 +12,18 @@ from .validation_timing import timed
 SCHEMA='riscv2x86.l3-mechanism-selections.v1'
 
 
+LOCAL = {'projection':'control', 'local-atomic':'atomic', 'local-lrsc':'lrsc'}
+
+
+def local_policy(backends):
+    keys = set(backends)
+    if not keys.intersection(LOCAL):
+        return False
+    if keys != {'projection'} and not keys <= {'local-atomic','local-lrsc'}:
+        raise ValueError('L3_LOCAL_MIXED_BUILD_PROFILES')
+    return True
+
+
 def load(path,*,progress=None):
     from .atomic_validation_operation import (current as atomic_current,
         checked as atomic_checked,AtomicValidationOperation,leaf_epoch_active,enabled)
@@ -48,7 +60,7 @@ def _load_joint_operation(value):
 @timed('joint.mechanism-selection-full-validation')
 def _load(path,*,progress=None):
     path=Path(path).resolve();selection_digest=digest(path);raw=json.loads(path.read_text())
-    if not isinstance(raw,dict) or set(raw)!={'schemaVersion','backends'} or raw['schemaVersion']!=SCHEMA or not isinstance(raw['backends'],dict) or not raw['backends'] or set(raw['backends'])-{'memory','control','scalar-program','fence','atomic','lrsc','joint'}:raise ValueError('L3_MECHANISM_SELECTION_INVALID')
+    if not isinstance(raw,dict) or set(raw)!={'schemaVersion','backends'} or raw['schemaVersion']!=SCHEMA or not isinstance(raw['backends'],dict) or not raw['backends'] or set(raw['backends'])-set(LOCAL)-{'memory','control','scalar-program','fence','atomic','lrsc','joint'}:raise ValueError('L3_MECHANISM_SELECTION_INVALID')
     from .l3_memory_backend import validate_backend
     from .l3_control_backend import validate as control
     from .l3_program_backend import validate as program
@@ -57,10 +69,12 @@ def _load(path,*,progress=None):
     from .l3_lrsc_backend import validate as lrsc
     from .l3_joint_backend import validate as joint
     from .l3_backend_validation import BackendValidationSession
+    local_policy(raw['backends'])
     result={};roots=[]
     validators={'memory':validate_backend,'control':control,'scalar-program':program,'fence':fence,'atomic':atomic,'lrsc':lrsc,'joint':joint}
     with BackendValidationSession(progress) as context:
-        for name,p in sorted(raw['backends'].items()):
+        for key,p in sorted(raw['backends'].items()):
+            name=LOCAL.get(key,key)
             if not isinstance(p,str) or not p:raise ValueError('L3_MECHANISM_BACKEND_PATH_INVALID')
             p=str((Path(p) if Path(p).is_absolute() else path.parent/p).resolve())
             if progress:progress({'stage':'mechanism-validation','mechanism':name,'state':'started'})
@@ -69,7 +83,7 @@ def _load(path,*,progress=None):
                context.check(validate_backend,p) if name=='memory' else
                validators[name](p,_context=context))
             if digest(p)!=before:raise ValueError('L3_MECHANISM_BACKEND_CHANGED_DURING_VALIDATION')
-            result[name]={'path':p,'digest':before,'backendIdentity':b['backendIdentity']}
+            result[key]={'path':p,'digest':before,'backendIdentity':b['backendIdentity']}
             if name not in {'control','memory'}:roots.append((validators[name],p,b))
             if progress:progress({'stage':'mechanism-validation','mechanism':name,'state':'complete'})
         for validator,p,expected in roots:
@@ -108,6 +122,9 @@ def plan(findings,functions,selections):
 
 
 def produce(request,selections):
+    if local_policy(selections):
+        from .l3_discovery import produce as discover
+        return discover(request)
     from .l3_program_intent import produce as program_produce
     from .l3_control_intent import produce as control_produce
     from .l3_trace_intent import produce as memory_produce
@@ -136,6 +153,9 @@ def build_route(config):
             selections=load(config['selectionPath']);c=dict(config['routeConfig'])
             report=Path(c['reportPath']);findings=json.loads(report.read_text())['findings']
             functions=json.loads(report.with_name('compiler-candidates.json').read_text())['functions']
+            if local_policy(selections):
+                from .l3_bound_observer import execute
+                return execute(c,selections,**kwargs)
             _,kind=plan(findings,functions,selections);selected=selections[kind]
             c.update(backendPath=selected['path'],backendDigest=selected['digest'])
             if kind=='memory':

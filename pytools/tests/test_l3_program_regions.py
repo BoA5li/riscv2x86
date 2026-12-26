@@ -189,7 +189,7 @@ def test_audit_consumer_closes_all_members_and_bindings(tmp_path,monkeypatch,mut
     for i,r in enumerate(manifest.requirements):
         a=replace(_translation(),fragment_id=r['fragmentId'],proof_identity=r['proofIdentity'],effect_relation_set_identity=r['approvedTargetRelationIdentity'])
         idx=[m['fragmentId'] for m in s['members']].index(r['fragmentId']);reports=route.project(group,idx);prior=[SimpleNamespace(evidence_identity=identity(str(n))) for n in range(3)]
-        result,cmp=route.fragment_result(r,group,reports,a,source,target,prior);context=L3ExecutionContext.create(source,target)
+        result,cmp=route.fragment_result(r,group,reports,a,source,target,prior,'architectural');context=L3ExecutionContext.create(source,target)
         d={'programCapturePath':str(path),'programCaptureDigest':route.digest(path),'programCaptureIdentity':group['groupIdentity'],'platformReports':reports,
             'fragmentResult':result,'comparison':cmp,'reasonCodes':cmp['reasonCodes'],'executionBindings':{side:context.request_binding(side) for side in ('source','target')},'physicalMicroarchitectureClaimed':False}
         raw=dict(asdict(a),preservation_mode=a.preservation_mode.value,ignored_source_state=list(a.ignored_source_state))

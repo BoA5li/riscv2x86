@@ -1157,7 +1157,9 @@ def prepare_automatic_inventory(
                 privileged_config_directory,l2_provider_directory,csr_environment_contract_directory,instruction_stream_sync_directory)) or l3_diagnostic:
             raise ValueError('L3_TRACE_EXPLICIT_ROUTE_MIXING_UNSUPPORTED')
         if trace_selections is not None:
-            selection_kind=next(iter(trace_selections))
+            from .l3_mechanism_selection import LOCAL, local_policy
+            key=next(iter(trace_selections))
+            selection_kind=LOCAL.get(key,key)
             if selection_kind=='memory':
                 from .l3_memory_backend import validate_backend
             elif selection_kind=='joint':
@@ -1808,6 +1810,8 @@ def prepare_automatic_inventory(
                     workDirectory='${WORK_DIR}/l3-program-regions',clang=str(Path(shutil.which('clang') or 'clang').resolve()))
             if trace_selections is not None:
                 route=validators['L3']['config'];route['clang']=str(Path(shutil.which('clang') or 'clang').resolve())
+                if local_policy(trace_selections):
+                    route['localObservation'] = True
                 validators['L3']={'type':'l3-mechanism-route','config':{'schemaVersion':'riscv2x86.l3-mechanism-route.v1',
                     'selectionPath':str(Path(l3_mechanism_selections).resolve()),'selectionDigest':_digest(Path(l3_mechanism_selections)),'routeConfig':route}}
         from .immutable_sync import DOMAIN
@@ -1853,6 +1857,12 @@ def prepare_automatic_inventory(
                        if "L2" in validators else "riscv2x86.l1-observable-comparison.v1"
                    ),
                    "validationUnit": "program", "validationGroupId": "", "selectedAttemptIds": []}
+        if trace_selections and set(trace_selections) <= {'local-atomic','local-lrsc'}:
+            if project_contract or explicit_l2_providers or mode != 'main':
+                raise ValueError('L3_LOCAL_RMW_MAIN_BUILD_REQUIRED')
+            argv=request['sourceBuild']['command']
+            argv[argv.index('-O0')]='-O2'
+            request['targetBuild']['command'].append('--local-rmw-o2')
         if any(p['validatorType'] in {'controlled-time-validation','l2-instruction-visibility-harness'} for p in explicit_l2_providers):
             if link_kind != 'shared_library':
                 raise ValueError('OBSERVATION_SHARED_LIBRARY_BUILD_REQUIRED')

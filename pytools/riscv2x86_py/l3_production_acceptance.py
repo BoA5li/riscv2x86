@@ -77,6 +77,11 @@ def _audit_evaluation(evaluation, *, scoped_fences=False):
         return result
     if evaluation.get('status') != 'verified':
         raise ValueError('l3.acceptance.evaluation-not-verified')
+    if any(_detail(layer).get('schemaVersion')=='riscv2x86.bound-local-observation.v1'
+           for attempt in evaluation.get('attempts',[])
+           for layer in (attempt.get('validation') or {}).get('layers',[]) if layer.get('level')=='L3'):
+        from .l3_bound_observer import audit_evaluation as local_audit
+        return local_audit(evaluation)
     from .l3_policy_evidence import system_candidate
     if system_candidate(evaluation):
         from .l3_system_route import audit_result
@@ -234,3 +239,4 @@ def main():
 
 if __name__ == '__main__':
     raise SystemExit(main())
+

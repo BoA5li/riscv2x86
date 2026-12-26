@@ -933,7 +933,22 @@ def run_evaluation(
                                        and isinstance(item.get("fragment"), Mapping)
                                        and item["fragment"].get("id") == attempt.fragment_id)
                         try:
-                            validate_receipt(finding, translation, source_path, report)
+                            receipt_profile = validate_receipt(finding, translation, source_path, report)
+                            if (l3_descriptor.get("type") == "l3-mechanism-route" and
+                                    l3_descriptor.get("config",{}).get("routeConfig",{}).get("localObservation") is True and
+                                    effective_plan.profile is ValidationProfile.MICROARCH and
+                                    receipt_profile.intent_kind.value == "none" and
+                                    not receipt_profile.required_properties and l3_manifest):
+                                from .l3_discovery import POLICY as discovery_policy
+                                row, = [r for r in l3_manifest["requirements"]
+                                        if r["findingId"] == attempt.finding_id]
+                                if (l3_profile.get("sourceIntent") == discovery_policy and
+                                        row["profileIdentity"] == receipt_profile.profile_identity and
+                                        row["eligibilityStatus"] == "not_applicable" and
+                                        not row["requiredProperties"]):
+                                    effective_plan = replace(effective_plan, experiment_contract_id="",
+                                                             profile=ValidationProfile.ARCHITECTURAL)
+                                    profile_reason = "l3.discovery.not_applicable"
                         except (OSError, ValueError, KeyError, TypeError) as exc:
                             if not scoped_l3:
                                 raise

@@ -90,10 +90,19 @@ def comparison(reports,control):
 
 
 def dimensions(contract,reports,bindings,artifact,source,target,prior,l2_scope):
-    req=contract['requirement'];results=comparison(reports,contract['deployment']['spec']);items=[]
+    req=contract['requirement'];results=comparison(reports,contract['deployment']['spec'])
+    comparisons={p['propertyId']:results['control' if p['dimension']=='control_flow' else 'memory']
+                 for p in req['requiredProperties']}
+    return close_dimensions(contract,reports,bindings,artifact,source,target,prior,l2_scope,
+                            comparisons,LIMITS),results
+
+
+def close_dimensions(contract,reports,bindings,artifact,source,target,prior,l2_scope,comparisons,limits):
+    req=contract['requirement']
+    items=[]
     execution=identity({'context':bindings['source']['contextIdentity'],'reports':reports,'deployment':contract['deployment']['deploymentIdentity']})
     for prop in req['requiredProperties']:
-        cmp=results['control' if prop['dimension']=='control_flow' else 'memory']
+        cmp=comparisons[prop['propertyId']]
         body={'schemaVersion':'riscv2x86.l3-dimension-result.v1','fragmentId':req['fragmentId'],'programId':req['programId'],**prop,
               'status':cmp['status'],'claimScope':'architectural_intent','requirementIdentity':req['requirementIdentity'],
               'profileIdentity':req['profileIdentity'],'contractIdentity':contract['contractIdentity'],
@@ -102,9 +111,9 @@ def dimensions(contract,reports,bindings,artifact,source,target,prior,l2_scope):
               'sourceEnvironmentIdentity':identity(reports['source']['environment']),'targetEnvironmentIdentity':identity(reports['target']['environment']),
               'executionIdentity':execution,'comparisonEvidenceIdentity':identity({'property':prop,'comparison':cmp}),
               'l0EvidenceIdentity':prior[0].evidence_identity,'l1EvidenceIdentity':prior[1].evidence_identity,'l2EvidenceIdentity':prior[2].evidence_identity,
-              'l2ClaimScope':l2_scope,'declaredLimitations':sorted(LIMITS),'uncoveredEffects':[],'reasonCodes':cmp['reasonCodes']}
+              'l2ClaimScope':l2_scope,'declaredLimitations':sorted(limits),'uncoveredEffects':[],'reasonCodes':cmp['reasonCodes']}
         items.append(dict(body,resultIdentity=identity(body)))
-    return close_fragment(req,items,claim_scope='architectural_intent'),results
+    return close_fragment(req,items,claim_scope='architectural_intent')
 
 
 def replay(detail,source,target):

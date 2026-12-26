@@ -285,6 +285,10 @@ def _run_case(case: Mapping[str, object], output: Path) -> dict[str, object]:
     l3_statistical = []
     l3_specialized = []
     l3_fragments = []
+    local_errors = []
+    descriptor = request_value.get('runtimeRegistryTemplate',{}).get('validators',{}).get('L3',{})
+    local_config = descriptor.get('config',{}) if descriptor.get('type')=='l3-mechanism-route' else {}
+    local_expected = local_config.get('routeConfig',{}).get('localObservation') is True
     for attempt in result.get("attempts", []):
         validation = attempt.get("validation") if isinstance(attempt, Mapping) else None
         for layer in validation.get("layers", []) if isinstance(validation, Mapping) else []:
@@ -302,12 +306,19 @@ def _run_case(case: Mapping[str, object], output: Path) -> dict[str, object]:
                 reports = detail.get("platformReports")
                 if isinstance(reports, Mapping) and set(reports) == {"source", "target"}:
                     try:
+                        if local_expected or detail.get("schemaVersion") == "riscv2x86.bound-local-observation.v1":
+                            from .l3_bound_observer import audit
+                            if not local_expected:
+                                raise ValueError("L3_LOCAL_UNREQUESTED")
+                            audit(result,attempt,layer,detail,local_config)
                         fragment = parse_fragment(fragment_result)
                         for result_dimension in fragment["dimensionResults"].values():
                             parse_dimension(result_dimension, source_report=reports["source"],
                                             target_report=reports["target"])
                         l3_fragments.append(dict(fragment))
-                    except (ValueError, TypeError, KeyError):
+                    except (ValueError, TypeError, KeyError, OSError, IndexError) as exc:
+                        if local_expected:
+                            local_errors.append("l3.local.audit:" + str(exc))
                         program_levels["L3"] = "inconclusive"
             item = (detail if isinstance(detail, Mapping) and
                     detail.get("schemaVersion") == "riscv2x86.l3-concurrency-campaign-result.v1"
@@ -433,7 +444,7 @@ def _run_case(case: Mapping[str, object], output: Path) -> dict[str, object]:
             l3_coverage = {"error": "l3.coverage.evidence-invalid: " + str(exc)}
             program_levels["L3"] = "inconclusive"
     case_status = result["status"]
-    case_reasons = list(result.get("reasonCodes", []))
+    case_reasons = list(result.get("reasonCodes", [])) + local_errors
     if ("L3" in level_statuses and case_status == "verified" and
             program_levels["L3"] not in {"verified", "diagnostic_verified", "not_applicable"}):
         case_status = "failed" if program_levels["L3"] == "failed" else "inconclusive"

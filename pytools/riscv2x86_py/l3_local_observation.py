@@ -79,14 +79,20 @@ def capture(root,side,probe,listing,backend_path):
     replay=amo.parse_capture(raw.read_text(),evidence['token'],'riscv64' if side=='source' else 'x86_64',
                              plan['region'],count)
     require_json_match(observed,replay,'LOCAL_TRACE_REPLAY')
+    results,shapes=check_trace(family,backend,side,probe,plan,replay,count)
+    report=dict(scope='bounded-stack-rmw-observation',claimsL3=False,probeIdentity=probe['probeIdentity'],
+                binary=before,backend=backend['backendIdentity'],window=plan,results=results,
+                evidence=evidence,callbackShapes=shapes)
+    save(work/'observations.json',report)
+    return dict(identity=identity(report),completed=count,retries=sum(r['attempts']-1 for r in results))
+
+
+
+def check_trace(family,backend,side,probe,plan,replay,count):
     if family is lrsc:
         shapes={k:lrsc.callback_shape(backend,side,probe['operation']['width_bits'],plan['orderingBits'],k)
                 for k in ('failure','success')}
     else:
         shapes={'success':amo.callback_shape(backend,side,plan['instruction'])}
     results=observe(plan,probe,replay,shapes,count)
-    report=dict(scope='bounded-stack-rmw-observation',claimsL3=False,probeIdentity=probe['probeIdentity'],
-                binary=before,backend=backend['backendIdentity'],window=plan,results=results,
-                evidence=evidence,callbackShapes=shapes)
-    save(work/'observations.json',report)
-    return dict(identity=identity(report),completed=count,retries=sum(r['attempts']-1 for r in results))
+    return results,shapes

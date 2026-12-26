@@ -1,69 +1,21 @@
 """Bounded projected-fragment measurements. No production coverage credit."""
 import argparse
 import json
-import re
 import tempfile
 from pathlib import Path
 from phase454_l3 import check,read
 from phase458_routes import discovery,digest
 from riscv2x86_py.approved_replacement import approved_replacement
 from riscv2x86_py.l3_control_backend import capture,validate
-from riscv2x86_py.l3_control_deployment import label_assembly
 from riscv2x86_py.l3_trace_support import run,save,require_json_match
-from riscv2x86_py.l3_projection_window import plan,compare
-from riscv2x86_py.compiler_memory_signature import type_fact
+from riscv2x86_py.l3_projection_window import compare
 
-VALUES=[0,1,0x80000000,0x8000000000000000,0xffffffffffffffff]
-
-
-def driver(fn):
-    sig=fn['compilerMemoryCallSignature']
-    name=fn['name']
-    check(re.fullmatch(r'[a-zA-Z_]\w*',name,re.ASCII) and sig['result']==type_fact('unsigned long')
-          and [{k:v for k,v in p.items() if k!='declarationIdentity'} for p in sig['parameters']]
-          ==[type_fact(t) for t in ('unsigned long','unsigned long','unsigned long *')],'Unsupported ABI')
-    return '''#include <stdio.h>
-extern unsigned long NAME(unsigned long,unsigned long,unsigned long *);
-int main(void){
- unsigned long v[]={VALUES};
- for(unsigned i=0;i<sizeof(v)/sizeof(v[0]);i++){
-    unsigned long cell=v[i], out=NAME(v[i],~v[i],&cell);
-    printf("%u %016lx %016lx\\n",i,out,cell);
- }
- return 0;
-}
-'''.replace('VALUES',','.join(str(x)+'UL' for x in VALUES)).replace('NAME',name)
+from riscv2x86_py.l3_projection_measurement import prepare,driver,VALUES
 
 
 def measure(work,backend,fn,projection,side,code):
-    check(side in ('source','target'),'Invalid projection side')
+    window,region=prepare(work,backend,fn,projection,side,code,run=run,driver=driver)
     work=work/side
-    work.mkdir()
-    cc=backend[side+'Compiler']
-    flags=['-std=gnu11','-O0','-fno-lto','-DRV2X86_NO_MAIN']
-    if side=='source':flags+=['-march=rv64gc','-mabi=lp64d']
-    else:flags+=['-fPIC']
-    (work/'input.c').write_bytes(code)
-    (work/'driver.c').write_text(driver(fn))
-    run([cc,*flags,'-S','input.c','-o','plain.s'],work,'compile')
-    asm=(work/'plain.s').read_text()
-    name=fn['name']
-    start,=list(re.finditer(r'^'+re.escape(name)+r':\s*$',asm,re.M))
-    stop,=list(re.finditer(r'^\s*\.size\s+'+re.escape(name)+r'\s*,',asm,re.M))
-    check(start.start()<stop.start(),'Function extent')
-    private=projection['domain']=='private-frame'
-    if private and side=='target':
-        marked=asm
-    else:
-        marked=asm[:start.start()]+label_assembly(asm[start.start():stop.start()],False)+asm[stop.start():]
-    (work/'marked.s').write_text(marked)
-    for variant in ('plain','marked'):
-        run([cc,*flags,'-no-pie',variant+'.s','driver.c','-o',variant],work,variant)
-    if not (private and side=='source'):
-        run([cc,*flags,'-gdwarf-4','-no-pie','input.c','driver.c','-o','layout'],work,'layout-build')
-    window=plan(work,fn,projection,side)
-    save(work/'window.json',window)
-    region=dict(start=window['pcs'][0],end=window['end'],exits=[window['end']])
     trace,stdout,receipt=capture(backend,side,work/'marked',region,work/'capture',len(VALUES),120)
     check(len(stdout.splitlines())==len(VALUES),'Invocation count')
     result,bases=compare(projection,trace,window,len(VALUES))

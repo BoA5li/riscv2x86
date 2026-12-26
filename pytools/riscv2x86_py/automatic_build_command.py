@@ -31,6 +31,7 @@ def main() -> int:
     parser.add_argument("--repository-root")
     parser.add_argument("--project-build-contract")
     parser.add_argument("--project-side",choices=("source","target"),default="target")
+    parser.add_argument("--local-rmw-o2", action="store_true")
     args = parser.parse_args()
     if args.kind=='object' and not args.project_build_contract:
         parser.error('object output requires an explicit project build contract')
@@ -58,7 +59,7 @@ def main() -> int:
         except (OSError,ValueError,subprocess.SubprocessError) as exc:
             print('project build failed: '+str(exc),file=__import__('sys').stderr)
             return 2
-    flags = ["-Wall", "-Wextra", "-O0", "-fno-lto"]
+    flags = ["-Wall", "-Wextra", "-O2" if args.local_rmw_o2 else "-O0", "-fno-lto"]
     if args.kind == "shared_library":
         flags.append("-fPIC")
     flags.extend("-I" + item for item in dependencies.include_directories)
