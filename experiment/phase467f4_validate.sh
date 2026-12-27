@@ -24,7 +24,7 @@ done
 test -x "$FRONTEND"
 test ! -e "$B" || { echo "Use a fresh LOGDIR"; exit 2; }
 stage=regression
-"$PY" -m pytest -q pytools/tests/test_{phase467d_audit,l3_local_dispatch,l3_discovery,l3_route_prerequisites,l3_bound_observer,l3_static_rmw_link,l3_region_dispatch,l3_memory_trace,l3_control_spec,l3_mixed_control,l3_control_backend}.py --tb=short -rs --junitxml="$LOGDIR/regression.xml"
+"$PY" -m pytest -q pytools/tests/test_{l2_address_input,l2_static_contract,l2_expression_bindings,phase467d_audit,l3_local_dispatch,l3_discovery,l3_route_prerequisites,l3_bound_observer,l3_static_rmw_link,l3_region_dispatch,l3_memory_trace,l3_control_spec,l3_mixed_control,l3_control_backend}.py --tb=short -rs --junitxml="$LOGDIR/regression.xml"
 "$PY" - "$LOGDIR/regression.xml" <<'PY'
 import sys
 import xml.etree.ElementTree as ET

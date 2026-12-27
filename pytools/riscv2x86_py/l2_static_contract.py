@@ -118,6 +118,15 @@ def export(source, target, renderer, approval, fragment):
                 require("atomicAddressBinding" not in body and not model_binding_reason(
                     item, source.operands.operands, atom, fragment.id), "atomic-address-binding")
                 body["atomicAddressBinding"] = link
+    # The approval receives its serialized facts later. Pin the source-model
+    # proof independently, without rewriting the semantic shell operand modes.
+    if (getattr(getattr(getattr(source, "operation", None), "kind", None), "value", None)
+            in {"load", "store"} and "rvcTemplate" not in body
+            and any(row["access"] == "address" for row in rows)):
+        from .l2_memory_object import memory_proof_facts_from_source_model
+        facts = memory_proof_facts_from_source_model(fragment.id, source)
+        if facts is not None:
+            body["memoryAddressProofIdentity"] = facts.facts_identity
     frame = getattr(target, "virtual_private_frame_constraint", None)
     if frame is not None:
         from .l2_private_frame import capture
@@ -329,6 +338,36 @@ def _atomic_input(fragment, contract, approval, digest, bindings, source):
     return i
 
 
+def _memory_input(fragment, contract, approval, bindings, source, target):
+    """Join the ordinary address to a GNU input only for this proven access."""
+    from .l2_memory_object import memory_proof_facts_from_dict
+    raw = approval.get("l2MemoryProofFacts")
+    require(isinstance(raw, dict), "memory-address-proof")
+    try:
+        facts = memory_proof_facts_from_dict(raw)
+    except (TypeError, ValueError, KeyError) as exc:
+        raise ValueError("l2.interface.memory-address-proof") from exc
+    require(facts.complete and facts.non_atomic
+            and approval.get("proofStatus") == "approved"
+            and approval.get("architectureSemanticsPreserved") is True
+            and contract.get("memoryAddressProofIdentity") == facts.facts_identity
+            and facts.fragment_id == fragment["id"] == approval.get("sourceFragmentId")
+            and approval.get("l2PatternKind") == "memory_" + facts.access_kind
+            and not any(k in contract for k in ("atomicAddressBinding", "rvcMapping", "privateFrame")),
+            "memory-address-proof")
+    i, v = facts.address_operand_index, facts.value_operand_index
+    require([j for j, row in source.items() if row["access"] == "address"] == [i]
+            and i != v and v in source and i >= len(fragment["outputs"])
+            and source[v]["access"] == ("output" if facts.access_kind == "load" else "input")
+            and facts.matches_value_width(source[v]["width"])
+            and i in contract["gnuInputs"] and i in target
+            and target[i]["access"] == "input" and "general_register" in target[i]["classes"]
+            and bindings[i]["access"] == "input" and bindings[i]["valueNodeIdentity"]
+            and bindings[i]["widthBits"] == source[i]["width"] == 64,
+            "memory-address-binding")
+    return i
+
+
 def check_operands(fragment, contract, bindings=None, *, approval=None, replacement=None, digest=None):
     from . import rvc_interface
     if digest is not None:
@@ -366,6 +405,12 @@ def check_operands(fragment, contract, bindings=None, *, approval=None, replacem
             (approval or {}).get("l2PatternKind") == "atomic"
             and any(row["access"] == "address" for row in source.values())):
         atomic_input = _atomic_input(fragment, contract, approval or {}, digest, bindings, source)
+    memory_input = None
+    if ("memoryAddressProofIdentity" in contract or (
+            (approval or {}).get("l2PatternKind") in {"memory_load", "memory_store"}
+            and any(row["access"] == "address" for row in source.values()))):
+        require(digest is not None, "memory-address-authority")
+        memory_input = _memory_input(fragment, contract, approval or {}, bindings, source, target)
     for i, (operand, relation, binding) in enumerate(zip(operands, relations["operands"], bindings)):
         op = source[i]
         require(binding["complete"] is True and type(binding["operandIndex"]) is int
@@ -377,14 +422,14 @@ def check_operands(fragment, contract, bindings=None, *, approval=None, replacem
                 and isinstance(op.get("expression"), str)
                 and operand["exprText"].strip() == op["expression"].strip(),
                 "expression-text-mismatch")
-        gnu_access = "input" if i == atomic_input else op["access"]
+        gnu_access = "input" if i in (atomic_input, memory_input) else op["access"]
         require(binding["access"] == relation["access"] == gnu_access
                 and relation["earlyClobber"] == op["early"]
                 and relation["matchingOutput"] == op["tie"], "operand-relation")
         if operand.get("compilerType"):
             from .compiler_operand_type import compiler_operand_type_from_dict
             typed = compiler_operand_type_from_dict(operand["compilerType"])
-            require(typed.side_effect_free and typed.width_bits == binding["widthBits"]
+            require((i != memory_input or typed.is_pointer) and typed.side_effect_free and typed.width_bits == binding["widthBits"]
                     and (not typed.is_integer or typed.is_signed == (binding["signedness"] == "signed"))
                     and (i >= len(outputs) or typed.modifiable_lvalue), "compiler-type")
         width, sign = binding["widthBits"], binding["signedness"]
