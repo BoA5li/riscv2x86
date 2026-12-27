@@ -186,10 +186,19 @@ def test_projection_stack_protector(tmp_path, rv):
              'input.c','-o','marked'],tmp_path,'marked-build')
     original, linked = (obs.Elf(tmp_path/p) for p in ('original','marked'))
     base, size, idx, _ = linked.symbol('checked')
-    def match(length=1):
+    # Derive the positive window independently of the relocation validator.
+    tool = 'riscv64-linux-gnu-objdump' if rv else 'objdump'
+    listing = obs.run([tool, '-w', '-d', 'marked'], tmp_path, 'listing').stdout
+    rows = obs.instructions(linked, 'checked', listing)
+    first_length = rows[1][0] - base
+    def match(length=first_length):
         return obs._function_matches(original, linked, 'checked', dict(start=base,end=base+length))
     assert original.code('checked') != linked.code('checked')
-    assert match() and not match(size)
+    assert match()
+    assert not match(size)
+    if rv:
+        assert first_length in (2, 4)
+        assert not match(1)
     data = linked.data
     section = linked.sections[idx]
     start = section[4] + base - section[3]
@@ -238,10 +247,11 @@ def test_rv_guard_link_replay(monkeypatch):
         (slot,k,name) in [(0x11e18,4,guard.name),(0x2100,5,fail.name)])
     obj = SimpleNamespace(symbol=lambda n:(0,20,1,2), code=lambda n:before)
     exe = SimpleNamespace(machine=243,type=3,symbol=lambda n:(0x11e18 if n==guard.name else 0x1000,20,1,2))
-    def check(raw=after, start=8):
+    def check(raw=after, start=8, end=12):
         exe.code = lambda n:raw
-        return link.rv_object(obj,exe,'checked',dict(start=0x1000+start,end=0x100c))
+        return link.rv_object(obj,exe,'checked',dict(start=0x1000+start,end=0x1000+end))
     assert check() and not check(start=0)
+    assert not check(start=9) and not check(end=9)
     for i in range(len(after)):
         assert not check(after[:i]+bytes([after[i]^1])+after[i+1:])
     for key in ('r_offset','r_info_type','r_info_sym','r_addend'):
