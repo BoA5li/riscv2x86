@@ -1,0 +1,278 @@
+"""Two-pass local L3 scheduling for independent, closed C programs."""
+import argparse
+from collections import Counter, defaultdict
+import json
+from pathlib import Path
+
+from .l3_mechanism_selection import SCHEMA
+from .l3_intent_requirements import parse_l3_requirement_manifest
+from .translation_validation import program_artifact_from_dict
+from .l3_trace_support import digest
+from .l3_mechanism_selection import local_policy, LOCAL
+
+
+def check(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def read(path):
+    return json.loads(path.read_bytes())
+
+
+def profile(routes):
+    kinds = set(routes)
+    check(kinds and kinds <= LOCAL.keys() and local_policy(kinds), 'unknown local route')
+    return 'projection' if 'projection' in kinds else 'rmw'
+
+
+def inventory(source, reqs):
+    members = {}
+    prefix = str(source.resolve()) + ':'
+    for r in reqs:
+        fid = r['fragmentId']
+        loc = fid.removeprefix(prefix)
+        check(fid.startswith(prefix) and loc and loc not in members, 'foreign/duplicate location')
+        props = sorted((p['propertyId'], p['dimension'], p['unit']) for p in r['requiredProperties'])
+        status = r['eligibilityStatus']
+        check(status in ('eligible', 'not_applicable') and bool(props) == (status == 'eligible')
+              and len(props) == len(set(props)), 'invalid classification '+loc)
+        members[loc] = (status, props)
+    check(members, 'empty manifest')
+    return members
+
+
+def discovery_report(case, source, result):
+    """Use the request to locate the output even for nested build directories."""
+    from .evaluation import evaluation_request_from_dict
+    raw = result.get('sourceProgramArtifact')
+    check(isinstance(raw, dict), 'missing source program artifact')
+    artifact = program_artifact_from_dict(raw)
+    request = evaluation_request_from_dict(read(case/'evaluation-request.json'))
+    work = (case/'work').resolve(strict=True)
+    check((Path(request.source_root)/request.source_relative_path).resolve() == source.resolve(),
+          'discovery source mismatch')
+    output = (work/request.source_build.output_relative_path).resolve(strict=True)
+    check(output.is_relative_to(work) and output == Path(artifact.artifact_path).resolve(strict=True),
+          'source output mismatch')
+    check(digest(output) == artifact.artifact_digest, 'source output digest mismatch')
+    report = (work/request.translated_report).resolve(strict=True)
+    check(report.is_relative_to(work), 'foreign discovery report')
+    return report
+
+
+def plan(source, result, reqs, report):
+    from .mechanism_route_checks import compiler_bound_findings
+    from .l3_discovery import analyze
+    from .l3_atomic_spec import spec
+    from .l3_intent_requirements import classify_l3_requirements
+    check(classify_l3_requirements(read(report)).to_dict() ==
+          result['translationEvaluationLink']['l3Requirements'], 'stale discovery manifest')
+    findings, snapshot = compiler_bound_findings(source, report)
+    by_id = {f['fragment']['id']: f for f in findings}
+    check(set(by_id) == {r['fragmentId'] for r in reqs}, 'fragment coverage')
+    routes = {}
+    for r in reqs:
+        fid = r['fragmentId']
+        f = by_id[fid]
+        if r['eligibilityStatus'] == 'not_applicable':
+            continue
+        ob = analyze(f, snapshot['functions'])
+        check(ob['requiredProperties'] == r['requiredProperties'] and ob['fragmentId'] == fid,
+              'obligation mismatch '+fid)
+        if ob.get('logicalProjection') is not None:
+            check([p['propertyId'] for p in r['requiredProperties']] == ['memory.fragment-access']
+                  and not ob.get('synchronizationObligations'), 'compound projection')
+            kind = 'projection'
+        else:
+            seq = bool(f['approvalArtifact'].get('l2LrscProofFacts'))
+            probe = spec(f, snapshot['functions'], _sequence=seq, _local_probe=True)
+            check('probeIdentity' in probe and bool(probe.get('sequence')) == seq, 'missing local proof')
+            kind = 'local-lrsc' if seq else 'local-atomic'
+        routes[fid[len(str(source.resolve()))+1:]] = kind
+    return routes
+
+
+def coverage(c, members, executed):
+    props = Counter(p[0] for _, items in members for p in items)
+    statuses = Counter(s for s, _ in members)
+    n = statuses['eligible']
+    done = n if executed else 0
+    expected = dict(intentClassification=len(members), eligibility=n, attempted=done,
+                    completeExecution=done, architecturalIntentVerified=done, notRun=n-done,
+                    inconclusive=0)
+    for k, v in expected.items():
+        check(type(c['counts'][k]) is int and c['counts'][k] == v, 'coverage '+k)
+    for k, v in dict(recognizedFragmentCount=len(members), eligibilityCounts=dict(statuses),
+                     requiredPropertyCounts=dict(props), uninvokedPropertyCounts={} if executed else dict(props),
+                     providerInvocationCounts={'explicit': done} if done else {}).items():
+        check(c[k] == v, 'coverage '+k)
+    check(not c.get('coverageErrorCases') and not c.get('unclassifiedWithoutRequirement'), 'coverage gaps')
+
+
+def actual(source, result):
+    from .l3_production_acceptance import audit_evaluation
+    audit = audit_evaluation(result)
+    routes = {}
+    prefix = str(source.resolve())+':'
+    for a in result['attempts']:
+        for layer in a['validation']['layers']:
+            if layer['level'] == 'L3':
+                loc = a['fragmentId'].removeprefix(prefix)
+                check(a['fragmentId'].startswith(prefix) and loc not in routes, 'duplicate/foreign execution')
+                routes[loc] = json.loads(layer['detail'])['contract']['kind']
+    check(audit['status']=='verified' and audit['programExecutionUnitCount']==len(routes), 'replay')
+    return routes
+
+
+def batch(args, folder, selected=None, selection=None):
+    from .automatic_batch_cli import prepare_automatic_inventory
+    from .batch_evaluation_cli import run_batch_evaluation
+    inv = folder/'inventory'
+    prepare_automatic_inventory(args.input, inv, frontend=args.frontend,
+        timeout=args.timeout_seconds, closed_program=selection is None,
+        selected_sources=selected, l3_mechanism_selections=selection)
+    result = run_batch_evaluation(inv/'cases', folder/'batch', jobs=args.jobs)
+    rows = {row['caseId']: row for row in result['cases']}
+    check(len(rows) == len(result['cases']) == result['caseCount'] > 0, 'invalid batch membership')
+    return result, rows
+
+
+def inspect(folder, row, source, executed):
+    case = folder/'batch/cases'/row['caseId']
+    path = folder/'batch'/row['resultPath']
+    check(path.resolve() == (case/'evaluation-result.json').resolve(), 'foreign case')
+    result = read(path)
+    reqs = parse_l3_requirement_manifest(result['translationEvaluationLink']['l3Requirements']).requirements
+    members = inventory(source, reqs)
+    check(row['status']=='verified' and result['status']=='verified' and
+          all(row['programValidationLevels'][k]=='verified' for k in
+              (('L0','L1','L2','L3') if executed else ('L0','L1','L2'))),
+          'incomplete prerequisites: '+str(row.get('reasonCodes')))
+    coverage(row['l3Coverage'], list(members.values()), executed)
+    report = discovery_report(case,source,result)
+    routes = actual(source,result) if executed else plan(source,result,reqs,report)
+    check(set(routes)=={loc for loc,(status,_) in members.items() if status=='eligible'},
+          'incomplete routes')
+    return members, routes
+
+
+def schedule(records, available):
+    groups = defaultdict(list)
+    for key, record in records.items():
+        if record['status'] != 'discovered':
+            continue
+        kinds = set(record['routes'].values())
+        if not kinds:
+            record['status'] = 'not_applicable'
+            continue
+        try:
+            record['profile'] = profile(kinds)
+            missing = sorted(kinds - available)
+            check(not missing, 'missing backends: '+str(missing))
+        except ValueError as exc:
+            record.update(status='blocked', error=str(exc))
+            continue
+        record['status'] = 'planned'
+        groups[tuple(sorted(kinds))].append(key)
+    return groups
+
+
+def dispatch(args):
+    root = args.output_directory.resolve()
+    inp = args.input.resolve(strict=True)
+    check(root != inp and inp not in root.parents, 'output must be outside input')
+    root.mkdir(parents=True,exist_ok=False)
+    sources = [inp] if inp.is_file() else sorted(p for p in inp.rglob('*.c') if not p.name.endswith('.harness.c'))
+    check(sources and all(p.is_file() and p.resolve()==p for p in sources), 'invalid source set')
+    hashes = {p:digest(p) for p in sources}
+    discovery = root/'discovery'
+    print('Discovery', discovery, flush=True)
+    result, rows = batch(args, discovery, frozenset(sources))
+    records, paths, seen, errors = {}, {}, set(), {}
+    all_members = []
+    for key,row in rows.items():
+        rec = records[key] = dict(status='blocked', reasons=row.get('reasonCodes',[]))
+        try:
+            request = read(discovery/'batch/cases'/key/'evaluation-request.json')
+            src = (Path(request['sourceRoot'])/request['sourceRelativePath']).resolve()
+            check(src in hashes and src not in seen and digest(src)==hashes[src], 'source mismatch')
+            seen.add(src)
+            paths[key] = src
+            rec.update(source=str(src), sourceDigest=hashes[src],
+                       demand=row.get('l3Coverage',{}).get('requiredPropertyCounts',{}))
+            members,routes = inspect(discovery,row,src,False)
+            all_members.extend(members.values())
+            rec.update(status='discovered',members=members,routes=routes)
+        except Exception as exc:
+            rec['error'] = repr(exc)
+        print(key,rec.get('routes',rec.get('error')),flush=True)
+    check(seen==set(sources), 'discovery membership mismatch')
+    if all(r['status']=='discovered' for r in records.values()):
+        coverage(result['l3Coverage'],all_members,False)
+    catalog = {k:(args.backends/d/'backend.json').resolve() for k,d in LOCAL.items()}
+    pins = {k:digest(path) for k,path in catalog.items() if path.is_file()}
+    groups = schedule(records,set(pins))
+    (root/'plan.json').write_text(json.dumps(dict(discovery=result['batchIdentity'],cases=records,
+        backendDigests=pins),indent=2))
+    if not args.plan_only:
+        for kinds,keys in groups.items():
+            name = '+'.join(kinds)
+            folder = root/name
+            print('Executing',name,keys,flush=True)
+            try:
+                selection = root/(name+'.json')
+                selection.write_text(json.dumps(dict(schemaVersion=SCHEMA,
+                    backends={k:str(catalog[k]) for k in kinds})))
+                check(all(digest(catalog[k])==pins[k] for k in kinds), 'changed backend')
+                check(all(digest(paths[k])==hashes[paths[k]] for k in keys), 'changed input')
+                configured, output = batch(args,folder,frozenset(paths[k] for k in keys),selection)
+                check(set(output)==set(keys), 'configured membership mismatch')
+                check(all(digest(catalog[k])==pins[k] for k in kinds), 'changed backend')
+                try:
+                    coverage(configured['l3Coverage'],
+                             [m for k in keys for m in records[k]['members'].values()],True)
+                except Exception as exc:
+                    # Still replay each member to locate the cause of an aggregate failure.
+                    errors[name] = repr(exc)
+                for key in keys:
+                    rec = records[key]
+                    try:
+                        members, routes = inspect(folder,output[key],paths[key],True)
+                        check(members==rec['members'] and routes==rec['routes'], 'route or demand drift')
+                        check(digest(paths[key])==rec['sourceDigest'], 'input drift')
+                        check(name not in errors, 'aggregate coverage rejected')
+                        rec.update(status='verified',batchIdentity=configured['batchIdentity'])
+                    except Exception as exc:
+                        rec.update(status='blocked',error=repr(exc))
+            except Exception as exc:
+                errors[name] = repr(exc)
+                for key in keys:
+                    records[key].update(status='blocked',error=repr(exc))
+    counts = Counter(r['status'] for r in records.values())
+    verified = [r for r in records.values() if r['status']=='verified']
+    summary = dict(planOnly=args.plan_only, statusCounts=dict(counts), errors=errors,
+        verifiedRoutes=dict(Counter(v for r in verified for v in r['routes'].values())),
+        verifiedProperties=dict(Counter(p[0] for r in verified for _,props in r['members'].values() for p in props)),
+        providerSelection='explicit-catalog', cases=records,
+        allPassed=not args.plan_only and not errors and not counts['blocked'] and
+                  len(verified)+counts['not_applicable']==len(records))
+    (root/'summary.json').write_text(json.dumps(summary,indent=2))
+    print(json.dumps({k:v for k,v in summary.items() if k!='cases'}))
+    return 3 if errors or counts['blocked'] else 0
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__)
+    for name in ('input','frontend','backends','output-directory'):
+        p.add_argument('--'+name,type=Path,required=True)
+    p.add_argument('--closed-program',required=True,action='store_true',
+                   help='Declare private ordinary WB memory and trusted libc without async observers')
+    p.add_argument('--plan-only',action='store_true',help='Run discovery without configured local observations')
+    p.add_argument('--jobs',type=int,default=1)
+    p.add_argument('--timeout-seconds',type=int,default=600)
+    try:
+        return dispatch(p.parse_args(argv))
+    except Exception as exc:
+        print(json.dumps(dict(status='inconclusive',error=repr(exc))))
+        return 2

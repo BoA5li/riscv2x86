@@ -1105,11 +1105,16 @@ def prepare_automatic_inventory(
     system_l3: bool = False,
     experiment_environment: str | Path | None = None,
     project_build_contract: str | Path | None = None,
+    selected_sources: frozenset[Path] | None = None,
 ) -> dict[str, object]:
     root, inventory = Path(input_path).resolve(), Path(inventory_directory).resolve()
     sources = ([root] if root.is_file() else
                sorted(item for item in root.rglob("*.c")
                       if not item.name.endswith(".harness.c")))
+    if selected_sources is not None:
+        sources = [item for item in sources if item in selected_sources]
+        if not sources or set(sources) != selected_sources:
+            raise ValueError('L3_LOCAL_SOURCE_SET_CHANGED')
     source_root = root.parent if root.is_file() else root
     project_contract=None
     if project_build_contract is not None:
@@ -2027,6 +2032,9 @@ def prepare_automatic_inventory(
 
 
 def main() -> int:
+    if sys.argv[1:2] == ['auto-local']:
+        from .l3_local_dispatch import main as dispatch
+        return dispatch(sys.argv[2:])
     parser = argparse.ArgumentParser("riscv2x86-auto-evaluate")
     parser.add_argument("--input", required=True, help="C file or corpus directory")
     parser.add_argument("--closed-program", action="store_true",
