@@ -163,3 +163,90 @@ def test_guard_relocation_binding(tmp_path):
         elf.data = original[:at]+bytes([original[at]^1])+original[at+1:]
         assert not matches()
         elf.data = original
+
+
+@pytest.mark.parametrize('rv', [False, True], ids=['pie', 'rv64'])
+def test_projection_stack_protector(tmp_path, rv):
+    cc = 'riscv64-linux-gnu-gcc' if rv else 'gcc'
+    if not shutil.which(cc):
+        pytest.skip(cc + ' unavailable')
+    (tmp_path/'input.c').write_text("""
+    int checked(int a) {
+        volatile int x[2] = {a, a + 1};
+        return x[0];
+    }
+    int main(void) { return checked(1); }
+    """)
+    flags = [cc, '-O0', '-fstack-protector-strong']
+    if rv:
+        flags += ['-march=rv64gc', '-mabi=lp64d', '-fno-pic', '-fno-pie']
+    obs.run([*flags, *(['-c'] if rv else ['-fPIE','-pie']), 'input.c','-o','original'],
+            tmp_path,'original-build')
+    obs.run([*flags, *(['-Wl,--no-relax'] if rv else ['-fPIC']), '-no-pie',
+             'input.c','-o','marked'],tmp_path,'marked-build')
+    original, linked = (obs.Elf(tmp_path/p) for p in ('original','marked'))
+    base, size, idx, _ = linked.symbol('checked')
+    def match(length=1):
+        return obs._function_matches(original, linked, 'checked', dict(start=base,end=base+length),
+                                     projection_link=True)
+    assert original.code('checked') != linked.code('checked')
+    assert not obs._function_matches(original, linked, "checked", dict(start=base,end=base+1))
+    assert match() and not match(size)
+    data = linked.data
+    section = linked.sections[idx]
+    start = section[4] + base - section[3]
+    for at in [start, data.index(b'__stack_chk_fail\0')]:
+        altered = data[:at] + bytes([data[at]^1]) + data[at+1:]
+        linked.data = altered
+        linked.path.write_bytes(altered)
+        assert not match()
+        linked.data = data
+        linked.path.write_bytes(data)
+
+
+def test_rv_guard_link_replay(monkeypatch):
+    from struct import pack
+    from types import SimpleNamespace
+    from riscv2x86_py import l3_projection_link as link
+
+    class Section(dict):
+        pass
+
+    guard = SimpleNamespace(name='__stack_chk_guard')
+    fail = SimpleNamespace(name='__stack_chk_fail')
+    class Symbol(dict):
+        pass
+    def symbol(i):
+        s = Symbol(st_shndx='SHN_UNDEF', st_info={'bind':'STB_GLOBAL'},
+                   st_other={'visibility':'STV_DEFAULT'}, st_value=0, st_size=0)
+        s.name = {1: guard.name, 2: fail.name}[i]
+        return s
+
+    table = Section(sh_type='SHT_SYMTAB')
+    table.get_symbol = symbol
+    table.num_symbols = lambda: 3
+    section = Section(sh_info=1, sh_type='SHT_RELA', sh_link=2)
+    records = [dict(r_offset=p, r_info_type=k, r_info_sym=i, r_addend=0)
+               for p,k,i in [(0,26,1),(0,51,0),(4,27,1),(12,18,2),(12,51,0)]]
+    section.iter_relocations = lambda: iter(records)
+    monkeypatch.setattr(link, '_elf', lambda image: SimpleNamespace(
+        iter_sections=lambda: [section], get_section=lambda index: table))
+    # Function at 0x1000, guard at 0x11e18, PLT at 0x1100, slot at 0x2100.
+    before = pack('<5I', 0x7b7, 0x7b783, 0x13, 0x97, 0x80e7)
+    after = pack('<5I', 0x127b7, 0xe187b783, 0x13, 0x97, 0x0f4080e7)
+    monkeypatch.setattr(link, '_stub', lambda image, pc, n:
+        pack('<4I',0x1e17,0xe3e03,0xe0367,0x13) if pc == 0x1100 else b'')
+    monkeypatch.setattr(link, '_binding', lambda image, slot, k, name:
+        (slot,k,name) in [(0x11e18,4,guard.name),(0x2100,5,fail.name)])
+    obj = SimpleNamespace(symbol=lambda n:(0,20,1,2), code=lambda n:before)
+    exe = SimpleNamespace(symbol=lambda n:(0x11e18 if n==guard.name else 0x1000,20,1,2))
+    def check(raw=after, start=8):
+        exe.code = lambda n:raw
+        return link.rv_object(obj,exe,'checked',dict(start=0x1000+start,end=0x100c))
+    assert check() and not check(start=0)
+    for i in range(len(after)):
+        assert not check(after[:i]+bytes([after[i]^1])+after[i+1:])
+    for key in ('r_offset','r_info_type','r_info_sym','r_addend'):
+        records[0][key] += 1
+        assert not check()
+        records[0][key] -= 1

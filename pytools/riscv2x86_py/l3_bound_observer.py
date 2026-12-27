@@ -117,10 +117,15 @@ def _guard_plt(elf, pc):
             and _guard_symbol(elf, sec, info >> 32, True))
 
 
-def _function_matches(original, linked, name, region):
+def _function_matches(original, linked, name, region, *, projection_link=False):
     """Only resolve proven out-of-window stack guard calls. Never mask bytes."""
     import struct
     before, after = original.code(name), linked.code(name)
+    from .l3_projection_link import linked_calls, rv_object
+    if projection_link and original.type in (2, 3) and original.machine == 62 and before != after:
+        return linked_calls(original, linked, name, region)
+    if projection_link and original.type == 1 and original.machine == 243:
+        return rv_object(original, linked, name, region)
     if original.type != 1 or original.machine != 62:
         return before == after
     start, size, index, _ = original.symbol(name)
@@ -168,8 +173,13 @@ def build(root, side, backend, family, fn, model, code, artifact):
         plan = window(instructions(Elf(work/'marked'),fn['name'],listing),model,side)
         region, count = plan['region'], 2*len(rmw.vectors(model))
     elf, original = Elf(work/'marked'), Elf(artifact.artifact_path)
-    need(elf.type == 2 and elf.machine == original.machine == (243 if rv else 62)
-         and _function_matches(original, elf, fn['name'], region), 'FUNCTION_BYTES:'+side)
+    name = fn['name']
+    need(elf.type == 2 and elf.machine == original.machine == (243 if rv else 62),
+         'FUNCTION_ELF:'+side)
+    # Capture includes the frame anchor. The subject starts after that prefix.
+    subject = dict(start=plan['start'], end=plan['end']) if family is control else region
+    need(_function_matches(original, elf, name, subject, projection_link=family is control),
+         f'FUNCTION_BYTES:{side}:type={original.type}:sizes={len(original.code(name))}/{len(elf.code(name))}')
     return plan, region, count
 
 

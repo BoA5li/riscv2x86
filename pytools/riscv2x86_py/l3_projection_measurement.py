@@ -55,6 +55,8 @@ def prepare(work,backend,fn,projection,side,code,*,run=run,driver=driver):
     else:
         marked=asm[:start.start()]+label_assembly(asm[start.start():stop.start()],False)+asm[stop.start():]
     (work/'marked.s').write_text(marked)
+    # Keep RV instruction offsets stable for the object-to-image proof.
+    if side=='source': flags.append('-Wl,--no-relax')
     for variant in ('plain','marked'):
         run([cc,*flags,'-no-pie',variant+'.s','driver.c','-o',variant],work,variant)
     if not (private and side=='source'):
