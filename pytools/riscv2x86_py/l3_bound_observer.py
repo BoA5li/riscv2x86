@@ -74,6 +74,82 @@ def resolve(inputs, artifact, req):
     return 'local-lrsc' if sequence else 'local-atomic', fn, probe
 
 
+def _rela(elf, section):
+    import struct
+    need(section[1] == 4 and section[9] == 24 and section[5] % 24 == 0,
+         'FUNCTION_BYTES:rela')
+    return struct.iter_unpack('<QQq', elf.slice(section[4], section[5]))
+
+
+def _guard_symbol(elf, section, index, dynamic):
+    import struct
+    if not 0 < section[6] < len(elf.sections):
+        return False
+    table = elf.sections[section[6]]
+    if (table[1] != (11 if dynamic else 2) or not 0 < index < table[5] // 24
+            or not 0 < table[6] < len(elf.sections)):
+        return False
+    names = elf.sections[table[6]]
+    name, info, other, idx, value, size = struct.unpack(
+        '<IBBHQQ', elf.slice(table[4] + index * 24, 24))
+    return (info in (16, 18) and not (other or idx or value or size)
+            and elf.slice(names[4], names[5]).startswith(b'__stack_chk_fail\0', name))
+
+
+def _guard_plt(elf, pc):
+    """Resolve a classic x86-64 PLT entry through its dynamic JUMP_SLOT."""
+    import struct
+    sections = [s for s in elf.sections if s[1] == 1 and s[2] & 6 == 6
+                and s[3] <= pc and pc + 6 <= s[3] + s[5]]
+    if len(sections) != 1:
+        return False
+    s = sections[0]
+    stub = elf.slice(s[4] + pc - s[3], 6)
+    if stub[:2] != b'\xff\x25':
+        return False
+    slot = pc + 6 + struct.unpack_from('<i', stub, 2)[0]
+    matches = [(sec, info, add) for sec in elf.sections if sec[1] == 4 and sec[2] & 2
+               for off, info, add in _rela(elf, sec) if off == slot]
+    if len(matches) != 1:
+        return False
+    sec, info, add = matches[0]
+    return (info & 0xffffffff == 7 and add == 0
+            and _guard_symbol(elf, sec, info >> 32, True))
+
+
+def _function_matches(original, linked, name, region):
+    """Only resolve proven out-of-window stack guard calls. Never mask bytes."""
+    import struct
+    before, after = original.code(name), linked.code(name)
+    if original.type != 1 or original.machine != 62:
+        return before == after
+    start, size, index, _ = original.symbol(name)
+    base = linked.symbol(name)[0]
+    if len(after) != size or not base <= region['start'] < region['end'] <= base + size:
+        return False
+    expected = bytearray(before)
+    patched = set()
+    for sec in original.sections:
+        if sec[7] != index or sec[1] not in (4, 9):
+            continue
+        for offset, info, addend in _rela(original, sec):
+            pos = offset - start
+            if not 0 <= pos < size:
+                continue
+            if (info & 0xffffffff != 4 or addend != -4 or pos < 1 or pos + 4 > size
+                    or before[pos-1:pos+4] != b'\xe8\0\0\0\0' or pos in patched
+                    or not _guard_symbol(original, sec, info >> 32, False)):
+                return False
+            if base + pos - 1 < region['end'] and base + pos + 4 > region['start']:
+                return False
+            dest = base + pos + 4 + struct.unpack_from('<i', after, pos)[0]
+            if not _guard_plt(linked, dest):
+                return False
+            patched.add(pos)
+            struct.pack_into('<i', expected, pos, dest + addend - (base + pos))
+    return expected == after
+
+
 def build(root, side, backend, family, fn, model, code, artifact):
     work = root/side
     rv = side == 'source'
@@ -93,7 +169,7 @@ def build(root, side, backend, family, fn, model, code, artifact):
         region, count = plan['region'], 2*len(rmw.vectors(model))
     elf, original = Elf(work/'marked'), Elf(artifact.artifact_path)
     need(elf.type == 2 and elf.machine == original.machine == (243 if rv else 62)
-         and elf.code(fn['name']) == original.code(fn['name']), 'FUNCTION_BYTES:'+side)
+         and _function_matches(original, elf, fn['name'], region), 'FUNCTION_BYTES:'+side)
     return plan, region, count
 
 

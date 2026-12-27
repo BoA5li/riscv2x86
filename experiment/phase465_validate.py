@@ -77,10 +77,13 @@ def main():
             load(selection)
             base=out/(group+'-discovery')
             before=rows(run(base,set(names),sources,args))
+            check(set(before)==set(names),'Discovery case set mismatch')
             dest=out/group
             batch=run(dest,set(names),sources,args,selection)
             check(not batch['l3Coverage'].get('coverageErrorCases'),'Coverage error')
-            for key,row in sorted(rows(batch).items()):
+            configured=rows(batch)
+            check(set(configured)==set(names),'Configured case set mismatch')
+            for key,row in sorted(configured.items()):
                 try:
                     current=inspect_case(dest,row,names[key],group)
                     check(preserves_demand(base,dest,key,sources[key],demands(base,before[key]),current),

@@ -21,7 +21,7 @@ def fixture(tmp_path,kind='branch',condition='unsigned_less'):
     def extent(a,b):return {'begin':{'offset':a,'line':1,'col':a+1},'end':{'offset':b-1,'tokLen':1}}
     def ref(name,pos):return {'kind':'DeclRefExpr','range':extent(pos,pos+len(name)),'referencedDecl':{'id':'ast:'+name},'type':{'qualType':'unsigned long'},'valueCategory':'lvalue'}
     begin=source.index(b'__asm__');end=source.index(b';',begin)+1
-    asm={'kind':'GCCAsmStmt','range':extent(begin,end),'numOutputs':1,'outputConstraints':['=r'],
+    asm={'kind':'GCCAsmStmt','range':extent(begin,end-1),'numOutputs':1,'outputConstraints':['=r'],
          'inner':[ref(n,source.index(('('+n+')').encode(),begin)+1) for n in names]}
     ast={'kind':'FunctionDecl','name':'arbitrary','range':extent(0,len(source)),'inner':[
         *[{'kind':'ParmVarDecl','id':'ast:'+n,'name':n,'range':extent(source.index(('long '+n).encode())+5,source.index(('long '+n).encode())+5+len(n)),'type':{'qualType':'unsigned long'}} for n in params],

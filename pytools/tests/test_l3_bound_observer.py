@@ -126,3 +126,40 @@ def test_dimension_closure(tmp_path,monkeypatch,change):
         fragment=validate_fragment_against_requirement(detail['fragmentResult'],req,
             source_report=reports['source'],target_report=reports['target'])
         assert fragment['status']==('verified' if change=='none' else 'failed')
+
+
+def test_guard_relocation_binding(tmp_path):
+    (tmp_path/'probe.c').write_text("""
+    __attribute__((noinline)) int checked(int a) {
+        volatile int data[2] = {a, a+1};
+        return data[0];
+    }
+    int main(void) { return checked(1); }
+    """)
+    obs.run(['gcc','-O0','-fstack-protector-strong','-fplt','-c','probe.c','-o','probe.o'],
+            tmp_path,'compile')
+    obs.run(['gcc','-no-pie','probe.o','-o','probe'],tmp_path,'link')
+    obj, exe = obs.Elf(tmp_path/'probe.o'), obs.Elf(tmp_path/'probe')
+    start, _, idx, _ = obj.symbol('checked')
+    base, size, dest, _ = exe.symbol('checked')
+    region = dict(start=base, end=base+1)
+    def matches():
+        return obs._function_matches(obj, exe, 'checked', region)
+    assert obj.code('checked') != exe.code('checked') and matches()
+    rel = next(s for s in obj.sections if s[1] == 4 and s[7] == idx)
+    off, info, add = next(obs._rela(obj, rel))
+    assert info & 0xffffffff == 4 and add == -4
+    assert not obs._function_matches(obj, exe, 'checked', dict(start=base,end=base+size))
+    text = exe.sections[dest]
+    first = text[4] + base - text[3]
+    call = first + off - start
+    slot = next(s for s in exe.sections if s[1] == 4 and s[2] & 2
+                and any(i & 0xffffffff == 7 for _,i,_ in obs._rela(exe,s)))
+    for elf, at in [(obj,rel[4]), (obj,rel[4]+8), (obj,rel[4]+16),
+                    (obj,obj.data.index(b'__stack_chk_fail\0')),
+                    (exe,first), (exe,call), (exe,slot[4]+8),
+                    (exe,exe.data.index(b'__stack_chk_fail\0'))]:
+        original = elf.data
+        elf.data = original[:at]+bytes([original[at]^1])+original[at+1:]
+        assert not matches()
+        elf.data = original
