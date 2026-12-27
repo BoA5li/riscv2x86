@@ -187,10 +187,8 @@ def test_projection_stack_protector(tmp_path, rv):
     original, linked = (obs.Elf(tmp_path/p) for p in ('original','marked'))
     base, size, idx, _ = linked.symbol('checked')
     def match(length=1):
-        return obs._function_matches(original, linked, 'checked', dict(start=base,end=base+length),
-                                     projection_link=True)
+        return obs._function_matches(original, linked, 'checked', dict(start=base,end=base+length))
     assert original.code('checked') != linked.code('checked')
-    assert not obs._function_matches(original, linked, "checked", dict(start=base,end=base+1))
     assert match() and not match(size)
     data = linked.data
     section = linked.sections[idx]
@@ -239,7 +237,7 @@ def test_rv_guard_link_replay(monkeypatch):
     monkeypatch.setattr(link, '_binding', lambda image, slot, k, name:
         (slot,k,name) in [(0x11e18,4,guard.name),(0x2100,5,fail.name)])
     obj = SimpleNamespace(symbol=lambda n:(0,20,1,2), code=lambda n:before)
-    exe = SimpleNamespace(symbol=lambda n:(0x11e18 if n==guard.name else 0x1000,20,1,2))
+    exe = SimpleNamespace(machine=243,type=3,symbol=lambda n:(0x11e18 if n==guard.name else 0x1000,20,1,2))
     def check(raw=after, start=8):
         exe.code = lambda n:raw
         return link.rv_object(obj,exe,'checked',dict(start=0x1000+start,end=0x100c))

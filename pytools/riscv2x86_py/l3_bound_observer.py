@@ -117,14 +117,14 @@ def _guard_plt(elf, pc):
             and _guard_symbol(elf, sec, info >> 32, True))
 
 
-def _function_matches(original, linked, name, region, *, projection_link=False):
+def _function_matches(original, linked, name, region):
     """Only resolve proven out-of-window stack guard calls. Never mask bytes."""
     import struct
     before, after = original.code(name), linked.code(name)
     from .l3_projection_link import linked_calls, rv_object
-    if projection_link and original.type in (2, 3) and original.machine == 62 and before != after:
+    if original.type in (2, 3) and original.machine == 62 and before != after:
         return linked_calls(original, linked, name, region)
-    if projection_link and original.type == 1 and original.machine == 243:
+    if original.type == 1 and original.machine == 243:
         return rv_object(original, linked, name, region)
     if original.type != 1 or original.machine != 62:
         return before == after
@@ -178,8 +178,15 @@ def build(root, side, backend, family, fn, model, code, artifact):
          'FUNCTION_ELF:'+side)
     # Capture includes the frame anchor. The subject starts after that prefix.
     subject = dict(start=plan['start'], end=plan['end']) if family is control else region
-    need(_function_matches(original, elf, name, subject, projection_link=family is control),
-         f'FUNCTION_BYTES:{side}:type={original.type}:sizes={len(original.code(name))}/{len(elf.code(name))}')
+    if not _function_matches(original, elf, name, subject):
+        old, new = original.code(name), elf.code(name)
+        diff = [i for i,(a,b) in enumerate(zip(old,new)) if a != b]
+        if len(old) != len(new):
+            diff.append(min(len(old),len(new)))
+        base = elf.symbol(name)[0]
+        inside = any(subject['start'] <= base+i < subject['end'] for i in diff)
+        need(False, f'FUNCTION_BYTES:{side}:type={original.type}:sizes={len(old)}/{len(new)}'
+             f':first={diff[:1]}:subject_change={inside}')
     return plan, region, count
 
 

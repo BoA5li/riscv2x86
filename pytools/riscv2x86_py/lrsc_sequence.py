@@ -45,6 +45,18 @@ def _atomic(word, kind):
             "aq": bool(word & (1 << 26)), "rl": bool(word & (1 << 25))}
 
 
+def branch_displacement(branch, size):
+    """Signed byte displacement of a decoded B or compressed CB instruction."""
+    if size == 4:
+        return _signed(((branch >> 31) << 12) | (((branch >> 7) & 1) << 11)
+                         | (((branch >> 25) & 63) << 5) | (((branch >> 8) & 15) << 1), 13)
+    if size == 2:
+        return _signed((((branch >> 12) & 1) << 8) | (((branch >> 10) & 3) << 3)
+                         | (((branch >> 5) & 3) << 6) | (((branch >> 3) & 3) << 1)
+                         | (((branch >> 2) & 1) << 5), 9)
+    raise ValueError("invalid conditional branch width")
+
+
 def candidate(machine_bytes, *, base_address=0, xlen_bits=64):
     """Decode and verify this finite machine region; no source names used."""
     _require(type(machine_bytes) is bytes, "LRSC_BYTES_REQUIRED")
@@ -83,15 +95,11 @@ def candidate(machine_bytes, *, base_address=0, xlen_bits=64):
                  "LRSC_RETRY_BRANCH_UNSUPPORTED")
         _require({_reg(branch, 15), _reg(branch, 20)} == {sc["rd"], 0},
                  "LRSC_RETRY_STATUS_MISMATCH")
-        offset = _signed(((branch >> 31) << 12) | (((branch >> 7) & 1) << 11)
-                         | (((branch >> 25) & 63) << 5) | (((branch >> 8) & 15) << 1), 13)
     else:
         _require(branch & 3 == 1 and branch >> 13 == 7,
                  "LRSC_RETRY_BRANCH_UNSUPPORTED")
         _require(8 + ((branch >> 7) & 7) == sc["rd"], "LRSC_RETRY_STATUS_MISMATCH")
-        offset = _signed((((branch >> 12) & 1) << 8) | (((branch >> 10) & 3) << 3)
-                         | (((branch >> 5) & 3) << 6) | (((branch >> 3) & 3) << 1)
-                         | (((branch >> 2) & 1) << 5), 9)
+    offset = branch_displacement(branch, len(machine_bytes)-12)
     _require(offset == -12, "LRSC_RETRY_TARGET_MISMATCH")
     _require(base_address + len(machine_bytes) <= 1 << xlen_bits,
              "LRSC_ADDRESS_OVERFLOW")
