@@ -20,8 +20,11 @@ def read(path):
     return json.loads(path.read_bytes())
 
 
-REGIONS = {'memory':'memory', 'control':'control'}
+REGIONS = {'memory':'memory', 'control':'control', 'fence':'fence'}
 ACCESS = ('memory.fragment-access','access_pattern','fragment')
+SYNC = ('synchronization.fragment-events','synchronization','fragment')
+BOUNDED = {'bounded_closed_program_fence':'boundedFenceIntentVerified',
+           'bounded_immutable_instruction_stream':'boundedImmutableStreamVerified'}
 TRANSFER = ('control.fragment-events','control_flow','fragment')
 
 
@@ -42,7 +45,16 @@ def region_candidate(f, functions, source, report, ob):
     from .l3_memory_intent import memory_spec
     from .l3_trace_deployment import function_scope
     props = sorted((p['propertyId'],p['dimension'],p['unit']) for p in ob['requiredProperties'])
-    if props == [TRANSFER]:
+    sync = ob.get('synchronizationObligations')
+    if sync is not None:
+        check(sync.get('mechanismFamily')=='memory-fence' and sync.get('basisComplete') is True
+              and props==[ACCESS,SYNC] and ob.get('logicalProjection') is None,
+              'L3_FENCE_OBLIGATION_DOMAIN_UNSUPPORTED')
+        from .l3_fence_spec import spec as fence_spec
+        spec = fence_spec(f,functions)
+        check(spec['obligations']==ob, 'L3_FENCE_DISCOVERY_DRIFT')
+        kind = 'fence'
+    elif props == [TRANSFER]:
         kind = 'control'
     elif props == [ACCESS]:
         kind = 'memory'
@@ -54,7 +66,7 @@ def region_candidate(f, functions, source, report, ob):
         control = control_spec(f,functions)
         fn, = [v for v in functions if v['functionId']==control['functionId']]
         samples(control,signature(fn))
-    else:
+    elif kind=='memory':
         memory_spec(f)
         function_scope(source,report,f)
     return kind
@@ -141,7 +153,13 @@ def plan(source, result, reqs, report):
         ob = analyze(f, snapshot['functions'])
         check(ob['requiredProperties'] == r['requiredProperties'] and ob['fragmentId'] == fid,
               'obligation mismatch '+fid)
-        if ob.get('logicalProjection') is None and not ob.get('synchronizationObligations'):
+        sync = ob.get('synchronizationObligations')
+        if sync is not None and sync.get('mechanismFamily')!='atomic-rmw':
+            check(sync.get('mechanismFamily')=='memory-fence',
+                  'L3_REGION_SPECIALIZED_CONTRACT_REQUIRED:'+str(sync.get('mechanismFamily')))
+            check(len(reqs)==1, 'L3_REGION_MULTI_FRAGMENT_PLAN_REQUIRED')
+            kind = region_candidate(f,snapshot['functions'],source,report,ob)
+        elif ob.get('logicalProjection') is None and sync is None:
             check(len(reqs)==1, 'L3_REGION_MULTI_FRAGMENT_PLAN_REQUIRED')
             kind = region_candidate(f,snapshot['functions'],source,report,ob)
         else:
@@ -154,19 +172,32 @@ def plan(source, result, reqs, report):
     return routes
 
 
-def coverage(c, members, executed, *, direct_control=False):
+def coverage(c, members, executed, *, direct_region=False, bounded=None):
     props = Counter(p[0] for _, items in members for p in items)
     statuses = Counter(s for s, _ in members)
     n = statuses['eligible']
-    done = n if executed else 0
+    bounded = Counter(bounded or {})
+    completed = sum(bounded.values())
+    check(all(scope in BOUNDED for scope,_ in bounded) and completed<=n and not (completed and executed),
+          'bounded coverage conflict')
+    done = n if executed else completed
     expected = dict(intentClassification=len(members), eligibility=n, attempted=done,
-                    completeExecution=done, architecturalIntentVerified=done, notRun=n-done,
+                    completeExecution=done, architecturalIntentVerified=done-completed, notRun=n-done,
                     inconclusive=0)
+    for scope, metric in BOUNDED.items():
+        if completed or metric in c['counts']:
+            expected[metric] = sum(v for (k,_),v in bounded.items() if k==scope)
     for k, v in expected.items():
         check(type(c['counts'][k]) is int and c['counts'][k] == v, 'coverage '+k)
+    pending = Counter() if executed else props.copy()
+    if completed:
+        for (_, properties), count in bounded.items():
+            for prop in properties:
+                pending[prop] -= count
+        check(all(v>=0 for v in pending.values()),'bounded property mismatch')
     for k, v in dict(recognizedFragmentCount=len(members), eligibilityCounts=dict(statuses),
-                     requiredPropertyCounts=dict(props), uninvokedPropertyCounts={} if executed else dict(props),
-                     providerInvocationCounts={'explicit': done} if done and not direct_control else {}).items():
+                     requiredPropertyCounts=dict(props), uninvokedPropertyCounts=dict(+pending),
+                     providerInvocationCounts={'automatic':completed} if completed else ({'explicit':done} if done and not direct_region else {})).items():
         check(c[k] == v, 'coverage '+k)
     check(not c.get('coverageErrorCases') and not c.get('unclassifiedWithoutRequirement'), 'coverage gaps')
 
@@ -184,9 +215,13 @@ def region_evidence(result, expected, backend, pin):
           and fragment['resultIdentity']==detail['fragmentResult']['resultIdentity']
           and audit['requirementManifestIdentity']==result['translationEvaluationLink']['l3Requirements']['manifestIdentity'],
           'region replay mismatch')
-    markers = [name for name,key in [('control','controlDeployment'),('memory','traceDeployment')]
+    markers = [name for name,key in [('control','controlDeployment'),('memory','traceDeployment'),('fence','fenceDeployment')]
                if detail.get(key) is not None]
     check(markers==[expected], 'region evidence route mismatch')
+    if expected=='fence':
+        check(fragment['claimScope']=='architectural_intent' and fragment['independentResultAuditComplete'] is True
+              and fragment['productionAcceptanceComplete'] is True and fragment['physicalMicroarchitectureClaimed'] is False,
+              'fence claim scope mismatch')
     path = Path(detail['contractPath'])
     contract = read(path)
     check(digest(path)==detail['contractDigest'] and
@@ -215,7 +250,7 @@ def batch(args, folder, selected=None, selection=None):
     from .batch_evaluation_cli import run_batch_evaluation
     inv = folder/'inventory'
     prepare_automatic_inventory(args.input, inv, frontend=args.frontend,
-        timeout=args.timeout_seconds, closed_program=selection is None,
+        timeout=args.timeout_seconds, closed_program=selection is None and not args.plan_only,
         selected_sources=selected, l3_mechanism_selections=selection)
     result = run_batch_evaluation(inv/'cases', folder/'batch', jobs=args.jobs)
     rows = {row['caseId']: row for row in result['cases']}
@@ -234,7 +269,7 @@ def inspect(folder, row, source, executed, *, region=None, backend=None, pin=Non
           all(row['programValidationLevels'][k]=='verified' for k in
               (('L0','L1','L2','L3') if executed else ('L0','L1','L2'))),
           'incomplete prerequisites: '+str(row.get('reasonCodes')))
-    coverage(row['l3Coverage'], list(members.values()), executed, direct_control=region=='control')
+    coverage(row['l3Coverage'], list(members.values()), executed, direct_region=region in ('control','fence'))
     report = discovery_report(case,source,result)
     if region:
         check(executed and len(members)==1, 'invalid region evidence scope')
@@ -246,6 +281,40 @@ def inspect(folder, row, source, executed, *, region=None, backend=None, pin=Non
     check(set(routes)=={loc for loc,(status,_) in members.items() if status=='eligible'},
           'incomplete routes')
     return members, routes
+
+
+def bounded_result(folder, row, source):
+    """Only the closed-program evaluator can finish a case during discovery."""
+    from .closed_program import CONTRACT
+    from .closed_program_evidence import audit
+    from .l3_trace_support import require_json_match
+    case = folder/'batch/cases'/row['caseId']
+    path = folder/'batch'/row['resultPath']
+    check(path.resolve()==(case/'evaluation-result.json').resolve(), 'foreign bounded case')
+    result = read(path)
+    check(result['validationPlan']['experimentContractId']==CONTRACT
+          and result['status']==row['status']=='verified'
+          and all(row['programValidationLevels'][k]=='verified' for k in ('L0','L1','L2','L3')),
+          'bounded prerequisites')
+    # Closed-program resolution changes the build paths after the initial
+    # request was saved. Its independent audit checks both resolved binaries.
+    request = read(case/'evaluation-request.json')
+    check('--closed-program' in request['translationCommand']
+          and (Path(request['sourceRoot'])/request['sourceRelativePath']).resolve()==source.resolve(),
+          'bounded source mismatch')
+    req, = parse_l3_requirement_manifest(result['translationEvaluationLink']['l3Requirements']).requirements
+    members = inventory(source,[req])
+    evidence = audit(result,case/'work')
+    inputs = read(case/'work/closed-build.json')['inputs']
+    check(inputs.get(str(source))==digest(source), 'bounded build source mismatch')
+    scope = evidence['claimScope']
+    check(scope in BOUNDED and evidence['status']=='verified' and evidence['fragmentId']==req['fragmentId']
+          and evidence['requirementIdentity']==req['requirementIdentity'], 'bounded replay mismatch')
+    for key, expected in zip(('l3BoundedFenceResults','l3ImmutableStreamResults'),BOUNDED):
+        require_json_match(row[key], [evidence] if scope==expected else [], 'bounded summary mismatch')
+    token = (scope,tuple(p['propertyId'] for p in req['requiredProperties']))
+    coverage(row['l3Coverage'],list(members.values()),False,bounded=[token])
+    return members,token
 
 
 def schedule(records, available):
@@ -281,7 +350,7 @@ def dispatch(args):
     print('Discovery', discovery, flush=True)
     result, rows = batch(args, discovery, frozenset(sources))
     records, paths, seen, errors = {}, {}, set(), {}
-    all_members = []
+    all_members, bounded = [], []
     aggregates = {}
     for key,row in rows.items():
         rec = records[key] = dict(status='blocked', reasons=row.get('reasonCodes',[]))
@@ -293,6 +362,15 @@ def dispatch(args):
             paths[key] = src
             rec.update(source=str(src), sourceDigest=hashes[src],
                        demand=row.get('l3Coverage',{}).get('requiredPropertyCounts',{}))
+            if row.get('l3BoundedFenceResults') or row.get('l3ImmutableStreamResults'):
+                check(not args.plan_only, 'unexpected bounded execution during planning')
+                members, token = bounded_result(discovery,row,src)
+                bounded.append(token)
+                all_members.extend(members.values())
+                rec.update(status='bounded_verified',members=members,claimScope=token[0],
+                           batchIdentity=result['batchIdentity'])
+                print(key, token[0], flush=True)
+                continue
             members,routes = inspect(discovery,row,src,False)
             all_members.extend(members.values())
             rec.update(status='discovered',members=members,routes=routes)
@@ -300,9 +378,9 @@ def dispatch(args):
             rec['error'] = repr(exc)
         print(key,rec.get('routes',rec.get('error')),flush=True)
     check(seen==set(sources), 'discovery membership mismatch')
-    if all(r['status']=='discovered' for r in records.values()):
+    if all(r['status'] in ('discovered','bounded_verified') for r in records.values()):
         try:
-            coverage(result['l3Coverage'],all_members,False)
+            coverage(result['l3Coverage'],all_members,False,**({'bounded':bounded} if bounded else {}))
             aggregates['discovery'] = 'verified'
         except Exception as exc:
             aggregates['discovery'] = 'rejected'
@@ -338,7 +416,7 @@ def dispatch(args):
                 try:
                     coverage(configured['l3Coverage'],
                              [m for k in keys for m in expected[k].values()],True,
-                             **({'direct_control':True} if region=='control' else {}))
+                             **({'direct_region':True} if region in ('control','fence') else {}))
                     aggregates[name] = 'verified'
                 except Exception as exc:
                     # Still replay each member to locate the cause of an aggregate failure.
@@ -350,6 +428,11 @@ def dispatch(args):
                         members, routes = inspect(folder,output[key],paths[key],True,**options)
                         check(members==expected[key] and routes==rec['routes'], 'route or demand drift')
                         check(digest(paths[key])==rec['sourceDigest'], 'input drift')
+                        if region=='fence':
+                            # A fence has proof anchors, not data accesses. Keep
+                            # the full raw manifest but count the negative check separately.
+                            rec['claimScope']='ordinary-rw-fence-region'
+                            rec['additionalChecks']=[ACCESS[0]]
                         if members != rec['members']:
                             rec['additionalChecks'] = ['memory.fragment-access']
                         rec.update(status='verified',batchIdentity=configured['batchIdentity'])
@@ -365,16 +448,17 @@ def dispatch(args):
     # Per-program replay and aggregate acceptance are independent facts.
     outstanding = Counter()
     for record in records.values():
-        if record['status'] not in ('verified', 'not_applicable'):
+        if record['status'] not in ('verified', 'not_applicable','bounded_verified'):
             outstanding.update(record.get('demand') or {})
-    summary = dict(additionalChecks=dict(Counter(p for r in verified for p in r.get('additionalChecks',[]))),
+    summary = dict(boundedScopes=dict(Counter(scope for scope,_ in bounded)),additionalChecks=dict(Counter(p for r in verified for p in r.get('additionalChecks',[]))),
         aggregateCoverage=aggregates, unverifiedDeclaredProperties=dict(outstanding),
         planOnly=args.plan_only, statusCounts=dict(counts), errors=errors,
         verifiedRoutes=dict(Counter(v for r in verified for v in r['routes'].values())),
-        verifiedProperties=dict(Counter(p[0] for r in verified for _,props in r['members'].values() for p in props)),
+        verifiedProperties=dict(Counter(p[0] for r in verified for _,props in r['members'].values() for p in props
+                                        if not (r.get('profile')=='fence' and p==ACCESS))),
         providerSelection='explicit-catalog', cases=records,
         allPassed=not args.plan_only and not errors and not counts['blocked'] and
-                  len(verified)+counts['not_applicable']==len(records))
+                  len(verified)+len(bounded)+counts['not_applicable']==len(records))
     (root/'summary.json').write_text(json.dumps(summary,indent=2))
     print(json.dumps({k:v for k,v in summary.items() if k!='cases'}))
     return 3 if errors or counts['blocked'] else 0

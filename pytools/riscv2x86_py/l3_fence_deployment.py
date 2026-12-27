@@ -70,11 +70,12 @@ def build_side(path,side,plan,function,backend,artifact,work):
     asm=work/'compiler.s';marked=work/'region.s';obj=work/'region.o';wrapper=work/'harness.c';binary=work/'program';cc=backend[side+'Compiler']
     from .project_validation_operation import require_compiler
     require_compiler(side,cc)
-    run([cc,*flags(side),'-S',c,'-o',asm],work,'compile')
+    from .l3_trace_deployment import subject_flags
+    original=Elf(artifact.artifact_path)
+    run([cc,*flags(side),*subject_flags(original,function['name']),'-S',c,'-o',asm],work,'compile')
     # These metadata labels add no instructions; original APP bytes alone are observed.
     marked.write_text(label_function(asm.read_text(),function['name']))
     run([cc,*flags(side),'-c',marked,'-o',obj],work,'assemble')
-    original=Elf(artifact.artifact_path)
     if digest(artifact.artifact_path)!=artifact.artifact_digest or original.machine!=(243 if side=='source' else 62) or Elf(obj).code(function['name'])!=original.code(function['name']):
         raise ValueError('L3_FENCE_SEMANTIC_FUNCTION_BYTES_CHANGED:'+side)
     wrapper.write_text(harness(function['name'],None,plan))
