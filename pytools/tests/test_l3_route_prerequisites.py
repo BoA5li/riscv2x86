@@ -14,6 +14,8 @@ from riscv2x86_py.validation_status import ValidationStatus, PreservationMode
 
 @pytest.mark.parametrize("change", [
     "valid", "attempt", "candidate", "missing_binding", "scope", "mixed", "checks",
+    "replay_inputs", "replay_path", "replay_missing", "replay_json", "replay_stale",
+    "replay_downgrade", "replay_schema", "replay_mixed", "replay_stripped", "replay_null",
     "digest", "shell", "requirement", "functional", "prior", "finding",
 ])
 def test_bound_interface_execution_and_replay(tmp_path, change):
@@ -59,6 +61,32 @@ def test_bound_interface_execution_and_replay(tmp_path, change):
         return route_scope(prior, artifact, req, binding, report)
     def replay():
         return replay_scope(evaluation, attempt, artifact, req, contract)[1]
+    if change.startswith("replay_"):
+        assert live() == replay() == INTERFACE_SCOPE
+        link = evaluation["translationEvaluationLink"]
+        if change == "replay_inputs":
+            contract["deployment"].clear()
+        elif change == "replay_path":
+            contract["deployment"]["inputs"]["report"] = None
+        elif change == "replay_missing":
+            path.unlink()
+        elif change == "replay_json":
+            path.write_text("not-json")
+        elif change == "replay_stale":
+            path.write_text('{"findings":[]}')
+        elif change == "replay_schema":
+            manifest["schemaVersion"] = "unknown"
+        elif change == "replay_null":
+            link["l2Requirements"] = None
+        else:
+            if change != "replay_mixed":
+                link.clear()
+            if change != "replay_downgrade":
+                legacy = {"claimScope": "architectural"}
+                layers[2].update(detail=json.dumps(legacy), evidenceIdentity=interface.identity(legacy))
+        with pytest.raises(ValueError, match="l3.route"):
+            replay()
+        return
     for call in (live, replay):
         if change == "valid":
             assert call() == INTERFACE_SCOPE
@@ -141,3 +169,32 @@ def test_specialized_route_reaches_receipt_only_after_binding(kind, tmp_path, mo
         assert result.status is ValidationStatus.INCONCLUSIVE
         assert bool(calls) == bool(pair)
         assert ("receipt-stop" in result.detail) == bool(pair)
+
+
+@pytest.mark.parametrize("change", ["valid", "foreign", "unknown", "mixed", "missing"])
+def test_legacy_replay_scope(change):
+    from riscv2x86_py.l2_eligibility import classify_l2_requirements
+    manifest = classify_l2_requirements({"findings": [
+        {"fragment": {"id": "f"}, "translationOutcome": "emitted"}]})
+    link = {"l2Requirements": manifest}
+    body = {"claimScope": "architectural"}
+    req = dict(fragmentId="f", findingId="finding:0:f")
+    if change == "foreign":
+        req["fragmentId"] = "other"
+    if change == "unknown":
+        manifest["schemaVersion"] = "unknown"
+    if change == "mixed":
+        body["attemptId"] = interface.identity({})
+    if change == "missing":
+        link.clear()
+    layers = [dict(level="L"+str(i), status="verified", evidenceIdentity=interface.identity(i),
+                   detail=json.dumps(body)) for i in range(3)]
+    def replay():
+        return replay_scope(dict(translationEvaluationLink=link),
+                            dict(validation=dict(layers=layers), attemptArtifactId=interface.identity(0)),
+                            SimpleNamespace(fragment_id="f"), req, {"deployment": {}})[1]
+    if change == "valid":
+        assert replay() == "architectural"
+    else:
+        with pytest.raises(ValueError):
+            replay()
