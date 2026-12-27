@@ -33,6 +33,8 @@ def main() -> int:
     parser.add_argument("--project-side",choices=("source","target"),default="target")
     parser.add_argument("--local-rmw-o2", action="store_true")
     args = parser.parse_args()
+    if args.local_rmw_o2 and (args.kind != "executable" or args.project_build_contract):
+        parser.error("local RMW requires an automatic executable")
     if args.kind=='object' and not args.project_build_contract:
         parser.error('object output requires an explicit project build contract')
     output = Path(args.output)
@@ -59,7 +61,8 @@ def main() -> int:
         except (OSError,ValueError,subprocess.SubprocessError) as exc:
             print('project build failed: '+str(exc),file=__import__('sys').stderr)
             return 2
-    flags = ["-Wall", "-Wextra", "-O2" if args.local_rmw_o2 else "-O0", "-fno-lto"]
+    from . import l0_local_rmw as rmw
+    flags = [*rmw.TARGET_FLAGS, rmw.OPT] if args.local_rmw_o2 else ["-Wall", "-Wextra", "-O0", "-fno-lto"]
     if args.kind == "shared_library":
         flags.append("-fPIC")
     flags.extend("-I" + item for item in dependencies.include_directories)
@@ -69,7 +72,7 @@ def main() -> int:
         return rc
     mode = ("-shared",) if args.kind == "shared_library" else ()
     return _build_step("link",
-        ("gcc", "-fno-lto", *mode, str(obj), *dependencies.library_paths, "-o", str(output)),
+        ("gcc", *(rmw.LINK_FLAGS if args.local_rmw_o2 else ("-fno-lto",)), *mode, str(obj), *dependencies.library_paths, "-o", str(output)),
     )
 
 

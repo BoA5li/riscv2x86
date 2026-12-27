@@ -70,10 +70,14 @@ def build_l0_reference_manifest(
     *, source_path: Path, target_path: Path, output_directory: Path,
     translation: TranslationArtifact, link_kind: str, timeout: int = 60,
     source_compiler: str = 'riscv64-linux-gnu-gcc',
+    canonical_optimization: str = "-O0",
     source_flags_override=None, target_flags_override=None, target_link_flags_override=(), target_link_arguments=(),
 ) -> tuple[L0BuildMatrix, ProgramArtifact, ProgramArtifact]:
     """Build all declared cells first, then freeze their hashes as the oracle."""
-    from .l0_build_matrix import render_link_template,validate_link_template
+    from .l0_build_matrix import render_link_template,validate_link_template, _cell_id
+    if canonical_optimization not in OPTIMIZATIONS:
+        raise ValueError("invalid L0 canonical optimization")
+    canonical_cell = _cell_id("gcc", canonical_optimization, "none")
     validate_translation_binding(translation.identity,translation.translation_plan_id,translation.proof_identity,
                                  translation.runtime_contract_id,translation.runtime_contract_version,translation.recipe_id)
     validate_runtime_contract_version(translation.runtime_contract_id,translation.runtime_contract_version)
@@ -114,7 +118,7 @@ def build_l0_reference_manifest(
                     flags += ("-fPIC",)
                 flags += ("-Werror",)
                 obj = output_directory / (ident + ".o")
-                out = canonical_target if ident == "gcc-O0-none" else output_directory / (ident + suffix)
+                out = canonical_target if ident == canonical_cell else output_directory / (ident + suffix)
                 _checked((compiler, "-c", *flags, *includes, str(target_path), "-o", str(obj)),
                          output_directory, timeout, cell=ident, stage="compile")
                 sanitizer_flags = (() if sanitizer == "none" else
@@ -152,6 +156,7 @@ def build_l0_reference_manifest(
         str(source_path), source_compiler, source_flags, str(target_path), COMPILERS,
         target_flags, OPTIMIZATIONS, SANITIZERS, str(output_directory / "verify"),
         str(manifest_path), _digest(manifest_path),
+        canonical_optimization=canonical_optimization,
         runtime_headers=dependencies.headers,
         include_directories=dependencies.include_directories,
         library_directories=dependencies.library_directories,
@@ -161,3 +166,4 @@ def build_l0_reference_manifest(
     return (matrix,
             ProgramArtifact("source", str(source_obj), "object", _digest(source_obj)),
             ProgramArtifact("target", str(canonical_target), link_kind, _digest(canonical_target)))
+

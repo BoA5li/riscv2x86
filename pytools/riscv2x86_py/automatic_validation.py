@@ -34,9 +34,15 @@ def _evidence(payload: Mapping[str, object]) -> str:
 def build_auto_l0_validator(config: Mapping[str, object]):
     expected = {"schemaVersion", "sourcePath", "sourceDigest", "targetPath",
                 "targetDigest", "workDirectory", "linkKind", "timeoutSeconds"}
+    from . import l0_local_rmw as rmw
+    local_rmw = config.get('schemaVersion') == rmw.SCHEMA
+    if local_rmw:
+        expected.add('buildProfile')
+        if config.get('buildProfile') != rmw.PROFILE or config.get('linkKind') != 'executable':
+            raise ValueError('L0_INVALID_LOCAL_RMW_PROFILE')
     shared_source=config.get('schemaVersion')=='riscv2x86.auto-l0-runner.v2'
     if (set(config) != expected | ({'sourceCompiler','sourceCompilerDigest'} if shared_source else set())
-            or config.get('schemaVersion') not in {AUTO_L0_SCHEMA,'riscv2x86.auto-l0-runner.v2'}):
+            or config.get('schemaVersion') not in {AUTO_L0_SCHEMA,'riscv2x86.auto-l0-runner.v2',rmw.SCHEMA}):
         raise ValueError("automatic L0 config fields/schema are invalid")
     if shared_source and (not isinstance(config['sourceCompiler'],str) or not config['sourceCompiler']
             or not isinstance(config['sourceCompilerDigest'],str) or _SHA.fullmatch(config['sourceCompilerDigest']) is None):
@@ -71,7 +77,10 @@ def build_auto_l0_validator(config: Mapping[str, object]):
                     raise ValueError('L0_SOURCE_COMPILER_IDENTITY_MISMATCH')
             from .project_validation_operation import active
             project=active()
-            project_cells=[];project_options={}
+            if local_rmw and project is not None:
+                raise ValueError('L0_LOCAL_RMW_PROJECT_CONFLICT')
+            project_cells=[]
+            project_options = rmw.reference_options() if local_rmw else {}
             if project is not None:
                 from .project_build_contract import profile
                 from .project_artifact_build import build as build_project
@@ -124,7 +133,11 @@ def build_auto_l0_validator(config: Mapping[str, object]):
             if project is None and (supplied_source.artifact_digest != source_digest or
                     supplied_target.artifact_digest != reference_target.artifact_digest):
                 return ValidationLayerResult(ValidationLevel.L0, ValidationStatus.FAILED,
-                                             detail="evaluation/reference artifact mismatch")
+                                             detail="evaluation/reference artifact mismatch: " + ",".join(
+                                                 side for side, actual, expected in (
+                                                     ("source", supplied_source.artifact_digest, source_digest),
+                                                     ("target", supplied_target.artifact_digest, reference_target.artifact_digest))
+                                                 if actual != expected))
             result=run_l0_build_matrix(
                 matrix, kwargs["translation_artifact"], reference_source if shared_source or project is not None else supplied_source,
                 reference_target if project is not None else supplied_target,
@@ -820,3 +833,4 @@ def build_auto_l1_validator(config: Mapping[str, object]):
             return ValidationLayerResult(ValidationLevel.L1, ValidationStatus.INCONCLUSIVE,
                                          detail=f"automatic L1 unavailable: {type(exc).__name__}: {exc}")
     return validate
+

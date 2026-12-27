@@ -1860,9 +1860,8 @@ def prepare_automatic_inventory(
         if trace_selections and set(trace_selections) <= {'local-atomic','local-lrsc'}:
             if project_contract or explicit_l2_providers or mode != 'main':
                 raise ValueError('L3_LOCAL_RMW_MAIN_BUILD_REQUIRED')
-            argv=request['sourceBuild']['command']
-            argv[argv.index('-O0')]='-O2'
-            request['targetBuild']['command'].append('--local-rmw-o2')
+            from .l0_local_rmw import configure
+            configure(request)
         if any(p['validatorType'] in {'controlled-time-validation','l2-instruction-visibility-harness'} for p in explicit_l2_providers):
             if link_kind != 'shared_library':
                 raise ValueError('OBSERVATION_SHARED_LIBRARY_BUILD_REQUIRED')

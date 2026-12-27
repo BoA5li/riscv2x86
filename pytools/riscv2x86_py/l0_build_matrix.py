@@ -77,7 +77,15 @@ class L0BuildMatrix:
     target_link_flags: tuple[str, ...] = ()
     target_link_arguments: tuple[str, ...] = ()
 
+    canonical_optimization: str = "-O0"
+
+    @property
+    def canonical_cell(self) -> str:
+        return _cell_id("gcc", self.canonical_optimization, "none")
+
     def __post_init__(self) -> None:
+        if self.canonical_optimization not in _OPTIMIZATIONS:
+            raise ValueError("invalid L0 canonical optimization")
         if not all((self.source_path, self.source_compiler, self.target_path, self.work_directory,
                     self.translation_manifest_path, self.translation_manifest_digest)):
             raise ValueError("L0 matrix identity is incomplete")
@@ -372,8 +380,8 @@ def _check_manifest_binding(manifest, matrix: L0BuildMatrix, translation: Transl
               (manifest.source.artifact_digest, source.artifact_digest),
               (manifest.source.object_digest, source.artifact_digest),
               (manifest.source.artifact_kind, source.artifact_kind),
-              (manifest.targets["gcc-O0-none"].artifact_digest, target.artifact_digest),
-              (manifest.targets["gcc-O0-none"].artifact_kind, target.artifact_kind))
+              (manifest.targets[matrix.canonical_cell].artifact_digest, target.artifact_digest),
+              (manifest.targets[matrix.canonical_cell].artifact_kind, target.artifact_kind))
     return "" if all(a == b for a, b in checks) else "manifest translation/artifact binding mismatch"
 
 
@@ -471,7 +479,7 @@ def run_l0_build_matrix(
                 obj = cwd / (ident + ".o")
                 object_result = command_runner((compiler, "-c", *common, matrix.target_path, "-o", str(obj)), cwd,
                                                matrix.runtime_timeout_seconds)
-                output = (Path(target_program_artifact.artifact_path) if ident == "gcc-O0-none" else
+                output = (Path(target_program_artifact.artifact_path) if ident == matrix.canonical_cell else
                           cwd / (ident + (".so" if matrix.link_kind == "shared_library" else ".exe")))
                 output.parent.mkdir(parents=True, exist_ok=True)
                 link_mode = ("-shared",) if matrix.link_kind == "shared_library" else ()
@@ -542,6 +550,8 @@ def _finish(matrix: L0BuildMatrix, cells: list[dict[str, object]]) -> Validation
         "manifest": matrix.translation_manifest_digest,
         "cells": cells,
     }
+    if matrix.canonical_optimization != "-O0":
+        payload["canonicalCell"] = matrix.canonical_cell
     evidence = "sha256:" + sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     return ValidationLayerResult(ValidationLevel.L0, _status(cells), evidence, json.dumps(cells, sort_keys=True))
 
@@ -569,3 +579,4 @@ def validate_link_template(arguments):
 def render_link_template(arguments,obj,output):
     validate_link_template(arguments)
     return tuple(str(obj) if a=='{object}' else str(output) if a=='{output}' else a for a in arguments)
+
