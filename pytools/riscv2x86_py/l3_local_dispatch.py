@@ -61,6 +61,24 @@ def discovery_report(case, source, result):
     return report
 
 
+def local_kind(ob, approval):
+    """Screen candidates only. The local probe and observation replay remain mandatory."""
+    ids = {p['propertyId'] for p in ob['requiredProperties']}
+    sync = ob.get('synchronizationObligations') or {}
+    if ob.get('logicalProjection') is not None:
+        check(ids == {'memory.fragment-access'} and not sync, 'compound projection')
+        return 'projection'
+    check(sync.get('mechanismFamily') == 'atomic-rmw',
+          'L3_LOCAL_OUTSIDE_SCOPE:' + ','.join(sorted(ids)))
+    check(sync.get('basisComplete') is True, 'L3_LOCAL_SYNC_BASIS_REQUIRED')
+    sequence = approval.get('l2LrscProofFacts') is not None
+    expected = {'memory.fragment-access', 'synchronization.fragment-events'}
+    if sequence:
+        expected.add('control.fragment-events')
+    check(ids == expected, 'L3_LOCAL_RMW_PROPERTY_MISMATCH')
+    return 'local-lrsc' if sequence else 'local-atomic'
+
+
 def plan(source, result, reqs, report):
     from .mechanism_route_checks import compiler_bound_findings
     from .l3_discovery import analyze
@@ -80,15 +98,11 @@ def plan(source, result, reqs, report):
         ob = analyze(f, snapshot['functions'])
         check(ob['requiredProperties'] == r['requiredProperties'] and ob['fragmentId'] == fid,
               'obligation mismatch '+fid)
-        if ob.get('logicalProjection') is not None:
-            check([p['propertyId'] for p in r['requiredProperties']] == ['memory.fragment-access']
-                  and not ob.get('synchronizationObligations'), 'compound projection')
-            kind = 'projection'
-        else:
-            seq = bool(f['approvalArtifact'].get('l2LrscProofFacts'))
+        kind = local_kind(ob, f.get('approvalArtifact') or {})
+        if kind != 'projection':
+            seq = kind == 'local-lrsc'
             probe = spec(f, snapshot['functions'], _sequence=seq, _local_probe=True)
             check('probeIdentity' in probe and bool(probe.get('sequence')) == seq, 'missing local proof')
-            kind = 'local-lrsc' if seq else 'local-atomic'
         routes[fid[len(str(source.resolve()))+1:]] = kind
     return routes
 
@@ -191,6 +205,7 @@ def dispatch(args):
     result, rows = batch(args, discovery, frozenset(sources))
     records, paths, seen, errors = {}, {}, set(), {}
     all_members = []
+    aggregates = {}
     for key,row in rows.items():
         rec = records[key] = dict(status='blocked', reasons=row.get('reasonCodes',[]))
         try:
@@ -209,13 +224,24 @@ def dispatch(args):
         print(key,rec.get('routes',rec.get('error')),flush=True)
     check(seen==set(sources), 'discovery membership mismatch')
     if all(r['status']=='discovered' for r in records.values()):
-        coverage(result['l3Coverage'],all_members,False)
+        try:
+            coverage(result['l3Coverage'],all_members,False)
+            aggregates['discovery'] = 'verified'
+        except Exception as exc:
+            aggregates['discovery'] = 'rejected'
+            errors['discovery'] = repr(exc)
+    else:
+        aggregates['discovery'] = 'not_checked'
     catalog = {k:(args.backends/d/'backend.json').resolve() for k,d in LOCAL.items()}
     pins = {k:digest(path) for k,path in catalog.items() if path.is_file()}
     groups = schedule(records,set(pins))
     (root/'plan.json').write_text(json.dumps(dict(discovery=result['batchIdentity'],cases=records,
         backendDigests=pins),indent=2))
-    if not args.plan_only:
+    if 'discovery' in errors:
+        for rec in records.values():
+            if rec['status'] == 'planned':
+                rec.update(status='blocked', error='discovery aggregate rejected')
+    elif not args.plan_only:
         for kinds,keys in groups.items():
             name = '+'.join(kinds)
             folder = root/name
@@ -232,8 +258,10 @@ def dispatch(args):
                 try:
                     coverage(configured['l3Coverage'],
                              [m for k in keys for m in records[k]['members'].values()],True)
+                    aggregates[name] = 'verified'
                 except Exception as exc:
                     # Still replay each member to locate the cause of an aggregate failure.
+                    aggregates[name] = 'rejected'
                     errors[name] = repr(exc)
                 for key in keys:
                     rec = records[key]
@@ -241,17 +269,23 @@ def dispatch(args):
                         members, routes = inspect(folder,output[key],paths[key],True)
                         check(members==rec['members'] and routes==rec['routes'], 'route or demand drift')
                         check(digest(paths[key])==rec['sourceDigest'], 'input drift')
-                        check(name not in errors, 'aggregate coverage rejected')
                         rec.update(status='verified',batchIdentity=configured['batchIdentity'])
                     except Exception as exc:
                         rec.update(status='blocked',error=repr(exc))
             except Exception as exc:
+                aggregates[name] = 'not_checked'
                 errors[name] = repr(exc)
                 for key in keys:
                     records[key].update(status='blocked',error=repr(exc))
     counts = Counter(r['status'] for r in records.values())
     verified = [r for r in records.values() if r['status']=='verified']
-    summary = dict(planOnly=args.plan_only, statusCounts=dict(counts), errors=errors,
+    # Per-program replay and aggregate acceptance are independent facts.
+    outstanding = Counter()
+    for record in records.values():
+        if record['status'] not in ('verified', 'not_applicable'):
+            outstanding.update(record.get('demand') or {})
+    summary = dict(aggregateCoverage=aggregates, unverifiedDeclaredProperties=dict(outstanding),
+        planOnly=args.plan_only, statusCounts=dict(counts), errors=errors,
         verifiedRoutes=dict(Counter(v for r in verified for v in r['routes'].values())),
         verifiedProperties=dict(Counter(p[0] for r in verified for _,props in r['members'].values() for p in props)),
         providerSelection='explicit-catalog', cases=records,

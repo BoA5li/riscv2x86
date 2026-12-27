@@ -13,7 +13,7 @@ def test_conflict_is_not_split():
     assert records['z']['status']=='not_applicable'
 
 
-@pytest.mark.parametrize('mode',['run','plan','missing','drift','error','change'])
+@pytest.mark.parametrize('mode',['run','plan','missing','drift','error','change','aggregate','discovery_error','partial'])
 def test_mixed_cli(tmp_path,monkeypatch,mode):
     from riscv2x86_py import automatic_batch_cli as cli
     import sys
@@ -22,11 +22,13 @@ def test_mixed_cli(tmp_path,monkeypatch,mode):
     out = tmp_path/'out'
     back = tmp_path/'backends'
     kinds = {'blue':'projection','red':'local-atomic','green':'local-lrsc','plain':None}
+    if mode=='partial':
+        kinds['cyan']='projection'
     for key,kind in kinds.items():
         (inp/(key+'.c')).write_text(key)
         if kind and not (mode=='missing' and key=='red'):
             path = back/d.LOCAL[kind]/'backend.json'
-            path.parent.mkdir(parents=True)
+            path.parent.mkdir(parents=True,exist_ok=True)
             path.write_text('{}')
     calls = []
     def fake_batch(args,folder,selected,selection=None):
@@ -42,15 +44,15 @@ def test_mixed_cli(tmp_path,monkeypatch,mode):
             case.mkdir(parents=True)
             (case/'evaluation-request.json').write_text(json.dumps(dict(
                 sourceRoot=str(inp),sourceRelativePath=key+'.c')))
-            rows[key] = dict(caseId=key)
-        return dict(batchIdentity='id',l3Coverage={}),rows
+            rows[key] = dict(caseId=key, l3Coverage={'requiredPropertyCounts':{'mem':1} if kinds[key] else {}})
+        return dict(batchIdentity='id',l3Coverage={'folder':folder.name}),rows
     def inspect(folder,row,source,executed):
         key = source.stem
         if not kinds[key]:
             assert not executed
             return {'a':('not_applicable',[])},{}
         if executed and key=='blue':
-            if mode=='error':
+            if mode in ('error','partial'):
                 raise ValueError('bad replay')
             if mode=='change':
                 source.write_text('changed')
@@ -58,7 +60,11 @@ def test_mixed_cli(tmp_path,monkeypatch,mode):
             'local-lrsc' if mode=='drift' and executed and key=='blue' else kinds[key]}
     monkeypatch.setattr(d,'batch',fake_batch)
     monkeypatch.setattr(d,'inspect',inspect)
-    monkeypatch.setattr(d,'coverage',lambda *args: None)
+    def coverage(c,members,executed):
+        if (mode in ('aggregate','partial') and c['folder']=='projection' or
+                mode=='discovery_error' and not executed):
+            raise ValueError('group mismatch')
+    monkeypatch.setattr(d,'coverage',coverage)
     monkeypatch.setattr(sys,'argv',['cli','auto-local','--closed-program','--input',str(inp),
         '--output-directory',str(out),'--frontend','frontend','--backends',str(back)]
         + (['--plan-only'] if mode=='plan' else []))
@@ -66,7 +72,19 @@ def test_mixed_cli(tmp_path,monkeypatch,mode):
     report = d.read(out/'summary.json')
     assert report['allPassed']==(mode=='run')
     assert report['statusCounts']['not_applicable']==1
-    if mode=='plan':
+    if mode=='discovery_error':
+        assert not calls and report['aggregateCoverage']['discovery']=='rejected'
+        assert report['unverifiedDeclaredProperties']=={'mem':3}
+    elif mode in ('aggregate','partial'):
+        assert not report['allPassed'] and report['errors']
+        assert report['aggregateCoverage']['projection']=='rejected'
+        assert report['verifiedRoutes']['projection']==1
+        assert report['statusCounts']['verified']==3
+        if mode=='partial':
+            assert report['cases']['cyan']['status']=='verified'
+            assert report['cases']['blue']['status']=='blocked'
+            assert report['unverifiedDeclaredProperties']=={'mem':1}
+    elif mode=='plan':
         assert not calls and not report['verifiedRoutes']
     else:
         assert len(calls)==(2 if mode=='missing' else 3)
@@ -92,3 +110,32 @@ def test_unknown_demand_and_incomplete_backend_do_not_fall_back():
     assert not d.schedule(records,{'projection','local-atomic'})
     assert all(r['status']=='blocked' for r in records.values())
     assert records['c']['demand']=={'other':1}
+
+
+@pytest.mark.parametrize('prop', ['control.fragment-events','memory.fragment-access',
+                                  'synchronization.fragment-events','sync.fence-mechanism'])
+def test_nonlocal_does_not_default_to_atomic(prop):
+    ob = dict(requiredProperties=[dict(propertyId=prop)])
+    with pytest.raises(ValueError,match='OUTSIDE_SCOPE'):
+        d.local_kind(ob,{})
+    ob['synchronizationObligations'] = dict(mechanismFamily='memory-fence',basisComplete=True)
+    with pytest.raises(ValueError,match='OUTSIDE_SCOPE'):
+        d.local_kind(ob,{})
+
+
+@pytest.mark.parametrize('seq',[True,False])
+def test_local_candidate_requires_complete_obligations(seq):
+    props = ['memory.fragment-access','synchronization.fragment-events']
+    if seq:
+        props.append('control.fragment-events')
+    approval = {'l2LrscProofFacts':{'factsIdentity':'test'}} if seq else {}
+    sync = dict(mechanismFamily='atomic-rmw',basisComplete=True)
+    ob = dict(requiredProperties=[dict(propertyId=p) for p in props],synchronizationObligations=sync)
+    assert d.local_kind(ob,approval)==('local-lrsc' if seq else 'local-atomic')
+    sync['basisComplete']=False
+    with pytest.raises(ValueError,match='SYNC_BASIS'):
+        d.local_kind(ob,approval)
+    sync['basisComplete']=True
+    ob['requiredProperties'].pop()
+    with pytest.raises(ValueError,match='PROPERTY_MISMATCH'):
+        d.local_kind(ob,approval)

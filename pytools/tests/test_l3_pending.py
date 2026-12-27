@@ -113,8 +113,16 @@ def test_lrsc_local_declaration_without_expression_evaluation(monkeypatch, fault
     op=dict(operandIndex=0,complete=True,widthBits=32,signedness='unsigned',declarationIdentity='decl',valueNodeIdentity=_hash('v'),access='read_write')
     carrier=dict(operandIndex=0,carrierKind='integer',declarationIdentity='decl')
     candidate=dict(closureIdentity='closure',operandBindings=[op],operandCarriers=[carrier])
+    # Exercise the real decoder. A module imported during materialization may
+    # retain a direct reference to a monkeypatched decoder after teardown.
+    scalar = dict(schemaVersion=types.SCHEMA, canonicalType='unsigned int',
+                  widthBits=32, alignmentBytes=4, isInteger=True, isPointer=False,
+                  isSigned=False, pointeeType='', pointeeWidthBits=0,
+                  pointeeAlignmentBytes=0, pointeeIsInteger=False,
+                  sideEffectFree=True, modifiableLvalue=True, qualifiers='',
+                  pointeeQualifiers='', expressionRepeatable=True)
     compiler=dict(candidate=candidate,authorityIdentity='compiler',functionIdentity='fn',
-                  sourceDigest='src',compilerTypeBindings={'0':{'compilerType':{}}})
+                  sourceDigest='src',compilerTypeBindings={'0':{'compilerType':scalar}})
     gnu={'constraint':'+A'}
     f['fragment'].update(compilerFragmentAuthority=compiler,inputs=[],outputs=[gnu])
     obj=dict(objectIdentity='object',objectSizeBytes=4,provenAlignmentBytes=4,
@@ -126,8 +134,6 @@ def test_lrsc_local_declaration_without_expression_evaluation(monkeypatch, fault
             declarations={'decl':{'name':'obj'}}))
     atom=dict(address_operand_index=0,width_bits=32,memory_object_identity='object')
     monkeypatch.setattr(route,'validate',lambda f:(atom,{},NS(lrsc_sequence=NS(memory_operand_index=0))))
-    monkeypatch.setattr(types,'compiler_operand_type_from_dict',lambda t:NS(
-        is_integer=True,is_signed=False,side_effect_free=True,qualifiers=(),pointee_qualifiers=(),width_bits=32))
     monkeypatch.setattr(projection,'project_declared_local',lambda *args:{'offsetBytes':0})
     if fault=='stale':binding['memoryAddressProjection']={'offsetBytes':4}
     if fault=='width':atom['width_bits']=64
