@@ -22,6 +22,15 @@ LOAD_SCHEMA='riscv2x86.compiler-region-execution-deployment.v3'
 _INTEGER=r'(?:u?int(?:8|16|32|64)_t|unsigned(?: (?:char|short|int|long|long long))?|signed(?: (?:char|short|int|long|long long))?|char|short|int|long|long long)'
 
 
+def subject_flags(elf, function):
+    """Only the observation driver supplies main. Keep the selected function exact."""
+    if 'main' not in elf.symbols:
+        return []
+    if function == 'main' or '__rv2x86_uninvoked_entry' in elf.symbols:
+        raise ValueError('L3_TRACE_DRIVER_ENTRY_CONFLICT')
+    return ['-Dmain=__rv2x86_uninvoked_entry']
+
+
 def label_assembly(text):
     lines=text.splitlines(keepends=True)
     starts=[i for i,line in enumerate(lines) if line.strip()=='#APP']
@@ -181,7 +190,7 @@ def prepare(source, target, report, finding, backend, source_artifact, target_ar
         from .project_validation_operation import flags as selected
         flags=selected(side,flags)
         assembly=work/'compiler.s'
-        run([compiler,*flags,'-S',path,'-o',assembly],work,'compiler-assembly')
+        run([compiler,*flags,*subject_flags(original_elf,scope['name']),'-S',path,'-o',assembly],work,'compiler-assembly')
         marked=work/'region.s'; marked.write_text(label_assembly(assembly.read_text()))
         obj=work/'region.o'
         run([compiler,*flags,'-c',marked,'-o',obj],work,'assemble-region')
@@ -274,7 +283,7 @@ def validate(value, backend, source_artifact, target_artifact):
         # pinned compiler, not a file-owned verified=true or a content hash.
         with tempfile.TemporaryDirectory(prefix='rv2x86-l3-region-replay-') as tmp:
             fresh=Path(tmp)/'compiler.s'; fresh_obj=Path(tmp)/'region.o'; fresh_marked=Path(tmp)/'region.s'
-            result=subprocess.run([backend[side+'Compiler'],*flags,'-S',inputs[side],'-o',str(fresh)],capture_output=True,text=True,timeout=120,check=False)
+            result=subprocess.run([backend[side+'Compiler'],*flags,*subject_flags(original,value['functionScope']['name']),'-S',inputs[side],'-o',str(fresh)],capture_output=True,text=True,timeout=120,check=False)
             if result.returncode or fresh.read_bytes()!=assembly.read_bytes():
                 raise ValueError('L3_TRACE_COMPILER_BOUNDARY_REPLAY_MISMATCH')
             fresh_marked.write_text(label_assembly(fresh.read_text()))

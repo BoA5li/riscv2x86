@@ -1830,7 +1830,9 @@ def prepare_automatic_inventory(
                 and project_contract is None and "L3" not in validators
                 and not allow_functional_fallbacks):
             translation.extend(["--closed-program", "--inspection-sysroot", _sysroot()])
-        if (mode == "main" and not inspection_error and project_contract is None
+        if ((mode == "main" or (selected_sources is not None and mode in
+                                 {"memory-object-functions", "branch-domain-functions", "scalar-functions"}))
+                and not inspection_error and project_contract is None
                 and not allow_functional_fallbacks and "L3" not in validators
                 and "--l3-intent-producer" not in translation and "--closed-program" not in translation
                 and not explicit_l2_providers and not experiment_environment):

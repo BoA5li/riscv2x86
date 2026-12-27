@@ -1,4 +1,4 @@
-"""Two-pass local L3 scheduling for independent, closed C programs."""
+"""Two-pass local and single-region L3 scheduling for independent, closed C programs."""
 import argparse
 from collections import Counter, defaultdict
 import json
@@ -20,8 +20,51 @@ def read(path):
     return json.loads(path.read_bytes())
 
 
+REGIONS = {'memory':'memory', 'control':'control'}
+ACCESS = ('memory.fragment-access','access_pattern','fragment')
+TRANSFER = ('control.fragment-events','control_flow','fragment')
+
+
+def configured_members(members, routes):
+    """A register-only control trace additionally checks absence of data accesses."""
+    if set(routes.values()) != {'control'}:
+        return members
+    check(len(routes)==1 and routes.keys()==members.keys(), 'ambiguous control scope')
+    loc, = routes
+    check(members[loc] in [('eligible',[TRANSFER]), ('eligible',[TRANSFER,ACCESS])],
+          'unsupported control obligations')
+    return {loc:('eligible',[TRANSFER,ACCESS])}
+
+
+def region_candidate(f, functions, source, report, ob):
+    from .l3_mechanism_selection import plan as mechanism_plan
+    from .l3_control_spec import spec as control_spec, samples, signature
+    from .l3_memory_intent import memory_spec
+    from .l3_trace_deployment import function_scope
+    props = sorted((p['propertyId'],p['dimension'],p['unit']) for p in ob['requiredProperties'])
+    if props == [TRANSFER]:
+        kind = 'control'
+    elif props == [ACCESS]:
+        kind = 'memory'
+    else:
+        raise ValueError('L3_REGION_OUTSIDE_SCOPE:'+str(props))
+    _, selected = mechanism_plan([f],functions,{kind})
+    check(selected==kind,'region mechanism mismatch')
+    if kind=='control':
+        control = control_spec(f,functions)
+        fn, = [v for v in functions if v['functionId']==control['functionId']]
+        samples(control,signature(fn))
+    else:
+        memory_spec(f)
+        function_scope(source,report,f)
+    return kind
+
+
 def profile(routes):
     kinds = set(routes)
+    if kinds & REGIONS.keys():
+        check(len(kinds)==1, 'L3_REGION_MIXED_BUILD_PROFILES')
+        return next(iter(kinds))
     check(kinds and kinds <= LOCAL.keys() and local_policy(kinds), 'unknown local route')
     return 'projection' if 'projection' in kinds else 'rmw'
 
@@ -98,8 +141,12 @@ def plan(source, result, reqs, report):
         ob = analyze(f, snapshot['functions'])
         check(ob['requiredProperties'] == r['requiredProperties'] and ob['fragmentId'] == fid,
               'obligation mismatch '+fid)
-        kind = local_kind(ob, f.get('approvalArtifact') or {})
-        if kind != 'projection':
+        if ob.get('logicalProjection') is None and not ob.get('synchronizationObligations'):
+            check(len(reqs)==1, 'L3_REGION_MULTI_FRAGMENT_PLAN_REQUIRED')
+            kind = region_candidate(f,snapshot['functions'],source,report,ob)
+        else:
+            kind = local_kind(ob, f.get('approvalArtifact') or {})
+        if kind in ('local-atomic','local-lrsc'):
             seq = kind == 'local-lrsc'
             probe = spec(f, snapshot['functions'], _sequence=seq, _local_probe=True)
             check('probeIdentity' in probe and bool(probe.get('sequence')) == seq, 'missing local proof')
@@ -107,7 +154,7 @@ def plan(source, result, reqs, report):
     return routes
 
 
-def coverage(c, members, executed):
+def coverage(c, members, executed, *, direct_control=False):
     props = Counter(p[0] for _, items in members for p in items)
     statuses = Counter(s for s, _ in members)
     n = statuses['eligible']
@@ -119,9 +166,33 @@ def coverage(c, members, executed):
         check(type(c['counts'][k]) is int and c['counts'][k] == v, 'coverage '+k)
     for k, v in dict(recognizedFragmentCount=len(members), eligibilityCounts=dict(statuses),
                      requiredPropertyCounts=dict(props), uninvokedPropertyCounts={} if executed else dict(props),
-                     providerInvocationCounts={'explicit': done} if done else {}).items():
+                     providerInvocationCounts={'explicit': done} if done and not direct_control else {}).items():
         check(c[k] == v, 'coverage '+k)
     check(not c.get('coverageErrorCases') and not c.get('unclassifiedWithoutRequirement'), 'coverage gaps')
+
+
+def region_evidence(result, expected, backend, pin):
+    """Tie the independent production replay to this invocation and selected backend."""
+    from .l3_production_acceptance import audit_evaluation, _detail
+    audit = audit_evaluation(result)
+    attempt, = result['attempts']
+    layer, = [x for x in attempt['validation']['layers'] if x['level']=='L3']
+    detail = _detail(layer)
+    fid = attempt['fragmentId']
+    fragment, = audit['fragments']
+    check(audit['status']=='verified' and fragment['fragmentId']==fid
+          and fragment['resultIdentity']==detail['fragmentResult']['resultIdentity']
+          and audit['requirementManifestIdentity']==result['translationEvaluationLink']['l3Requirements']['manifestIdentity'],
+          'region replay mismatch')
+    markers = [name for name,key in [('control','controlDeployment'),('memory','traceDeployment')]
+               if detail.get(key) is not None]
+    check(markers==[expected], 'region evidence route mismatch')
+    path = Path(detail['contractPath'])
+    contract = read(path)
+    check(digest(path)==detail['contractDigest'] and
+          Path(contract['backendPath']).resolve()==backend and
+          contract['backendDigest']==pin==digest(backend), 'region backend binding mismatch')
+    return fid
 
 
 def actual(source, result):
@@ -152,7 +223,7 @@ def batch(args, folder, selected=None, selection=None):
     return result, rows
 
 
-def inspect(folder, row, source, executed):
+def inspect(folder, row, source, executed, *, region=None, backend=None, pin=None):
     case = folder/'batch/cases'/row['caseId']
     path = folder/'batch'/row['resultPath']
     check(path.resolve() == (case/'evaluation-result.json').resolve(), 'foreign case')
@@ -163,9 +234,15 @@ def inspect(folder, row, source, executed):
           all(row['programValidationLevels'][k]=='verified' for k in
               (('L0','L1','L2','L3') if executed else ('L0','L1','L2'))),
           'incomplete prerequisites: '+str(row.get('reasonCodes')))
-    coverage(row['l3Coverage'], list(members.values()), executed)
+    coverage(row['l3Coverage'], list(members.values()), executed, direct_control=region=='control')
     report = discovery_report(case,source,result)
-    routes = actual(source,result) if executed else plan(source,result,reqs,report)
+    if region:
+        check(executed and len(members)==1, 'invalid region evidence scope')
+        fid = region_evidence(result,region,backend,pin)
+        check(reqs[0]['fragmentId']==fid, 'foreign region evidence')
+        routes = {next(iter(members)):region}
+    else:
+        routes = actual(source,result) if executed else plan(source,result,reqs,report)
     check(set(routes)=={loc for loc,(status,_) in members.items() if status=='eligible'},
           'incomplete routes')
     return members, routes
@@ -232,7 +309,7 @@ def dispatch(args):
             errors['discovery'] = repr(exc)
     else:
         aggregates['discovery'] = 'not_checked'
-    catalog = {k:(args.backends/d/'backend.json').resolve() for k,d in LOCAL.items()}
+    catalog = {k:(args.backends/d/'backend.json').resolve() for k,d in {**LOCAL,**REGIONS}.items()}
     pins = {k:digest(path) for k,path in catalog.items() if path.is_file()}
     groups = schedule(records,set(pins))
     (root/'plan.json').write_text(json.dumps(dict(discovery=result['batchIdentity'],cases=records,
@@ -255,9 +332,13 @@ def dispatch(args):
                 configured, output = batch(args,folder,frozenset(paths[k] for k in keys),selection)
                 check(set(output)==set(keys), 'configured membership mismatch')
                 check(all(digest(catalog[k])==pins[k] for k in kinds), 'changed backend')
+                region = name if name in REGIONS else None
+                options = dict(region=region,backend=catalog[name],pin=pins[name]) if region else {}
+                expected = {k:configured_members(records[k]['members'],records[k]['routes']) for k in keys}
                 try:
                     coverage(configured['l3Coverage'],
-                             [m for k in keys for m in records[k]['members'].values()],True)
+                             [m for k in keys for m in expected[k].values()],True,
+                             **({'direct_control':True} if region=='control' else {}))
                     aggregates[name] = 'verified'
                 except Exception as exc:
                     # Still replay each member to locate the cause of an aggregate failure.
@@ -266,9 +347,11 @@ def dispatch(args):
                 for key in keys:
                     rec = records[key]
                     try:
-                        members, routes = inspect(folder,output[key],paths[key],True)
-                        check(members==rec['members'] and routes==rec['routes'], 'route or demand drift')
+                        members, routes = inspect(folder,output[key],paths[key],True,**options)
+                        check(members==expected[key] and routes==rec['routes'], 'route or demand drift')
                         check(digest(paths[key])==rec['sourceDigest'], 'input drift')
+                        if members != rec['members']:
+                            rec['additionalChecks'] = ['memory.fragment-access']
                         rec.update(status='verified',batchIdentity=configured['batchIdentity'])
                     except Exception as exc:
                         rec.update(status='blocked',error=repr(exc))
@@ -284,7 +367,8 @@ def dispatch(args):
     for record in records.values():
         if record['status'] not in ('verified', 'not_applicable'):
             outstanding.update(record.get('demand') or {})
-    summary = dict(aggregateCoverage=aggregates, unverifiedDeclaredProperties=dict(outstanding),
+    summary = dict(additionalChecks=dict(Counter(p for r in verified for p in r.get('additionalChecks',[]))),
+        aggregateCoverage=aggregates, unverifiedDeclaredProperties=dict(outstanding),
         planOnly=args.plan_only, statusCounts=dict(counts), errors=errors,
         verifiedRoutes=dict(Counter(v for r in verified for v in r['routes'].values())),
         verifiedProperties=dict(Counter(p[0] for r in verified for _,props in r['members'].values() for p in props)),
