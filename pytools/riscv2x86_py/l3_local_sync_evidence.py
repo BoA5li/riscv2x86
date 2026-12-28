@@ -45,6 +45,15 @@ def ordering(model, source, target):
                 targetOrdering='ordinary-memory-full-order', physicalMemoryOrderMeasured=False)
 
 
+def retry_coverage(attempts):
+    """Attempts come from decoded PC paths with calibrated per-step callbacks."""
+    require(attempts and all(type(n) is int and n > 0 for n in attempts), 'ATTEMPTS')
+    retried = sum(n > 1 for n in attempts)
+    return dict(sampleCount=len(attempts), firstAttemptSuccess=len(attempts)-retried,
+                retriedSamples=retried, retryEvents=sum(attempts)-len(attempts),
+                maxAttempts=max(attempts), failurePathObserved=bool(retried))
+
+
 def compare(model, reports, req, prior, scope, previous=None):
     """Called after both windows and raw event streams have been reconstructed."""
     ob = model['obligations']
@@ -130,7 +139,10 @@ def compare(model, reports, req, prior, scope, previous=None):
     }
     if seq:
         result[CONTROL] = dict(status='verified', reasonCodes=[], sides=paths,
-                               retryCountEqualityClaimed=False)
+                               retryCountEqualityClaimed=False,
+                               coverageScope='observed-paths-only',
+                               retryCoverage={side: retry_coverage(path['attempts'])
+                                              for side, path in paths.items()})
     if previous is not None:
         require_json_match(result, previous.get("comparison"), "L3_LOCAL_SYNC_REPLAY")
     return result,reasons

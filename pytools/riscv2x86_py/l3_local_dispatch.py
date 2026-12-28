@@ -134,6 +134,60 @@ def local_kind(ob, approval):
     return 'local-lrsc' if sequence else 'local-atomic'
 
 
+class JointCandidate(dict):
+    """Location routes for eligible fragments, with all context members retained."""
+    def __init__(self, routes, evidence):
+        super().__init__(routes)
+        self.evidence = evidence
+
+
+def joint_candidate(source, findings, functions, reqs):
+    from .l3_mechanism_selection import plan as mechanism_plan
+    members = inventory(source, reqs)
+    by_id = {f['fragment']['id']:f for f in findings}
+    check(len(by_id)==len(findings) and set(by_id)=={r['fragmentId'] for r in reqs},
+          'L3_JOINT_MEMBERSHIP')
+    context = []
+    bindings = {f['fragment']['compilerFragmentAuthority']['functionIdentity'] for f in findings}
+    check(len(bindings)==1, 'L3_JOINT_ONE_ENTRY_REQUIRED')
+    entries = [fn for fn in functions if fn['functionId'] in bindings]
+    check(len(entries)==1 and entries[0].get('compilerJointScope'), 'L3_JOINT_COMPILER_SCOPE_REQUIRED')
+    decision, kind = mechanism_plan(findings, functions, {'joint'})
+    check(kind=='joint' and decision['complete'] is True and decision['semanticApproval'] is False
+          and decision['productionAcceptanceComplete'] is False, 'L3_JOINT_INVALID_PLAN')
+    indexed = {m['fragmentId']:m for m in decision['members']}
+    check(len(indexed)==len(decision['members'])==len(reqs)
+          and set(indexed)=={r['fragmentId'] for r in reqs}, 'L3_JOINT_MEMBERSHIP')
+    for req in reqs:
+        m = indexed[req['fragmentId']]
+        ob = m['obligations']
+        if req['eligibilityStatus']=='not_applicable':
+            # Discovery deliberately omits the scalar absence-of-access check
+            # and its target relation. Rebuild that classification before
+            # retaining this member as context, never as a demanded access.
+            from .l3_discovery import _classify
+            rebuilt, props = _classify(dict(finding=by_id[req['fragmentId']],
+                compilerFunctions=functions, translationArtifact=dict(
+                    proof_identity=req['proofIdentity'],
+                    effect_relation_set_identity=ob['approvedTargetRelationIdentity'])))
+            check(not props and rebuilt==ob and req['intentKind']=='none'
+                  and req['approvedTargetRelationIdentity']=='', 'L3_JOINT_CONTEXT_DRIFT')
+            context.append(req['fragmentId'])
+        else:
+            check(ob['requiredProperties']==req['requiredProperties']
+                  and ob['approvedTargetRelationIdentity']==req['approvedTargetRelationIdentity'],
+                  'L3_JOINT_DISCOVERY_DRIFT')
+        check(m['mechanism']=='joint' and m['status']=='static_prerequisites_satisfied'
+              and ob.get('logicalProjection') is None
+              and ob['programId']==decision['programId']
+              and all(ob[k]==req[k] for k in ('fragmentId','programId','proofIdentity')), 'L3_JOINT_DISCOVERY_DRIFT')
+    routes = {loc:'joint' for loc,(status,_) in members.items() if status=='eligible'}
+    check(routes, 'L3_JOINT_EMPTY_DEMAND')
+    return JointCandidate(routes, dict(planIdentity=decision['planIdentity'],
+        jointSpecIdentity=decision['jointSpecIdentity'], memberCount=len(members),
+        contextFragments=context, eligibleCount=len(routes), executionAttempted=False, semanticApproval=False))
+
+
 def plan(source, result, reqs, report):
     from .mechanism_route_checks import compiler_bound_findings
     from .l3_discovery import analyze
@@ -143,7 +197,7 @@ def plan(source, result, reqs, report):
           result['translationEvaluationLink']['l3Requirements'], 'stale discovery manifest')
     findings, snapshot = compiler_bound_findings(source, report)
     by_id = {f['fragment']['id']: f for f in findings}
-    check(set(by_id) == {r['fragmentId'] for r in reqs}, 'fragment coverage')
+    check(len(by_id)==len(findings)==len(reqs) and set(by_id) == {r['fragmentId'] for r in reqs}, 'fragment coverage')
     routes = {}
     for r in reqs:
         fid = r['fragmentId']
@@ -154,6 +208,9 @@ def plan(source, result, reqs, report):
         check(ob['requiredProperties'] == r['requiredProperties'] and ob['fragmentId'] == fid,
               'obligation mismatch '+fid)
         sync = ob.get('synchronizationObligations')
+        if (len(reqs)>1 and ob.get('logicalProjection') is None
+                and (sync is None or sync.get('mechanismFamily')=='memory-fence')):
+            return joint_candidate(source, findings, snapshot['functions'], reqs)
         if sync is not None and sync.get('mechanismFamily')!='atomic-rmw':
             check(sync.get('mechanismFamily')=='memory-fence',
                   'L3_REGION_SPECIALIZED_CONTRACT_REQUIRED:'+str(sync.get('mechanismFamily')))
@@ -323,6 +380,10 @@ def schedule(records, available):
         if record['status'] != 'discovered':
             continue
         kinds = set(record['routes'].values())
+        if isinstance(record['routes'], JointCandidate):
+            record.update(status='blocked', profile='joint', jointPlan=record['routes'].evidence,
+                          error='L3_JOINT_EXECUTION_NOT_CONNECTED')
+            continue
         if not kinds:
             record['status'] = 'not_applicable'
             continue

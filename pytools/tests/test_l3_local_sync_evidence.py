@@ -124,3 +124,29 @@ def test_replay_rejects_missing_or_rehashed_subproperty(key, remove):
         sub[key]['evidenceIdentity'] = identity({})
     with pytest.raises(ValueError, match='L3_LOCAL_SYNC_REPLAY'):
         sync.compare(*args, previous=previous)
+
+
+@pytest.mark.parametrize('attempts', [[],[True],[0],[-1],[1.0]])
+def test_retry_coverage_invalid(attempts):
+    with pytest.raises(ValueError):
+        sync.retry_coverage(attempts)
+
+
+@pytest.mark.parametrize('side', ['source','target'])
+def test_retry_coverage_replay(side):
+    args=fixture(True)
+    report=args[1][side]
+    report['facts']['shapes']=dict(success=['read','write'],failure=['read','write'])
+    report['facts']['attempts'][0]['attempts']=3
+    comparison,reasons=sync.compare(*args)
+    assert not reasons
+    control=comparison[sync.CONTROL]
+    assert control['coverageScope']=='observed-paths-only'
+    for name,value in control['retryCoverage'].items():
+        count=len(args[1][name]['facts']['attempts'])
+        assert value==dict(sampleCount=count,firstAttemptSuccess=count-int(name==side),
+                           retryEvents=2 if name==side else 0,maxAttempts=3 if name==side else 1,
+                           retriedSamples=int(name==side),failurePathObserved=name==side)
+    control['retryCoverage'][side]['failurePathObserved']=False
+    with pytest.raises(ValueError,match='L3_LOCAL_SYNC_REPLAY'):
+        sync.compare(*args,previous={'comparison':comparison})
