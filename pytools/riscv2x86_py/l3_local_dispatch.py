@@ -30,6 +30,11 @@ TRANSFER = ('control.fragment-events','control_flow','fragment')
 
 def configured_members(members, routes):
     """A register-only control trace additionally checks absence of data accesses."""
+    if isinstance(routes, JointCandidate):
+        # The whole-program observer also checks absence of data accesses
+        # in proven scalar context. Keep discovery demand unchanged.
+        return {loc: (('eligible', [ACCESS]) if status == 'not_applicable'
+                      else (status, props)) for loc, (status, props) in members.items()}
     if set(routes.values()) != {'control'}:
         return members
     check(len(routes)==1 and routes.keys()==members.keys(), 'ambiguous control scope')
@@ -315,7 +320,46 @@ def batch(args, folder, selected=None, selection=None):
     return result, rows
 
 
-def inspect(folder, row, source, executed, *, region=None, backend=None, pin=None):
+def joint_evidence(result, report, source, candidate, backend, pin):
+    """Bind a single independently replayed capture to this discovery plan."""
+    from .l3_joint_route import audit_result
+    from .l2_compiler_interface import REQUIREMENTS, audit_checks
+    manifest = result['translationEvaluationLink']['l2Requirements']
+    check(manifest['schemaVersion'] == REQUIREMENTS, 'joint requires static L2')
+    counts = audit_checks(result, manifest['requirements'])
+    plan = candidate.evidence
+    check(not counts['invalid'] and counts['verified'] == counts['required']
+          and counts['resultFragments'] == counts['requiredFragments'] == plan['memberCount'],
+          'incomplete joint interface')
+    expected = {str(source.resolve()) + ':' + loc for loc in candidate}
+    context = set(plan['contextFragments'])
+    check(not expected & context and len(expected | context) == plan['memberCount']
+          and len(expected) == plan['eligibleCount'], 'invalid joint partition')
+    audit = audit_result(result)
+    check(audit['status'] == 'verified' and audit['independentResultAuditComplete'] is True
+          and audit['productionAcceptanceComplete'] is True
+          and audit['captureGroupCount'] == audit['programExecutionUnitCount'] == 1
+          and {f['fragmentId'] for f in audit['fragments']} == expected | context,
+          'incomplete joint replay')
+    captures = set()
+    for attempt in result['attempts']:
+        detail = json.loads(attempt['validation']['layers'][3]['detail'])
+        captures.add((Path(detail['jointCapturePath']).resolve(), detail['jointCaptureDigest']))
+    (path, sha), = captures
+    group = read(path)
+    deployment = group['deployment']
+    spec = deployment['spec']
+    check(digest(path) == sha and Path(group['backendPath']).resolve() == backend
+          and group['backendDigest'] == pin == digest(backend)
+          and Path(deployment['inputs']['report']).resolve() == report
+          and Path(deployment['inputs']['source']).resolve() == source.resolve()
+          and spec['specIdentity'] == plan['jointSpecIdentity']
+          and {m['fragmentId'] for m in spec['members']} == expected | context
+          and all(m['kind'] == 'scalar' for m in spec['members'] if m['fragmentId'] in context),
+          'joint capture binding mismatch')
+
+
+def inspect(folder, row, source, executed, *, region=None, backend=None, pin=None, joint=None):
     case = folder/'batch/cases'/row['caseId']
     path = folder/'batch'/row['resultPath']
     check(path.resolve() == (case/'evaluation-result.json').resolve(), 'foreign case')
@@ -326,9 +370,13 @@ def inspect(folder, row, source, executed, *, region=None, backend=None, pin=Non
           all(row['programValidationLevels'][k]=='verified' for k in
               (('L0','L1','L2','L3') if executed else ('L0','L1','L2'))),
           'incomplete prerequisites: '+str(row.get('reasonCodes')))
-    coverage(row['l3Coverage'], list(members.values()), executed, direct_region=region in ('control','fence'))
+    coverage(row['l3Coverage'], list(members.values()), executed, direct_region=joint is not None or region in ('control','fence'))
     report = discovery_report(case,source,result)
-    if region:
+    if joint is not None:
+        check(executed and not region, 'ambiguous joint execution')
+        joint_evidence(result, report, source, joint, backend, pin)
+        routes = {loc:'joint' for loc in members}
+    elif region:
         check(executed and len(members)==1, 'invalid region evidence scope')
         fid = region_evidence(result,region,backend,pin)
         check(reqs[0]['fragmentId']==fid, 'foreign region evidence')
@@ -381,14 +429,16 @@ def schedule(records, available):
             continue
         kinds = set(record['routes'].values())
         if isinstance(record['routes'], JointCandidate):
-            record.update(status='blocked', profile='joint', jointPlan=record['routes'].evidence,
-                          error='L3_JOINT_EXECUTION_NOT_CONNECTED')
-            continue
+            record['jointPlan'] = record['routes'].evidence
         if not kinds:
             record['status'] = 'not_applicable'
             continue
         try:
-            record['profile'] = profile(kinds)
+            if isinstance(record['routes'], JointCandidate):
+                check(kinds == {'joint'}, 'mixed joint mechanisms')
+                record['profile'] = 'joint'
+            else:
+                record['profile'] = profile(kinds)
             missing = sorted(kinds - available)
             check(not missing, 'missing backends: '+str(missing))
         except ValueError as exc:
@@ -448,7 +498,7 @@ def dispatch(args):
             errors['discovery'] = repr(exc)
     else:
         aggregates['discovery'] = 'not_checked'
-    catalog = {k:(args.backends/d/'backend.json').resolve() for k,d in {**LOCAL,**REGIONS}.items()}
+    catalog = {k:(args.backends/d/'backend.json').resolve() for k,d in {**LOCAL,**REGIONS,'joint':'joint'}.items()}
     pins = {k:digest(path) for k,path in catalog.items() if path.is_file()}
     groups = schedule(records,set(pins))
     (root/'plan.json').write_text(json.dumps(dict(discovery=result['batchIdentity'],cases=records,
@@ -477,7 +527,7 @@ def dispatch(args):
                 try:
                     coverage(configured['l3Coverage'],
                              [m for k in keys for m in expected[k].values()],True,
-                             **({'direct_region':True} if region in ('control','fence') else {}))
+                             **({'direct_region':True} if name in ('control','fence','joint') else {}))
                     aggregates[name] = 'verified'
                 except Exception as exc:
                     # Still replay each member to locate the cause of an aggregate failure.
@@ -486,15 +536,22 @@ def dispatch(args):
                 for key in keys:
                     rec = records[key]
                     try:
+                        if name == 'joint':
+                            options = dict(joint=rec['routes'],backend=catalog[name],pin=pins[name])
                         members, routes = inspect(folder,output[key],paths[key],True,**options)
-                        check(members==expected[key] and routes==rec['routes'], 'route or demand drift')
+                        expected_routes = ({loc:'joint' for loc in expected[key]}
+                                           if name == 'joint' else rec['routes'])
+                        check(members==expected[key] and routes==expected_routes, 'route or demand drift')
                         check(digest(paths[key])==rec['sourceDigest'], 'input drift')
                         if region=='fence':
                             # A fence has proof anchors, not data accesses. Keep
                             # the full raw manifest but count the negative check separately.
                             rec['claimScope']='ordinary-rw-fence-region'
                             rec['additionalChecks']=[ACCESS[0]]
-                        if members != rec['members']:
+                        if name == 'joint':
+                            rec['jointExecution'] = dict(captureGroupCount=1, replayVerified=True)
+                            rec['additionalChecks'] = [ACCESS[0]] * len(rec['jointPlan']['contextFragments'])
+                        elif members != rec['members']:
                             rec['additionalChecks'] = ['memory.fragment-access']
                         rec.update(status='verified',batchIdentity=configured['batchIdentity'])
                     except Exception as exc:

@@ -98,7 +98,7 @@ ok=(static_ok and sys.argv[2]=='3' and s['planOnly'] and not s['allPassed'] and 
 for key,r in s['cases'].items():
     p=r.get('jointPlan',{})
     print(key,r.get('status'),r.get('error'),r.get('reasons'),p)
-    ok &= (r['status']=='blocked' and r.get('error')=='L3_JOINT_EXECUTION_NOT_CONNECTED'
+    ok &= (r['status']=='blocked' and r.get('error')=="missing backends: ['joint']"
            and p.get('executionAttempted') is False and p.get('semanticApproval') is False
            and p['eligibleCount']>0 and p['eligibleCount']+len(p['contextFragments'])==p['memberCount'])
 if not ok: raise SystemExit(3)

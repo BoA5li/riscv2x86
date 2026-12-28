@@ -1721,11 +1721,8 @@ def prepare_automatic_inventory(
                     functional_relation_config,
                     binding_kind="runtime_adapter",
                 ))
-            if (trace_selections is not None and 'joint' in trace_selections
-                    and any(fn.get('compilerJointScope') for fn in functions)):
-                from .l2_joint_contract import providers as joint_providers, CAPABILITIES
-                l2_environment_capabilities.update(CAPABILITIES)
-                l2_providers=joint_providers(effect_config('joint-program-functions'), execution_profiles)
+            # Joint is an L3 capture choice. Preserve the same automatic
+            # interface resolution and explicit L2 providers as discovery.
             time_providers=[p for p in explicit_l2_providers if p['validatorType']=='controlled-time-validation']
             if time_providers:
                 if len(time_providers)!=1 or len(functions)!=1:
