@@ -261,15 +261,23 @@ def evaluate(inputs, selections, work, context, artifact, req, prior, scope, pre
     context.validate(source,target)
     need(all(digest(p)==deployment['inputDigests'][s] for s,p in inputs.items()),'INPUT_CHANGED')
     need(reports['source']['receipt']['token'] != reports['target']['receipt']['token'],'REUSED_TOKEN')
-    matched = all(reports['source'][k]==reports['target'][k] for k in ('result','stdout'))
-    reasons = [] if matched else ['L3_LOCAL_DIFFERENTIAL_MISMATCH']
-    comparisons = {p['propertyId']:dict(status='verified' if matched else 'failed',reasonCodes=reasons,model=identity(model),
-                                        observations=identity(reports)) for p in req['requiredProperties']}
+    if kind in ('local-atomic','local-lrsc'):
+        from .l3_local_sync_evidence import compare as compare_sync
+        comparisons,reasons = compare_sync(model,reports,req,prior,scope,previous)
+    else:
+        matched = all(reports['source'][k]==reports['target'][k] for k in ('result','stdout'))
+        reasons = [] if matched else ['L3_LOCAL_DIFFERENTIAL_MISMATCH']
+        comparisons = {p['propertyId']:dict(status='verified' if matched else 'failed',reasonCodes=reasons,model=identity(model),
+                                            observations=identity(reports)) for p in req['requiredProperties']}
     fragment = close_dimensions(contract,reports,bindings,artifact,source,target,prior,scope,comparisons,LIMITS)
-    return dict(schemaVersion=SCHEMA,contract=contract,executionBindings=bindings,platformReports=reports,
+    detail = dict(schemaVersion=SCHEMA,contract=contract,executionBindings=bindings,platformReports=reports,
                 fragmentResult=fragment,physicalMicroarchitectureClaimed=False,reasonCodes=reasons,
                 providerInvoked=True,providerId=kind,providerKind='explicit',contractSchemaVersion=SCHEMA,
                 executionIdentity=next(iter(fragment['dimensionResults'].values()))['executionIdentity'])
+
+    if kind in ('local-atomic','local-lrsc'):
+        detail['comparison'] = comparisons
+    return detail
 
 
 def requirement(manifest, artifact):
