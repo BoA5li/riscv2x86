@@ -39,10 +39,16 @@ if not cases or any(t.find('skipped') is not None for t in cases):
     raise SystemExit('Incomplete regression: inspect skips')
 PY
 stage=backends
-"$PY" -u experiment/phase462_backends.py --base "$BASE_BACKEND" --output "$B"
+if [[ -n ${RV2X86_RMW_BACKENDS:-} ]]; then
+    B=$(realpath -e "$RV2X86_RMW_BACKENDS")
+    echo "Validating existing RMW backends: $B"
+    "$PY" -u experiment/phase462_backends.py --base "$BASE_BACKEND" --output "$B" --validate-only
+else
+    "$PY" -u experiment/phase462_backends.py --base "$BASE_BACKEND" --output "$B"
+fi
 stage=dispatch
 rc=0
-"$PY" -u -m riscv2x86_py.automatic_batch_cli auto-local --closed-program --input "$D/input"  --frontend "$FRONTEND" --backends "$B" --output-directory "$D/auto" --jobs 1 --timeout-seconds 600 || rc=$?
+"$PY" -u -m riscv2x86_py.automatic_batch_cli auto-local --closed-program --input "$D/input"  --frontend "$FRONTEND" --backends "$B" --output-directory "$D/auto" --jobs "$RV2X86_JOBS" --timeout-seconds 600 || rc=$?
 echo "DISPATCH_EXIT_CODE=$rc"
 "$PY" - "$D/auto" "$rc" <<'PY'
 import json,sys

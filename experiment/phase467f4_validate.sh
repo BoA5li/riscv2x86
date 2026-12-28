@@ -36,6 +36,6 @@ stage=control
 stage=memory
 "$PY" -u -m riscv2x86_py.l3_memory_backend --base-backend "$BASE_BACKEND" --output "$B/memory" --include-loads
 stage=regions
-"$PY" -u experiment/phase467f4_regions.py --frontend "$FRONTEND" --backends "$B" --output-parent "$LOGDIR"
+"$PY" -u experiment/phase467f4_regions.py --jobs "$RV2X86_JOBS" --frontend "$FRONTEND" --backends "$B" --output-parent "$LOGDIR"
 stage=complete
 df -h .

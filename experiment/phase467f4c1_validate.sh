@@ -45,7 +45,7 @@ stage=fence
 "$PY" -u -m riscv2x86_py.l3_fence_backend --control-backend "$B/control/backend.json" --output "$B/fence"
 stage=dispatch
 rc=0
-"$PY" -u -m riscv2x86_py.automatic_batch_cli auto-local --closed-program --input "$D/input"  --frontend "$FRONTEND" --backends "$B" --output-directory "$D/auto" --jobs 1 --timeout-seconds 600 || rc=$?
+"$PY" -u -m riscv2x86_py.automatic_batch_cli auto-local --closed-program --input "$D/input"  --frontend "$FRONTEND" --backends "$B" --output-directory "$D/auto" --jobs "$RV2X86_JOBS" --timeout-seconds 600 || rc=$?
 echo "DISPATCH_EXIT_CODE=$rc"
 "$PY" - "$D/auto" "$rc" <<'PY'
 import json,sys

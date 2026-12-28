@@ -30,7 +30,10 @@ def main():
     for name in ('frontend','backends','output-parent'):
         parser.add_argument('--'+name, required=True, type=Path)
     parser.add_argument('--plan-only',action='store_true')
+    parser.add_argument('--jobs', type=int, default=1)
     args = parser.parse_args()
+    if args.jobs < 1:
+        parser.error('--jobs must be positive')
     out = Path(tempfile.mkdtemp(prefix='phase467f4-',dir=args.output_parent.resolve()))
     print('OUT='+str(out),flush=True)
     inp = out/'input'
@@ -46,7 +49,7 @@ def main():
     cmd = [sys.executable,'-u','-m','riscv2x86_py.automatic_batch_cli','auto-local',
            '--input',str(inp),'--output-directory',str(out/'auto'),'--closed-program',
            '--frontend',str(args.frontend.resolve()),'--backends',str(args.backends.resolve()),
-           '--jobs','1','--timeout-seconds','600']
+           '--jobs',str(args.jobs),'--timeout-seconds','600']
     if args.plan_only:
         cmd.append('--plan-only')
     rc = subprocess.run(cmd).returncode

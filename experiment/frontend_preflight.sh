@@ -1,3 +1,10 @@
+RV2X86_JOBS=${RV2X86_JOBS-1}
+if ! [[ $RV2X86_JOBS =~ ^[1-9][0-9]*$ ]]; then
+    echo "RV2X86_JOBS must be a positive decimal integer" >&2
+    exit 2
+fi
+export RV2X86_JOBS
+echo "BATCH_JOBS=$RV2X86_JOBS"
 # Source after setting ROOT, PY, LOGDIR, BASE_BACKEND and the stage trap.
 frontend_args=(--store "${FRONTEND_STORE:-$ROOT/riscv2x86-tools/frontends}"
                --record "$LOGDIR/environment.json")

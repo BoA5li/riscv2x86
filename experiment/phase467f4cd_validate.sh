@@ -64,7 +64,7 @@ done
 rc=0
 "$PY" -u -m riscv2x86_py.automatic_batch_cli auto-local --closed-program --plan-only \
     --input "$D/input" --frontend "$FRONTEND" --backends "$D/rmw/backends" \
-    --output-directory "$D/joint" --jobs 1 --timeout-seconds 600 || rc=$?
+    --output-directory "$D/joint" --jobs "$RV2X86_JOBS" --timeout-seconds 600 || rc=$?
 echo "JOINT_PLAN_DISPATCH_EXIT_CODE=$rc"
 if [[ -s "$D/joint/discovery/batch/batch-evaluation.json" ]]; then
     "$PY" experiment/joint_l2_report.py "$D" > "$D/joint-l2.log" || echo "L2 diagnostics unavailable"
