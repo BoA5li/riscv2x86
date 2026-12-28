@@ -130,7 +130,7 @@ def test_projection_workspace(tmp_path, monkeypatch):
             p.measure(tmp_path, {}, {}, {}, side, b"replacement")
 
 
-@pytest.mark.parametrize("kind", ["control", "atomic", "lrsc"])
+@pytest.mark.parametrize("kind", ["control", "atomic", "lrsc", "joint"])
 def test_specialized_route_reaches_receipt_only_after_binding(kind, tmp_path, monkeypatch):
     from importlib import import_module
     from riscv2x86_py import l3_intent_ingress
@@ -198,3 +198,22 @@ def test_legacy_replay_scope(change):
     else:
         with pytest.raises(ValueError):
             replay()
+
+
+@pytest.mark.parametrize("scope", [INTERFACE_SCOPE, "architectural"])
+def test_joint_dimension_preserves_prior_scope(monkeypatch, scope):
+    from riscv2x86_py import l3_joint_route as route
+    monkeypatch.setattr(route, "comparison", lambda reports: dict(status="verified", reasonCodes=[]))
+    monkeypatch.setattr(route, "close_fragment", lambda req, items, **kw: items)
+    prop = dict(dimension="access_pattern", propertyId="memory.fragment-access", unit="fragment")
+    req = dict(fragmentId="f", programId="p", requiredProperties=[prop],
+               requirementIdentity="req", profileIdentity="profile")
+    reports = {side: dict(environment={}) for side in ("source", "target")}
+    program = SimpleNamespace(artifact_digest="program")
+    prior = [SimpleNamespace(evidence_identity=str(i)) for i in range(3)]
+    items, _ = route.fragment_result(req, dict(groupIdentity="group"), reports,
+        SimpleNamespace(identity="artifact"), program, program, prior, scope)
+    item, = items
+    assert item["l2ClaimScope"] == scope
+    assert item["l2EvidenceIdentity"] == "2"
+    assert item.pop("resultIdentity") == route.identity(item)
