@@ -275,6 +275,12 @@ def coverage(c, members, executed, *, direct_region=False, bounded=None):
     expected = dict(intentClassification=len(members), eligibility=n, attempted=done,
                     completeExecution=done, architecturalIntentVerified=done-completed, notRun=n-done,
                     inconclusive=0)
+    # SYSTEM and diagnostic claims have dedicated consumers outside auto-local.
+    for metric in ('boundedSystemIntentVerified', 'diagnosticVerified'):
+        if metric in c['counts']:
+            expected[metric] = 0
+    check('error' not in c and 'boundedSystemEvidence' not in c,
+          'conflicting local coverage evidence')
     for scope, metric in BOUNDED.items():
         if completed or metric in c['counts']:
             expected[metric] = sum(v for (k,_),v in bounded.items() if k==scope)
@@ -323,17 +329,41 @@ def region_evidence(result, expected, backend, pin):
     return fid
 
 
+class ReplayedRoutes(dict):
+    """Keep observations separate from the set of required routes."""
+    def __init__(self):
+        super().__init__()
+        self.retry_observations = {}
+
+
+def observed_retries(detail):
+    from .l3_local_sync_evidence import retry_coverage
+    from .l3_trace_support import require_json_match
+    control = detail['comparison'][TRANSFER[0]]
+    check(control['coverageScope'] == 'observed-paths-only'
+          and control['retryCountEqualityClaimed'] is False, 'invalid retry scope')
+    observed = {side: retry_coverage([row['attempts'] for row in
+                detail['platformReports'][side]['facts']['attempts']])
+                for side in ('source', 'target')}
+    require_json_match(observed, control['retryCoverage'], 'retry observation mismatch')
+    return dict(coverageScope='observed-paths-only', retryCountEqualityClaimed=False,
+                retryCoverage=observed)
+
+
 def actual(source, result):
     from .l3_production_acceptance import audit_evaluation
     audit = audit_evaluation(result)
-    routes = {}
+    routes = ReplayedRoutes()
     prefix = str(source.resolve())+':'
     for a in result['attempts']:
         for layer in a['validation']['layers']:
             if layer['level'] == 'L3':
                 loc = a['fragmentId'].removeprefix(prefix)
                 check(a['fragmentId'].startswith(prefix) and loc not in routes, 'duplicate/foreign execution')
-                routes[loc] = json.loads(layer['detail'])['contract']['kind']
+                detail = json.loads(layer['detail'])
+                routes[loc] = detail['contract']['kind']
+                if routes[loc] == 'local-lrsc':
+                    routes.retry_observations[loc] = observed_retries(detail)
     check(audit['status']=='verified' and audit['programExecutionUnitCount']==len(routes), 'replay')
     return routes
 
@@ -397,6 +427,8 @@ def inspect(folder, row, source, executed, *, region=None, backend=None, pin=Non
     result = read(path)
     reqs = parse_l3_requirement_manifest(result['translationEvaluationLink']['l3Requirements']).requirements
     members = inventory(source, reqs)
+    check(not any(row.get(k) for k in ('l3BoundedFenceResults','l3ImmutableStreamResults',
+                                      'l3BoundedSystemResults')), 'unexpected bounded route')
     check(row['status']=='verified' and result['status']=='verified' and
           all(row['programValidationLevels'][k]=='verified' for k in
               (('L0','L1','L2','L3') if executed else ('L0','L1','L2'))),
@@ -443,9 +475,9 @@ def bounded_result(folder, row, source):
     evidence = audit(result,case/'work')
     inputs = read(case/'work/closed-build.json')['inputs']
     check(inputs.get(str(source))==digest(source), 'bounded build source mismatch')
-    scope = evidence['claimScope']
-    check(scope in BOUNDED and evidence['status']=='verified' and evidence['fragmentId']==req['fragmentId']
-          and evidence['requirementIdentity']==req['requirementIdentity'], 'bounded replay mismatch')
+    from .closed_program_intent import checked_scope
+    scope = checked_scope(req, evidence)
+    check(not row.get('l3BoundedSystemResults'), 'conflicting bounded SYSTEM evidence')
     for key, expected in zip(('l3BoundedFenceResults','l3ImmutableStreamResults'),BOUNDED):
         require_json_match(row[key], [evidence] if scope==expected else [], 'bounded summary mismatch')
     token = (scope,tuple(p['propertyId'] for p in req['requiredProperties']))
@@ -607,6 +639,8 @@ def dispatch(args):
                                            if name == 'joint' else rec['routes'])
                         check(members==expected[key] and routes==expected_routes, 'route or demand drift')
                         check(digest(paths[key])==rec['sourceDigest'], 'input drift')
+                        if isinstance(routes, ReplayedRoutes) and routes.retry_observations:
+                            rec['retryObservations'] = routes.retry_observations
                         if region=='fence':
                             # A fence has proof anchors, not data accesses. Keep
                             # the full raw manifest but count the negative check separately.

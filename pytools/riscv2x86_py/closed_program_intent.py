@@ -71,3 +71,20 @@ def invocation(row, build, prior):
     return dict(contractSchemaVersion=CONTRACT, providerInvoked=True, providerId="closed-program.execution", providerKind="automatic",
                 intentRequirementIdentity=row["requirementIdentity"],
                 executionIdentity=identity([row["requirementIdentity"], build["requirementIdentity"], prior]))
+
+
+def checked_scope(row, evidence):
+    """Bind an independently audited result to exactly its declared program property."""
+    properties = {
+        "bounded_closed_program_fence": "ordinary-memory.executed-fence",
+        "bounded_immutable_instruction_stream": "immutable-local-fetch.executed-marker",
+    }
+    scope = evidence.get("claimScope")
+    if (scope not in properties or evidence.get("status") != "verified"
+            or row["eligibilityStatus"] != "eligible"
+            or row["fragmentId"] != evidence.get("fragmentId")
+            or row["requirementIdentity"] != evidence.get("requirementIdentity")
+            or row["requiredProperties"] != [dict(propertyId=properties[scope],
+                                                   dimension="execution_mechanism", unit="program")]):
+        raise ValueError("closed-program.scope-property-mismatch")
+    return scope

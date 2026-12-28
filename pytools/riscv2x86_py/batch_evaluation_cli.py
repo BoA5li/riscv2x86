@@ -357,7 +357,9 @@ def _run_case(case: Mapping[str, object], output: Path) -> dict[str, object]:
                         or counts["eligibility"] != 1 or counts["attempted"] != 1):
                     raise ValueError("closed-program.conflicting-evidence")
                 evidence = audit(result, case_root / "work")
-                stream = evidence["claimScope"] == "bounded_immutable_instruction_stream"
+                from .closed_program_intent import checked_scope
+                requirement, = result["translationEvaluationLink"]["l3Requirements"]["requirements"]
+                stream = checked_scope(requirement, evidence) == "bounded_immutable_instruction_stream"
                 (stream_results if stream else fence_results).append(evidence)
                 counts.update(inconclusive=0, completeExecution=1)
                 metric = "boundedImmutableStreamVerified" if stream else "boundedFenceIntentVerified"
