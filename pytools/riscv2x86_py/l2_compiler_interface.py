@@ -13,6 +13,7 @@ from .translation_validation import ValidationLayerResult, ValidationLevel
 from .validation_status import ValidationStatus
 
 from .l2_static_contract import STATIC_PATTERNS
+from . import l2_fence_interface
 
 VALIDATOR = "compiler-interface"
 REQUIREMENTS = "riscv2x86.l2-compiler-interface-requirements.v1"
@@ -163,7 +164,9 @@ def resolve_automatic(request, report_path):
     report = json.loads(report_path.read_bytes())
     active = [f for f in report["findings"] if f.get("translationOutcome") in EMITTED]
     if not active or any((f.get("approvalArtifact") or {}).get("l2PatternKind")
-                         not in STATIC_PATTERNS for f in active):
+                         not in STATIC_PATTERNS
+                         and not l2_fence_interface.candidate(f.get("approvalArtifact") or {})
+                         for f in active):
         return request
     return replace(request, runtime_registry_template={
         **registry, "validators": {**validators, "L2": descriptor()}})
@@ -337,6 +340,18 @@ def factory(config):
             elif approval.get("shellSemanticsPreserved") is False:
                 status = ValidationStatus.FAILED
                 reasons.append("l2.interface.shell-not-preserved")
+            elif l2_fence_interface.candidate(approval):
+                if approval.get("shellSemanticsPreserved") is not True or not facts_raw:
+                    raise ValueError("l2.interface.fence-proof-missing")
+                _shell(facts_raw, approved, approval, fragment)
+                if (not approved.l2_authority_complete or not approved.l2_authority_identity
+                        or approved.l2_authority_identity !=
+                        (approval.get("l2AuthoritySidecar") or {}).get("authorityIdentity")):
+                    raise ValueError("l2.interface.fence-artifact-authority")
+                shell_identity = l2_fence_interface.replay(
+                    finding, source_root / edits[0].relative_path, report_path,
+                    edits[0], attempt.candidate_replacement)
+                status = ValidationStatus.VERIFIED
             elif (approval.get("compilerInterfaceContract") is not None
                   or approval.get("l2PatternKind") in STATIC_PATTERNS):
                 from .l2_static_contract import replay

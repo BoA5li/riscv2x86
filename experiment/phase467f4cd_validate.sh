@@ -4,9 +4,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT=${ROOT:-/root/src/poc_trans/path_b}
 PY=${PY:-$ROOT/riscv2x86/.venv-l2/bin/python3}
-FRONTEND=${FRONTEND:-$ROOT/riscv2x86-phase436/build-phase436-FDiM69/riscv2x86}
 BASE_BACKEND=${BASE_BACKEND:-$ROOT/riscv2x86/experiment/results/phase322-gmp-l3-diagnostic-FlVbfc/backend/backend.json}
-export PYTHONPATH="$PWD/pytools" RISCV2X86_TEST_FRONTEND="$FRONTEND"
+export PYTHONPATH="$PWD/pytools"
 export GHIDRA_INSTALL_DIR="${GHIDRA_INSTALL_DIR:-/opt/ghidra_11.2_PUBLIC}"
 export RV2X86_TEST_RISCV_CC="${RV2X86_TEST_RISCV_CC:-/usr/bin/riscv64-linux-gnu-gcc}"
 export RV2X86_SYSTEM_CLANG="${RV2X86_SYSTEM_CLANG:-/usr/lib/llvm-10/bin/clang}"
@@ -17,7 +16,13 @@ stage=preflight
 trap 'rc=$?; echo "STAGE=$stage EXIT_CODE=$rc"; echo "$rc" > "$D/exit-code.txt"' EXIT
 git rev-parse HEAD
 df -h .
-test -x "$FRONTEND" && test -s "$BASE_BACKEND" || { echo 'Missing frontend or base backend'; exit 2; }
+source experiment/frontend_preflight.sh "$@"
+case "${1:-full}" in
+    full) ;;
+    --joint-only) mkdir -p "$D/rmw/backends" ;;
+    *) echo 'Expected full or --joint-only'; exit 2 ;;
+esac
+if [[ ${1:-full} == full ]]; then
 stage=tests
 "$PY" -m pytest -q pytools/tests/test_{l3_local_sync_evidence,l3_joint_candidates,l3_local_dispatch,l3_region_dispatch}.py -rs --tb=short
 stage=rmw
@@ -50,6 +55,7 @@ for row in json.loads((root/'batch-evaluation.json').read_text())['cases']:
 if seen!={'case_127','case_134','case_331'}: raise SystemExit('missing retry case')
 print('F4C3 RETRY REPORT PASS')
 PY
+fi
 stage=joint-discovery
 mkdir "$D/input"
 for file in load-add-store load-fence-add-store multi-object-alias redefined-four-views; do
@@ -60,11 +66,34 @@ rc=0
     --input "$D/input" --frontend "$FRONTEND" --backends "$D/rmw/backends" \
     --output-directory "$D/joint" --jobs 1 --timeout-seconds 600 || rc=$?
 echo "JOINT_PLAN_DISPATCH_EXIT_CODE=$rc"
+if [[ -s "$D/joint/discovery/batch/batch-evaluation.json" ]]; then
+    "$PY" experiment/joint_l2_report.py "$D" > "$D/joint-l2.log" || echo "L2 diagnostics unavailable"
+    cat "$D/joint-l2.log"
+fi
 "$PY" - "$D/joint/summary.json" "$rc" <<'PY'
 import json,sys
 from pathlib import Path
+from riscv2x86_py import l2_compiler_interface as interface
 s=json.loads(Path(sys.argv[1]).read_text())
-ok=(sys.argv[2]=='3' and s['planOnly'] and not s['allPassed'] and not s['errors']
+batch=Path(sys.argv[1]).parent/'discovery/batch'
+rows=json.loads((batch/'batch-evaluation.json').read_text())['cases']
+expected={'l3-joint-load-add-store':3,'l3-joint-load-fence-add-store':4,
+          'l3-joint-multi-object-alias':5,'l3-joint-redefined-four-views':4}
+if len(rows)!=len(expected) or set(s['cases'])!=set(expected) or {r['caseId'] for r in rows}!=set(expected):
+    raise SystemExit('Joint pilot membership changed')
+static_ok=True
+for row in rows:
+    result=json.loads((batch/row['resultPath']).read_text())
+    manifest=result['translationEvaluationLink'].get('l2Requirements') or {}
+    if manifest.get('schemaVersion')!=interface.REQUIREMENTS:
+        print(row['caseId'],'Unexpected L2 schema',manifest.get('schemaVersion'))
+        static_ok=False
+        continue
+    checks=interface.audit_checks(result,manifest['requirements'])
+    print(row['caseId'],'L2 interface',dict(checks))
+    static_ok &= (not checks['invalid'] and checks['required']==checks['verified']
+                  and checks['requiredFragments']==checks['resultFragments']==expected[row['caseId']])
+ok=(static_ok and sys.argv[2]=='3' and s['planOnly'] and not s['allPassed'] and not s['errors']
     and s['aggregateCoverage']=={'discovery':'verified'} and len(s['cases'])==4)
 for key,r in s['cases'].items():
     p=r.get('jointPlan',{})
