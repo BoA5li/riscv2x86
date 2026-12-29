@@ -256,7 +256,7 @@ def factory(config):
     if set(config) - {'systemInterface'} != set(descriptor()["config"]):
         raise ValueError("l2.interface.invalid-config")
 
-    def validate(*, level, translation_artifact, **_):
+    def validate(*, level, translation_artifact, **context):
         if level is not ValidationLevel.L2:
             raise ValueError("l2.interface.invalid-level")
         work = Path(config["workDirectory"])
@@ -344,13 +344,24 @@ def factory(config):
                 if approval.get("shellSemanticsPreserved") is not True or not facts_raw:
                     raise ValueError("l2.interface.fence-proof-missing")
                 _shell(facts_raw, approved, approval, fragment)
-                if (not approved.l2_authority_complete or not approved.l2_authority_identity
-                        or approved.l2_authority_identity !=
-                        (approval.get("l2AuthoritySidecar") or {}).get("authorityIdentity")):
-                    raise ValueError("l2.interface.fence-artifact-authority")
-                shell_identity = l2_fence_interface.replay(
-                    finding, source_root / edits[0].relative_path, report_path,
-                    edits[0], attempt.candidate_replacement)
+                from .closed_program import CONTRACT
+                plan = context.get('validation_plan')
+                if getattr(plan, 'experiment_contract_id', None) == CONTRACT:
+                    shell_identity = l2_fence_interface.replay_closed(
+                        finding, source_root / edits[0].relative_path, report_path, work,
+                        edits[0], attempt.candidate_replacement, plan,
+                        dict(source=context['source_program_artifact'],
+                             target=context['target_program_artifact']))
+                else:
+                    if approval.get('orderingProofScope'):
+                        raise ValueError('l2.interface.fence-unexpected-scope')
+                    if (not approved.l2_authority_complete or not approved.l2_authority_identity
+                            or approved.l2_authority_identity !=
+                            (approval.get("l2AuthoritySidecar") or {}).get("authorityIdentity")):
+                        raise ValueError("l2.interface.fence-artifact-authority")
+                    shell_identity = l2_fence_interface.replay(
+                        finding, source_root / edits[0].relative_path, report_path,
+                        edits[0], attempt.candidate_replacement)
                 status = ValidationStatus.VERIFIED
             elif (approval.get("compilerInterfaceContract") is not None
                   or approval.get("l2PatternKind") in STATIC_PATTERNS):
