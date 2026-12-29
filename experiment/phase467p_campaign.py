@@ -119,6 +119,59 @@ def demand(m, item, data, rec):
     return d.configured_members(members,routes)
 
 
+BASE = '8733189fc072d3c23d524040879fc88e1a0470e8'
+ALLOWED = {'experiment/phase467p_campaign.py','pytools/tests/test_phase467p_campaign.py'}
+
+
+def compatible_pins(saved, current):
+    if saved == current:
+        return
+    check(saved.get('head')==BASE and dict(saved,head=current['head'])==current,
+          'plan or receipt dependency drift')
+    subprocess.run(['git','merge-base','--is-ancestor',BASE,current['head']],check=True)
+    files = subprocess.check_output(['git','diff','--name-only','--no-renames',
+                                     BASE,current['head']],text=True).splitlines()
+    check(set(files)<=ALLOWED,'production or unrelated changes since original campaign')
+
+
+class Blocked(Exception):
+    """Only a completed dispatcher rejection may be isolated."""
+
+
+def rejection(attempt, keys, name):
+    doc = read(attempt/'result/summary.json')
+    check(doc['planOnly'] is False and doc['allPassed'] is False
+          and set(doc['cases'])==set(keys)
+          and doc['aggregateCoverage'].get('discovery')=='verified'
+          and doc['aggregateCoverage'].get(name)=='rejected'
+          and set(doc['errors'])=={name}, 'unexpected dispatcher failure')
+    blocked = {k:r.get('error') for k,r in doc['cases'].items() if r['status']=='blocked'}
+    check(blocked and all(r['status'] in ('verified','blocked') for r in doc['cases'].values())
+          and doc['statusCounts']==dict(Counter(r['status'] for r in doc['cases'].values())),
+          'inconsistent blocked batch')
+    return dict(attempt=str(attempt),blocked=blocked,errors=doc['errors'])
+
+
+def run_selected(expected, mode, routes, run):
+    done, failures, skipped = [], [], []
+    for i,g in enumerate(expected):
+        if mode=='pilot' and not g['pilot']:
+            continue
+        if routes and g['name'] not in routes:
+            skipped.append(g['name'])
+            continue
+        try:
+            run(i,g)
+        except Blocked as exc:
+            if mode=='audit':
+                raise
+            failures.append(dict(index=i,group=g,detail=exc.args[0]))
+            print('BLOCKED',i,g['name'],exc.args[0],flush=True)
+        else:
+            done.extend(g['keys'])
+    return done,failures,skipped
+
+
 def execute(a, group, folder, pins, records, programs, items, front, back):
     from riscv2x86_py import l3_local_dispatch as d
     keys, name = group['keys'],group['name']
@@ -127,7 +180,8 @@ def execute(a, group, folder, pins, records, programs, items, front, back):
     if receipt.exists():
         r = read(receipt)
         attempt = (folder/r['attempt']).resolve(strict=True)
-        check(attempt.parent==folder and r['pins']==pins and r['group']==group
+        compatible_pins(r['pins'],pins)
+        check(attempt.parent==folder and r['group']==group
               and r['summary']==sha(attempt/'result/summary.json'), 'receipt drift')
     else:
         check(a.mode!='audit' and (a.mode=='pilot')==group['pilot'], 'missing prior acceptance')
@@ -156,6 +210,12 @@ def execute(a, group, folder, pins, records, programs, items, front, back):
                     import os, signal
                     os.killpg(proc.pid,signal.SIGTERM)
                     proc.wait()
+        if proc.returncode==3:
+            failure = rejection(attempt,keys,name)
+            check(revision()==pins['head'] and sha(front)==pins['frontend'] and
+                  all(sha(v)==pins['backends'][k] for k,v in back.items()),'dependency drift')
+            save(attempt/'rejection.json',failure)
+            raise Blocked(failure)
         check(proc.returncode==0,attempt/'dispatch.log')
         r = dict(attempt=attempt.name,pins=pins,group=group,seconds=round(time.monotonic()-start,1),
                  summary=sha(attempt/'result/summary.json'))
@@ -199,10 +259,12 @@ def main():
         ap.add_argument('--'+n,type=lambda s:Path(s).resolve(),required=True)
     ap.add_argument('--closed-program',action='store_true',
                     help='Declare private ordinary WB memory and trusted libc without async observers')
+    ap.add_argument('--route',choices=list(SIZES),action='append',help='restrict pilot only, repeatable')
     ap.add_argument('--jobs',type=int,default=4)
     ap.add_argument('--reserve-gib',type=float,default=6)
     a = ap.parse_args()
     check(a.mode not in ('pilot','continue') or a.closed_program,'explicit --closed-program required')
+    check(not a.route or a.mode=='pilot','route filter restricted to pilot')
     check(a.jobs>0 and a.reserve_gib>0,'limits')
     a.out.mkdir(exist_ok=True)
     lock = (a.out/'lock').open('a')
@@ -253,24 +315,27 @@ def main():
         print('PILOT',[g for g in batches if g['pilot']])
         return
     plan = read(plan_file)
-    check(pins==plan['pins'] and sha(a.out/'review.json')==plan['review'],'plan drift')
+    compatible_pins(plan['pins'],pins)
+    check(sha(a.out/'review.json')==plan['review'],'plan drift')
     report = read(a.out/'review.json')
     redo = [k for k,r in report['results'].items() if r['status']=='retest']
     expected = groups(records,unmatched)+[dict(g,pilot=False) for g in groups(records,redo)]
     check(plan['groups']==expected,'queue drift')
-    done = []
-    for i,g in enumerate(expected):
-        if a.mode=='pilot' and not g['pilot']:
-            continue
+    def run(i,g):
         execute(a,g,a.out/f"{i:03d}-{g['name']}",pins,records,programs,items,front,back)
-        done.extend(g['keys'])
-    summary = dict(mode=a.mode,programs=len(records),candidatePrograms=len(candidates),
+    done,failed,skipped = run_selected(expected,a.mode,a.route,run)
+    summary = dict(mode=a.mode,head=head,failedGroups=failed,skippedRoutes=skipped,
+                   selectedPassed=not failed,programs=len(records),candidatePrograms=len(candidates),
                    currentAccepted=len(done),currentKeys=done,historicalReview=report['counts'],
                    remainingScheduled=len(unmatched)+len(redo)-len(done),
                    otherStages=dict(Counter(r['stage'] for k,r in records.items() if k not in candidates)),
                    semanticApproval=False)
-    save(a.out/(a.mode+'.json'),summary)
+    label = a.mode+('-'+'-'.join(sorted(set(a.route))) if a.route else '')
+    save(a.out/(label+'.json'),summary)
+    print('SELECTED',label,'SKIPPED',skipped,'FAILED GROUPS',len(failed),flush=True)
     print('CURRENT ACCEPTED',len(done),'REMAINING SCHEDULED',summary['remainingScheduled'])
+    if failed:
+        raise SystemExit(3)
 
 
 if __name__=='__main__':
