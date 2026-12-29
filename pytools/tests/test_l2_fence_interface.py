@@ -54,3 +54,41 @@ def test_contract(tmp_path,fault):
     else:
         with pytest.raises(ValueError):
             fence.check_contract(f,functions,replacement)
+
+
+@pytest.mark.parametrize('fault', [
+    'none', 'duplicate', 'digest', 'function', 'fragment', 'volatile', 'operand',
+    'clobber', 'goto', 'partial', 'instruction', 'proof', 'shell', 'contract'])
+def test_static_fence_in_parameterized_function(tmp_path, fault):
+    from riscv2x86_py.automatic_l2_authority import _fence_authority
+    f, functions, replacement = subject(tmp_path)
+    fn, frag, approval = functions[0], f['fragment'], f['approvalArtifact']
+    fn.update(arity=2, parameterTypes=['unsigned', 'unsigned'], returnType='unsigned')
+    fn.pop('compilerAtomicFunctionScope', None)
+    side = approval.pop('l2AuthoritySidecar')
+    if fault == 'duplicate': functions.append(dict(fn))
+    if fault == 'digest': fn['sourceDigest'] = 'foreign'
+    if fault == 'function': fn['functionId'] = 'foreign'
+    if fault == 'fragment': frag['compilerFragmentAuthority']['fragmentId'] = 'foreign'
+    if fault == 'volatile': frag['isVolatile'] = False
+    if fault == 'operand': frag['inputs'] = [{}]
+    if fault == 'clobber': frag['clobbers'] = []
+    if fault == 'goto': frag['hasAsmGoto'] = True
+    if fault == 'partial': f['machineCodeHex'] = '0f001002'
+    if fault == 'instruction': f['machineCodeHex'] = '0f100000'
+    if fault == 'proof': del approval['l2FenceProofFacts']
+    if fault == 'shell': approval['shellSemanticsPreserved'] = False
+    if fault == 'contract': approval['rendererSemanticContractId'] = 'unknown'
+    from riscv2x86_py.l3_trace_support import identity
+    rebuilt = _fence_authority(f, functions, identity('frontend'))
+    if fault != 'none':
+        assert rebuilt is None
+        return
+    assert rebuilt.to_dict() == side
+    from riscv2x86_py.automatic_l2_authority import materialize_automatic_l2_authority
+    frontend = tmp_path / 'frontend'
+    frontend.write_bytes(b'frontend')
+    assert materialize_automatic_l2_authority({'findings': [f]}, functions, frontend) == 1
+    assert approval['l2MaterializationDecision']['shellComplete'] is True
+    assert approval['l2MaterializationDecision']['executable'] is True
+    assert fence.check_contract(f, functions, replacement).startswith('sha256:')
