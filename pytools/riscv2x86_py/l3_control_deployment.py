@@ -80,6 +80,62 @@ def bound_inputs(source,target,report,finding,clang):
     return control,call,plan,function
 
 
+# Canonicalize only proven relations on the same 64-bit parameter lanes.
+# A condition's truth value must lead to the same logical continuation.
+_SWAP = {'equal': 'equal', 'not_equal': 'not_equal'}
+_NEGATE = {'equal': 'not_equal', 'not_equal': 'equal'}
+for _domain in ('signed_', 'unsigned_'):
+    for _relation, _swapped, _negated in (
+        ('less', 'greater', 'greater_equal'),
+        ('greater', 'less', 'less_equal'),
+        ('less_equal', 'greater_equal', 'greater'),
+        ('greater_equal', 'less_equal', 'less'),
+    ):
+        _SWAP[_domain + _relation] = _domain + _swapped
+        _NEGATE[_domain + _relation] = _domain + _negated
+
+
+def check_parameters(source, target):
+    """An exact binary reversal is provisional until build_side checks the graph."""
+    left, right = source['inputParameters'], target['inputParameters']
+    if (source['inertPointers'] != target['inertPointers']
+            or any(type(i) is not int or i < 0 or i in source['inertPointers']
+                   for i in (*left, *right))
+            or (left != right and not (len(left) == 2 and right == left[::-1]))):
+        raise ValueError('L3_CONTROL_TARGET_PARAMETERS_CHANGED')
+
+
+def check_binary_goto(predicate, sites, machine):
+    """Prove both exits from the decoded, byte-bound x86 graph, including replay."""
+    inputs = sites['inputParameters']
+    expected = (predicate['left'], predicate['right'])
+    lanes = tuple('parameter:' + str(i) for i in inputs)
+    roles = machine['region']['exitRoles']
+    def require(ok):
+        if not ok:
+            raise ValueError('L3_CONTROL_TARGET_PREDICATE_MISMATCH')
+    require(machine['machine'] == 62 and len(machine['paths']) == 2
+            and len(lanes) == 2 and expected in (lanes, lanes[::-1])
+            and predicate['kind'] in _SWAP and roles['taken'] != roles['fallthrough'])
+    exits = set()
+    for path in machine['paths']:
+        require(len(path['conditions']) == 1)
+        cond = path['conditions'][0]
+        kind = cond['kind']
+        pair = (cond['left'], cond['right'])
+        require(kind in _SWAP and type(cond['taken']) is bool)
+        if pair != expected:
+            require(pair == expected[::-1])
+            kind = _SWAP[kind]
+        if not cond['taken']:
+            kind = _NEGATE[kind]
+        require(path['exit'] in (roles['taken'], roles['fallthrough']))
+        exits.add(path['exit'])
+        taken = path['exit'] == roles['taken']
+        require(kind == (predicate['kind'] if taken else _NEGATE[predicate['kind']]))
+    require(exits == {roles['taken'], roles['fallthrough']})
+
+
 def side_source(path,side,control,function,clang):
     data=Path(path).read_bytes()
     if control['kind']!='asm_goto':return data,None
@@ -93,9 +149,11 @@ def side_source(path,side,control,function,clang):
     if sites and sites.get('schemaVersion')=='riscv2x86.compiler-control-region.v1':
         if not sites.get('labels'):
             raise ValueError('L3_CONTROL_TARGET_CONTINUATIONS_REQUIRED')
-        if side!='source' and (sites['inputParameters']!=function['compilerControlRegion']['inputParameters']
-                              or sites['inertPointers']!=function['compilerControlRegion']['inertPointers']):
-            raise ValueError('L3_CONTROL_TARGET_PARAMETERS_CHANGED')
+        if side!='source':
+            check_parameters(function['compilerControlRegion'],sites)
+    if (side=='target' and control['predicate'] and isinstance(control['predicate']['right'],str)
+            and (not sites or sites.get('schemaVersion')!='riscv2x86.compiler-control-region.v1')):
+        raise ValueError('L3_CONTROL_TARGET_CONTINUATIONS_REQUIRED')
     if not sites or sites['sourceDigest']!=digest(path):raise ValueError('L3_CONTROL_CONTINUATION_SOURCE_CHANGED')
     return instrument(data,sites),sites
 
@@ -133,6 +191,9 @@ def build_side(path,side,control,call,plan,function,backend,artifact,work,clang)
     if final.type!=2 or final.machine!=original.machine or final.code(function['name'])!=original.code(function['name']):raise ValueError('L3_CONTROL_LINKED_FUNCTION_BYTES_CHANGED:'+side)
     region=region_of(final,function['name'],control['kind']=='asm_goto')
     machine=graph(final.code(function['name']),final.symbol(function['name'])[0],region,final.machine)
+    if (side=='target' and control['kind']=='asm_goto'
+            and isinstance(control['predicate']['right'],str)):
+        check_binary_goto(control['predicate'],sites,machine)
     files={str(p):digest(p) for p in (c,assembly,marked,obj,wrapper,binary,Path(artifact.artifact_path),*work.glob('*.command.json'))}
     return {'semanticArtifact':{'artifactId':artifact.artifact_id,'artifactPath':str(Path(artifact.artifact_path).resolve()),'artifactDigest':artifact.artifact_digest,'buildIdentity':artifact.build_identity},
         'executionArtifact':{'artifactPath':str(binary),'artifactDigest':digest(binary),'buildIdentity':identity([json.loads(p.read_text()) for p in sorted(work.glob('*.command.json'))])},
