@@ -43,7 +43,7 @@ def test_reconciliation(audit,done):
             audit.coverage(dict(c,**change),members,done)
 
 
-@pytest.mark.parametrize('fault', ['none','camel','digest','path','route','replay','aggregate'])
+@pytest.mark.parametrize('fault', ['none','camel','digest','path','route','replay','aggregate','proof','relation','finding'])
 def test_saved_pair(audit,tmp_path,monkeypatch,fault):
     """Exercise files, real artifact/manifest parsers and accounting, stub compiler and replay."""
     import json
@@ -64,8 +64,15 @@ def test_saved_pair(audit,tmp_path,monkeypatch,fault):
     monkeypatch.setattr(mechanism_route_checks,'compiler_bound_findings',
         lambda src,report: ([dict(fragment=dict(id=str(src)+':1'))],dict(functions=[])))
     props = [dict(propertyId='memory.fragment-access',dimension='access_pattern',unit='fragment')]
+    from riscv2x86_py import l2_semantic_profile
+    from riscv2x86_py.validation_status import PreservationMode
+    bindings = {}
+    monkeypatch.setattr(l2_semantic_profile, 'profile_from_finding', lambda f: NS(
+        pattern_kind=l2_semantic_profile.L2PatternKind.MEMORY_LOAD, memory_shape=NS(reads=True, writes=False, atomic=False)))
     monkeypatch.setattr(l3_discovery,'analyze',lambda f,functions: dict(
-        fragmentId=f['fragment']['id'],logicalProjection={},requiredProperties=props))
+        fragmentId=f['fragment']['id'],logicalProjection={},requiredProperties=props,
+        programId='program', proofIdentity=bindings[f['fragment']['id']],
+        approvedTargetRelationIdentity=bindings[f['fragment']['id']]))
     monkeypatch.setattr(l3_production_acceptance,'audit_evaluation',lambda r: dict(
         status=r['status'],programExecutionUnitCount=1))
 
@@ -111,9 +118,22 @@ def test_saved_pair(audit,tmp_path,monkeypatch,fault):
                     artifact['artifact_path'] = str(src)
             kind = 'local-atomic' if i==1 and fault=='route' else 'projection'
             layer = dict(level='L3',detail=json.dumps(dict(contract=dict(kind=kind))))
+            bindings[fid] = sha
+            other = 'sha256:' + '0'*64
+            translation = dict(fragment_id=fid, source_model_identity=sha,
+                translation_plan_id='plan', constraint_id='constraint',
+                proof_identity=other if i==1 and fault=='proof' else sha,
+                preservation_mode=PreservationMode.FUNCTIONAL_EQUIVALENCE_ONLY.value,
+                shell_facts_identity=sha, runtime_contract_id='', runtime_contract_version='',
+                recipe_id='load', ignored_source_state=[], semantic_class='memory_access',
+                target_route='projection', l2_authority_identity=sha, l2_authority_complete=True,
+                effect_relation_set_identity=other if i==1 and fault=='relation' else sha,
+                l2_semantic_profile_identity='', l2_pattern_kind='')
             result = dict(sourceProgramArtifact=artifact,translationEvaluationLink=dict(l3Requirements=m),
                           status='failed' if i==1 and fault=='replay' else 'verified',
-                          attempts=[dict(fragmentId=fid,validation=dict(layers=[layer]))])
+                          attempts=[dict(fragmentId=fid,translationArtifact=translation,
+                              findingId='foreign' if i==1 and fault=='finding' else r['findingId'],
+                              validation=dict(layers=[layer]))])
             path = case/'evaluation-result.json'
             write(path,result)
             rows.append(dict(caseId=key,status='verified',resultPath=str(path.relative_to(batch)),
@@ -131,6 +151,7 @@ def test_saved_pair(audit,tmp_path,monkeypatch,fault):
         assert summary['routes']=={'projection':1}
         assert summary['aggregateCoverage']=='not_checked'
         assert summary['errors']['case_001']['stage']=={
+            'proof':'discovery.route','relation':'discovery.route','finding':'discovery.route',
             'route':'configured.route','replay':'configured.replay'
         }.get(fault,'discovery.artifact')
 
