@@ -12,6 +12,11 @@ def test_real_control_production_and_counterexample(tmp_path,kind):
     exercise_control_production(tmp_path,kind)
 
 
+@pytest.mark.parametrize("opcode", ["blt", "bge", "bltu", "bgeu"])
+def test_goto_comparison_production(tmp_path, opcode):
+    exercise_control_production(tmp_path, "goto_" + opcode)
+
+
 def exercise_control_production(tmp_path,kind,*,extra_function=False):
     backend=os.environ.get('RV2X86_L3_CONTROL_BACKEND','')
     if not backend:pytest.skip('explicit calibrated control backend not selected')
@@ -20,6 +25,12 @@ def exercise_control_production(tmp_path,kind,*,extra_function=False):
     inputs=tmp_path/'inputs';inputs.mkdir();source=inputs/'unrelated.c'
     if kind=='goto':
         text='unsigned long route(unsigned long value){__asm__ goto("beq %0,zero,%l[destination]"::"r"(value)::destination);return 17;destination:return 29;}'
+    elif kind in ('goto_blt', 'goto_bge', 'goto_bltu', 'goto_bgeu'):
+        opcode = kind.removeprefix('goto_')
+        text = ('unsigned long route(unsigned long first, unsigned long second, unsigned long *unused) {'
+                '(void)first; (void)second; (void)unused; '
+                '__asm__ goto ("' + opcode + ' %0,%1,%l[hit]" : : "r"(first), "r"(second) : : hit); '
+                'return 0UL; hit: return 1UL; }')
     elif kind=='jump':
         text='unsigned long route(unsigned long selected,unsigned long other){unsigned long out;__asm__ volatile("j 1f\\n\\taddi %0,%2,0\\n1: addi %0,%1,0":"=&r"(out):"r"(selected),"r"(other):"cc");return out;}'
     else:
