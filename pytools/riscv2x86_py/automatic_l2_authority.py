@@ -608,6 +608,32 @@ def _memory_authority(
     )
 
 
+def _static_rw_fence_binding(finding, function):
+    """A local interface proof does not require calling the enclosing function.
+
+    This only admits materialization. The effect, ordering and shell proofs
+    below and the compiler snapshot and edit replay remain mandatory.
+    """
+    from .l2_fence_interface import candidate
+    fragment = finding['fragment']
+    approval = finding['approvalArtifact']
+    authority = fragment.get('compilerFragmentAuthority')
+    return (candidate(approval)
+            and approval.get('architectureSemanticsPreserved') is True
+            and approval.get('shellSemanticsPreserved') is True
+            and finding.get('machineCodeHex') == '0f003003'
+            and fragment.get('isVolatile') is True
+            and fragment.get('inputs') == fragment.get('outputs') == []
+            and fragment.get('clobbers') in (['memory'], ['cc', 'memory'], ['memory', 'cc'])
+            and not any(fragment.get(k) for k in ('hasAsmGoto', 'gotoLabels', 'hasExternalControlFlow'))
+            and isinstance(authority, Mapping)
+            and bool(fragment.get('id')) and authority.get('fragmentId') == fragment['id']
+            and bool(function.get('functionId'))
+            and authority.get('functionIdentity') == function['functionId']
+            and bool(finding.get('sourceDigest'))
+            and authority.get('sourceDigest') == function.get('sourceDigest') == finding['sourceDigest'])
+
+
 def _fence_authority(
     finding: Mapping[str, object], functions: Sequence[Mapping[str, object]],
     producer_digest: str,
@@ -624,7 +650,9 @@ def _fence_authority(
         return None
     function = matches[0]
     from .compiler_joint_context import valid as joint_context
-    if not joint_context(function) and (function.get("arity") != 0 or function.get("returnType") != "void"):
+    if (not joint_context(function)
+            and (function.get("arity") != 0 or function.get("returnType") != "void")
+            and not _static_rw_fence_binding(finding, function)):
         return None
     try:
         profile = l2_fragment_semantic_profile_from_dict(
@@ -842,7 +870,9 @@ def _fence_authority_failure_reason(
     if len(matches) != 1:
         return "L2_FENCE_FUNCTION_BINDING_AMBIGUOUS"
     from .compiler_joint_context import valid as joint_context
-    if not joint_context(matches[0]) and (matches[0].get("arity") != 0 or matches[0].get("returnType") != "void"):
+    if (not joint_context(matches[0])
+            and (matches[0].get("arity") != 0 or matches[0].get("returnType") != "void")
+            and not _static_rw_fence_binding(finding, matches[0])):
         return "L2_FENCE_AUTOMATIC_HARNESS_SIGNATURE_UNSUPPORTED"
     raw_profile = finding.get("l2SemanticProfile")
     if not isinstance(raw_profile, Mapping):
