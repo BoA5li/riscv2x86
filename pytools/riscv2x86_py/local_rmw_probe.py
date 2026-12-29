@@ -66,7 +66,8 @@ def expected(probe, initial, value):
     old = initial & mask
     returned = old | (((1<<64)-1)^mask) if old & (1<<(bits-1)) else old
     op = atom['rmw_operation']
-    after = (result if op=='exchange' else stored_result)(op,old,value,bits)
+    from .atomic_extrema import EXTREMA_RELATIONS
+    after = (result if op=='exchange' or op in EXTREMA_RELATIONS else stored_result)(op,old,value,bits)
     return returned,after
 
 

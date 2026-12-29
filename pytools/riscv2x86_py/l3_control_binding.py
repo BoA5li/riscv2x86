@@ -109,10 +109,12 @@ def validate(call):
 
 
 def predicate(facts, sites, fragment, fn):
-    kinds={'eq':'equal','ne':'not_equal','zero':'equal','nonzero':'not_equal'}
+    kinds={'eq':'equal','ne':'not_equal','zero':'equal','nonzero':'not_equal',
+           'signed_lt':'signed_less','signed_le':'signed_less_equal',
+           'unsigned_lt':'unsigned_less','unsigned_le':'unsigned_less_equal'}
     if facts.condition_kind not in kinds:raise ValueError('L3_CONTROL_GOTO_PREDICATE_UNSUPPORTED')
     bindings=[facts.lhs_binding]
-    if facts.condition_kind in ('eq','ne'):bindings.append(facts.rhs_binding)
+    if facts.condition_kind not in ('zero','nonzero'):bindings.append(facts.rhs_binding)
     elif facts.rhs_binding is not None:raise ValueError('L3_CONTROL_GOTO_RHS')
     indexes=sites['inputParameters']
     key=fragment['compilerFragmentAuthority']['fragmentBindingKey']

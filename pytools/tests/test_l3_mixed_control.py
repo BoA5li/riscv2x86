@@ -91,3 +91,21 @@ def test_rehashed_call_rejected(change):
     call['signatureIdentity']=identity(call)
     with pytest.raises(ValueError):
         binding.validate(call)
+
+
+@pytest.mark.parametrize('kind',['signed_lt','signed_le','unsigned_lt','unsigned_le'])
+@pytest.mark.parametrize('reverse',[False,True])
+def test_ordered_goto(kind,reverse):
+    from riscv2x86_py.l3_control_machine import condition, value_of
+    fn,frag=fixture()
+    facts=NS(condition_kind=kind,lhs_binding='operand:'+str(int(reverse)),
+             rhs_binding='operand:'+str(int(not reverse)),taken_label_identity='chosen')
+    p=binding.predicate(facts,binding.checked(fn),frag,fn)
+    plan=control.samples(dict(predicate=p,specIdentity=identity(kind)),control.signature(fn))
+    for row in ([0,0],[1,2],[2,1],[0,1<<63],[1<<63,0]):
+        a,b=row[::-1] if reverse else row
+        if kind.startswith('signed'):
+            a,b=(v-(1<<64) if v>=1<<63 else v for v in (a,b))
+        assert condition(p['kind'],value_of(p['left'],row),value_of(p['right'],row)) == (
+            a<b if kind.endswith('lt') else a<=b)
+    assert len(plan['inputs'])==25

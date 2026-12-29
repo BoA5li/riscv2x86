@@ -40,7 +40,9 @@ def spec(finding,functions,*,_sequence=False, _local_probe=False):
         atom=dict(atom,success_ordering='acq_rel' if bits[0] and bits[3] else 'acquire' if bits[0] else 'release' if bits[3] else 'relaxed',atomicity_scope='system')
     else:
         atom,width=validate_atomic_proof_facts(a['l2AtomicProofFacts'],a,f['id'])
-    if (width['sourceXlen']!=64 or atom['rmw_operation'] not in (LRSC_OPERATIONS if _sequence else OPERATIONS) or a.get('rendererSemanticContractId')!=('x86.gnu-att.lrsc.locked-cas.multi-output.v1' if _sequence else OPERATIONS[atom['rmw_operation']])
+    from .atomic_extrema import EXTREMA_CONTRACTS
+    contracts = {**OPERATIONS, **EXTREMA_CONTRACTS} if _local_probe else OPERATIONS
+    if (width['sourceXlen']!=64 or atom['rmw_operation'] not in (LRSC_OPERATIONS if _sequence else contracts) or a.get('rendererSemanticContractId')!=('x86.gnu-att.lrsc.locked-cas.multi-output.v1' if _sequence else contracts[atom['rmw_operation']])
             or atom['success_ordering'] not in {'relaxed','acquire','release','acq_rel'}
             or atom['alignment_bytes']<atom['width_bits']//8 or atom['alignment_bytes']>4096
             or atom['alignment_bytes']&(atom['alignment_bytes']-1) or atom['atomicity_scope']!='system'):

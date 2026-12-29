@@ -43,7 +43,8 @@ def test_reject_machine(index,change):
 def sample(index):
     plan,p=fixture(index)
     seq=plan['retryPCs']
-    path=plan['pcs'][:-1]+seq+plan['pcs'][-1:]
+    begin=plan['pcs'].index(seq[0]) if seq else 0
+    path=plan['pcs'][:begin]+seq+plan['pcs'][begin:]
     records=[]
     timeline=[]
     for j,pc in enumerate(path):
@@ -145,3 +146,11 @@ def test_projected_array_requires_independent_base_for_absolute_offset():
     assert check_events(*args,bases=[16])['independentBaseCompared']
     with pytest.raises(ValueError):
         check_events(*args,bases=[18])
+
+
+@pytest.mark.parametrize('index',[3,5])
+def test_retry_cannot_follow_success_epilogue(index):
+    plan,p,trace,shapes,count=sample(index)
+    trace['paths'][0]['pcs']=plan['pcs'][:-1]+plan['retryPCs']+plan['pcs'][-1:]
+    with pytest.raises(ValueError,match='RETRY_PATH'):
+        observe(plan,p,trace,shapes,count)

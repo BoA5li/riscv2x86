@@ -16,7 +16,7 @@ from riscv2x86_py.l3_atomic_spec import spec,samples,harness,parse_samples
 
 def rv(op='fetch_add',width=64,order='relaxed',rd=12):
     aq=order in ('acquire','acq_rel');rl=order in ('release','acq_rel')
-    word=({'fetch_add':0,'exchange':1,'fetch_xor':4,'fetch_or':8,'fetch_and':12}[op]<<27)|(aq<<26)|(rl<<25)|(11<<20)|(10<<15)|((3 if width==64 else 2)<<12)|(rd<<7)|0x2f
+    word=({'fetch_add':0,'exchange':1,'fetch_xor':4,'fetch_or':8,'fetch_and':12,'fetch_min':16,'fetch_max':20,'fetch_minu':24,'fetch_maxu':28}[op]<<27)|(aq<<26)|(rl<<25)|(11<<20)|(10<<15)|((3 if width==64 else 2)<<12)|(rd<<7)|0x2f
     return word.to_bytes(4,'little')
 
 
@@ -184,6 +184,9 @@ def calibration_tools(tmp_path,monkeypatch):
     path=tmp_path/'control.json';path.write_text('{}');base={k:[] if k.endswith('Arguments') else '/fake/tool' for k in b.control.TOOLS}
     monkeypatch.setattr(b.control,'validate',lambda _:base)
     def code(case):
+        if case['side']=='target' and case['operation'] in b.EXTREMA_RELATIONS:
+            from riscv2x86_py.l3_extrema_window import calibration_bytes
+            return b''.join(calibration_bytes(case))
         if case['side']=='source':return rv(case['operation'],case['width'],case['ordering'],0 if case['discard'] else 12)
         if case.get('implementation')=='cas-loop':
             wide=case['width']==64
@@ -243,7 +246,7 @@ def test_all_calibration_records_are_replayed_and_rehashed_raw_tamper_rejected(c
     with pytest.raises(ValueError):b.validate(value)
 
 
-@pytest.mark.parametrize('index',range(138))
+@pytest.mark.parametrize('index',range(186))
 def test_any_calibration_failure_preserves_progress_and_prevents_publication(calibration_tools,monkeypatch,index):
     b,path,out=calibration_tools;original=b.check_calibration
     def check(value,record,base):

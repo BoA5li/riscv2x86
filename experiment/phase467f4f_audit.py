@@ -135,6 +135,9 @@ def audit(d, folder, key, item, data, rows, backends, rec):
         members, routes = d.inspect(folder, item, src, False)
     except ValueError as exc:
         rec.update(stage='inspection_blocked', detail=str(exc))
+        plan = getattr(exc, 'plan', None) or {}
+        rec['inspectionReasons'] = sorted({reason for member in plan.get('members', [])
+                                           for reason in member.get('reasonCodes', [])})
         return
     require(set(routes) == {k for k,v in members.items() if v[0]=='eligible'}, 'route coverage')
     for loc, route in routes.items():
@@ -213,6 +216,8 @@ def main():
     stages = Counter(r['stage'] for r in records.values())
     fragments = [r for _,rs in cases.values() for r in rs.values()]
     summary.update(mode='replay' if args.replay else 'discovery', batchIdentity=batch['batchIdentity'],
+                   inspectionReasons=Counter(code for rec in records.values()
+                                             for code in rec.get('inspectionReasons', [])),
                    stages=stages, eligibility=Counter(r.get('eligibility','unread') for r in fragments),
                    routes=Counter(r['route'] for r in fragments if 'route' in r),
                    missingHints=Counter(x for rec in records.values()

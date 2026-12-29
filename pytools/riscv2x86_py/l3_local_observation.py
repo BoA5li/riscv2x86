@@ -20,7 +20,9 @@ def observe(plan, probe, trace, shapes, count):
         repeats=0
         if loop:
             repeats,rem=divmod(len(actual)-len(pcs),len(loop))
-            need(not rem and actual==pcs[:-1]+loop*repeats+pcs[-1:],'RETRY_PATH')
+            begin=pcs.index(loop[0])
+            need(pcs[begin:begin+len(loop)]==loop and not rem and
+                 actual==pcs[:begin]+loop*repeats+pcs[begin:],'RETRY_PATH')
         else:
             need(actual==pcs,'PATH')
         initial=groups.get(step,[])
@@ -37,7 +39,7 @@ def observe(plan, probe, trace, shapes, count):
                 attempt+=1
             elif pc==pcs[0]:
                 expected=['write']
-            elif pc==pcs[-1] or (loop and pc==(loop[0] if plan['side']=='source' else pcs[1])):
+            elif pc==pcs[-1] or (loop and pc==(loop[0] if plan['side']=='source' else plan.get('initialReadPC',pcs[1]))):
                 expected=['read']
             elif str(pc) in plan['otherStores']:
                 delta,size=plan['otherStores'][str(pc)]
@@ -93,6 +95,7 @@ def check_trace(family,backend,side,probe,plan,replay,count):
         shapes={k:lrsc.callback_shape(backend,side,probe['operation']['width_bits'],plan['orderingBits'],k)
                 for k in ('failure','success')}
     else:
-        shapes={'success':amo.callback_shape(backend,side,plan['instruction'])}
+        outcomes=('failure','success') if plan['retryPCs'] else ('success',)
+        shapes={k:amo.callback_shape(backend,side,plan['instruction'],k) for k in outcomes}
     results=observe(plan,probe,replay,shapes,count)
     return results,shapes

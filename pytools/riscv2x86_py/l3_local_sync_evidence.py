@@ -86,22 +86,24 @@ def compare(model, reports, req, prior, scope, previous=None):
     for side in ('source','target'):
         report = reports[side]
         window = report['window']
+        from .atomic_extrema import EXTREMA_RELATIONS
+        retries = seq or (side=='target' and op['rmw_operation'] in EXTREMA_RELATIONS)
         rows = report['facts']['attempts']
         count = probe.audit(model,report['stdout'])
         require(count>0 and report['result']['completed']==len(rows)==count
                 and window['side']==side and window['atomicPC'] in window['pcs']
-                and bool(window['retryPCs'])==seq
+                and bool(window['retryPCs'])==retries
                 and window['windowIdentity']==identity({k:v for k,v in window.items() if k!='windowIdentity'}),
                 'WINDOW:'+side)
         for index,row in enumerate(rows):
             require(type(row['sample']) is int and row['sample']==index
                     and type(row['attempts']) is int and row['attempts']>=1
-                    and (seq or row['attempts']==1)
+                    and (retries or row['attempts']==1)
                     and type(row['localAddress']) is int and row['localAddress']>0
                     and row['localAddress']%op['alignment_bytes']==0, 'OBSERVATION:'+side)
         trace = report['receipt']['rawTraceDigest']
         require(SHA.fullmatch(trace) and SHA.fullmatch(report['binaryDigest'])
-                and set(report['facts']['shapes'])==({'failure','success'} if seq else {'success'}),
+                and set(report['facts']['shapes'])==({'failure','success'} if retries else {'success'}),
                 'CAPTURE:'+side)
         memory[side] = dict(trace=trace, relativeOffset=0, widthBits=op['width_bits'],
                             observations=identity(rows), callbackShapes=report['facts']['shapes'])

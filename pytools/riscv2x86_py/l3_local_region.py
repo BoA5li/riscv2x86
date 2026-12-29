@@ -105,6 +105,9 @@ def target(rows,probe):
     atom=probe['operation']
     width=atom['width_bits']
     seq=probe.get('sequence')
+    from . import l3_extrema_window
+    if not seq and atom['rmw_operation'] in l3_extrema_window.EXTREMA_RELATIONS:
+        return l3_extrema_window.target(rows,probe)
     registers=(7,6,2)
     value=registers[probe['roles'][1]]
     if seq:
@@ -159,7 +162,7 @@ def target(rows,probe):
 
 
 def window(rows,probe,side):
-    start,end,loop,i,ins,side_stores,bits=(rv if side=='source' else target)(rows,probe)
+    start,end,loop,i,ins,side_stores,bits,*initial_read=(rv if side=='source' else target)(rows,probe)
     pcs=[p for p,_ in rows]
     stop=pcs[end]+len(rows[end][1])
     need(end+1<len(rows) and pcs[end+1]==stop,'RELOAD_EXIT')
@@ -167,4 +170,6 @@ def window(rows,probe,side):
               pcs=pcs[start:end+1],retryPCs=pcs[loop:i+2] if loop is not None else [],
               atomicPC=pcs[i],instruction=ins,otherStores={str(k):list(v) for k,v in side_stores.items()},
               orderingBits=bits,byteWindow=b''.join(b for _,b in rows[start:end+1]).hex())
+    if initial_read:
+        body['initialReadPC'], = initial_read
     return dict(body,windowIdentity=identity(body))

@@ -26,6 +26,14 @@ CASES += [{'side':'target','operation':op,'width':w,'ordering':'full' if locked 
           for op in ('fetch_and','fetch_or','fetch_xor') for w in (32,64)
           for predicate in ('direct','setcc') for locked,retry in ((True,False),(True,True),(False,False))]
 
+from .atomic_extrema import EXTREMA_RELATIONS
+CASES += [dict(side='source',operation=op,width=w,ordering=order,locked=True,discard=False)
+          for op in EXTREMA_RELATIONS for w in (32,64)
+          for order in ('relaxed','acquire','release','acq_rel')]
+CASES += [dict(side='target',operation=op,width=w,ordering='full',locked=True,discard=False,
+               implementation='cas-loop',predicate='direct',retry=retry)
+          for op in EXTREMA_RELATIONS for w in (32,64) for retry in (False,True)]
+
 from .l3_implementation_dependencies import implementation_dependencies,implementation_paths
 DEPENDENCIES=implementation_dependencies()
 
@@ -68,7 +76,7 @@ def probe(case):
     if case.get('implementation')=='cas-loop':return retry_probe(case)
     if side=='source':
         suffix={'relaxed':'','acquire':'.aq','release':'.rl','acq_rel':'.aqrl'}[case['ordering']]
-        insn={'fetch_add':'amoadd','exchange':'amoswap','fetch_and':'amoand','fetch_or':'amoor','fetch_xor':'amoxor'}[op]+('.w' if w==32 else '.d')+suffix+(' zero,a1,(a0)\n' if case['discard'] else ' a2,a1,(a0)\n')
+        insn={**{k:'amo'+k[6:] for k in EXTREMA_RELATIONS},'fetch_add':'amoadd','exchange':'amoswap','fetch_and':'amoand','fetch_or':'amoor','fetch_xor':'amoxor'}[op]+('.w' if w==32 else '.d')+suffix+(' zero,a1,(a0)\n' if case['discard'] else ' a2,a1,(a0)\n')
         return ('.option norvc\n.text\n.globl _start\n_start:\nla a0,data\nli a1,3\n.globl begin\nbegin:\n'+insn
                 +'.globl end\nend:\n'+('' if case['discard'] else 'li t0,7\nbne a2,t0,bad\n')+('lw' if w==32 else 'ld')+' t1,0(a0)\nli t0,'+str(expected)+'\nbne t1,t0,bad\nli a0,0\nj done\nbad:li a0,9\ndone:li a7,93\necall\n'
                 +'.data\n.balign 8\n.globl data\ndata:.quad 7\n.section .note.GNU-stack,"",@progbits\n')
@@ -86,6 +94,9 @@ def retry_probe(case):
     initial=('mov'+size+' $0,'+a+'\n') if case['retry'] else ('mov'+size+' (%rdi),'+a+'\n')
     predicate='jne retry\n' if case['predicate']=='direct' else 'sete %cl\ntest %cl,%cl\nje retry\n'
     body=initial+'retry:\nmov'+size+' '+a+','+saved+'\nmov'+size+' '+a+','+desired+'\n'+case['operation'].removeprefix('fetch_')+size+' '+inp+','+desired+'\n'+('lock ' if case['locked'] else '')+'cmpxchg'+size+' '+desired+',(%rdi)\n'+predicate
+    if case['operation'] in EXTREMA_RELATIONS:
+        from .l3_extrema_window import calibration_bytes
+        body='.byte '+','.join(map(str,b''.join(calibration_bytes(case))))+'\n'
     return ('.text\n.globl _start\n_start:\nlea data(%rip),%rdi\nmovq $3,%rsi\n.globl begin\nbegin:\n'+body
         +'.globl end\nend:\ncmp'+size+' $7,'+saved+'\njne bad\ncmp'+size+' $'+str(result(case['operation'],7,3,width))+',(%rdi)\njne bad\nxorq %rdi,%rdi\njmp done\nbad:movq $9,%rdi\ndone:movq $60,%rax\nsyscall\n'
         +'.data\n.balign 8\n.globl data\ndata:.quad 7\n.section .note.GNU-stack,"",@progbits\n')
@@ -97,6 +108,9 @@ def retry_machine(elf,reg,case):
     sections=[s for s in elf.sections if s[2]&4 and s[3]<=a and a+n<=s[3]+s[5]]
     if len(sections)!=1:raise ValueError('L3_ATOMIC_PROBE_SECTION_INVALID')
     section=sections[0]
+    if case['operation'] in EXTREMA_RELATIONS:
+        from .l3_extrema_window import calibration_machine
+        return calibration_machine(elf.slice(section[4]+a-section[3],n),a,case)
     return prove(elf.slice(section[4]+a-section[3],n),a,
                  calibration_mismatch=case['retry'],suffix=False)
 
