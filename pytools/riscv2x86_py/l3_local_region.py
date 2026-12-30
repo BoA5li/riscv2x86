@@ -104,15 +104,51 @@ def xd(row):
 BITWISE = {'fetch_xor':'xor', 'fetch_and':'and', 'fetch_or':'or'}
 
 
+def guard_register(raw):
+    """Linux x86-64 stack guard load, FS absolute via no-index/no-base SIB."""
+    if (len(raw)==9 and raw[0]==0x64 and raw[1] in (0x48,0x4c) and
+            raw[2]==0x8b and raw[3]&0xc7==4 and raw[4:]==bytes.fromhex('2528000000')):
+        return ((raw[3]>>3)&7) + ((raw[1]&4)<<1)
+    return None
+
+
+def guard_prefix(rows, j, limit, frame, address, width, reg):
+    # Only a complete compiler spill followed by destruction of the temporary.
+    need(j+2<limit and frame>0 and reg in (0,1,8,9,10,11), 'GUARD_SCOPE')
+    spill,clear=xd(rows[j+1]),xd(rows[j+2])
+    need(spill['op']=='move' and spill['width']==64 and spill['source']=={'register':reg}
+         and spill['destination'].get('base')==4, 'GUARD_SPILL')
+    slot=spill['destination']['offset']
+    obj=address['offset']
+    size=width//8
+    need(address['base']==4 and 0<=slot<=frame-8 and 0<=obj<=frame-size
+         and (obj+size<=slot or slot+8<=obj), 'GUARD_ALIAS')
+    need(clear['op']=='xor' and clear['source']==clear['destination']=={'register':reg},
+         'GUARD_CLEAR')
+
+
 def prefix(rows, limit, width, address, initial, value):
     """Bind ABI values through register copies and a single stack initialization."""
     origins = {initial:'initial', value:'input'}
     start = None
+    frame = skip = 0
+    guarded = False
     for j,row in enumerate(rows[:limit]):
+        if j<skip:
+            continue
+        reg = guard_register(row[1])
+        if reg is not None:
+            need(not guarded and start is None, 'GUARD_POSITION')
+            guard_prefix(rows,j,limit,frame,address,width,reg)
+            origins.pop(reg,None)
+            skip,guarded = j+3,True
+            continue
         if row[1] == b'\xf3\x0f\x1e\xfa' and j == 0:
             continue
         op = xd(row)
         if op['op'] == 'stack-add' and start is None:
+            need(not guarded, 'GUARD_STACK_DRIFT')
+            frame -= op['value']
             continue
         need(op['op']=='move' and 'register' in op['source'], 'X86_PREFIX')
         src = op['source']['register']
