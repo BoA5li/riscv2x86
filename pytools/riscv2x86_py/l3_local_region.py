@@ -101,6 +101,84 @@ def xd(row):
     return result
 
 
+BITWISE = {'fetch_xor':'xor', 'fetch_and':'and', 'fetch_or':'or'}
+
+
+def prefix(rows, limit, width, address, initial, value):
+    """Bind ABI values through register copies and a single stack initialization."""
+    origins = {initial:'initial', value:'input'}
+    start = None
+    for j,row in enumerate(rows[:limit]):
+        if row[1] == b'\xf3\x0f\x1e\xfa' and j == 0:
+            continue
+        op = xd(row)
+        if op['op'] == 'stack-add' and start is None:
+            continue
+        need(op['op']=='move' and 'register' in op['source'], 'X86_PREFIX')
+        src = op['source']['register']
+        dest = op['destination']
+        if 'register' in dest:
+            rd = dest['register']
+            need(rd != 4 and src != 4 and op['width'] >= width, 'X86_COPY_WIDTH')
+            origins[rd] = origins.get(src)
+        else:
+            need(start is None and dest==address and op['width']==width and
+                 origins.get(src)=='initial', 'X86_INIT')
+            start = j
+    need(start is not None, 'X86_INIT_MISSING')
+    return start, origins
+
+
+def bitwise_window(rows, i, atom, initial, value):
+    """Prove the retry invariant without assuming any loop-carried temporary."""
+    width = atom['width_bits']
+    need(i+2 < len(rows) and atom.get('result_semantics')=='old_value','BITWISE_SCOPE')
+    c,branch = xd(rows[i]),xd(rows[i+1])
+    need(c['op']=='cas' and c['locked'] and c['width']==width and
+         branch['op']=='branch' and not branch['equal'], 'BITWISE_CAS')
+    loop = next((j for j,(pc,_) in enumerate(rows[:i]) if pc==branch['target']),-1)
+    need(2 <= loop < i and c['address']['base']==4, 'BITWISE_BACKEDGE')
+    load = loop-1
+    while load>0 and rows[load][1] in (b'\x90', b'\x66\x90', b'\x0f\x1f\x00',
+                                     b'\x0f\x1f\x40\x00', b'\x0f\x1f\x44\x00\x00'):
+        load -= 1
+    first = xd(rows[load])
+    address = c['address']
+    need(first['op']=='move' and first['source']==address and
+         first['destination']=={'register':0} and first['width']==width, 'BITWISE_LOAD')
+    start,origins = prefix(rows,load,width,address,initial,value)
+    body = [xd(r) for r in rows[loop:i]]
+    written = set()
+    for op in body:
+        need(op['op'] in ('move',BITWISE[atom['rmw_operation']]) and
+             op['width']==width and 'register' in op['source'] and
+             'register' in op['destination'] and op['destination']['register'] not in (0,4),
+             'BITWISE_BODY')
+        written.add(op['destination']['register'])
+    # On entry and after every failed CMPXCHG, accumulator = current old value.
+    # Only untouched inputs survive arbitrary retries. Rebuild all other values.
+    terms = {r:'input' for r,v in origins.items() if v=='input' and r not in written}
+    terms[0] = 'old'
+    for op in body:
+        rd,rs = op['destination']['register'],op['source']['register']
+        need(rs in terms, 'BITWISE_SOURCE')
+        if op['op']=='move':
+            terms[rd]=terms[rs]
+        else:
+            need({terms.get(rd),terms[rs]}=={'old','input'}, 'BITWISE_OPERANDS')
+            terms[rd]='desired'
+    need(terms.get(c['desired'])=='desired', 'BITWISE_DESIRED')
+    end = i+2
+    reload = xd(rows[end])
+    need(reload['op']=='move' and reload['source']==address and reload['width']==width
+         and 'register' in reload['destination'] and reload['destination']['register']!=4,
+         'BITWISE_RELOAD')
+    ins = dict(operation=atom['rmw_operation'],width=width,resultRegister=0,
+               mechanism='x86-locked-cas-loop',ordering='ordinary-memory-full-order')
+    need(satisfies(ins,atom,'target'), 'BITWISE_OPERATION')
+    return start,end,loop,i,ins,{},0,rows[load][0]
+
+
 def target(rows,probe):
     atom=probe['operation']
     width=atom['width_bits']
@@ -148,11 +226,19 @@ def target(rows,probe):
     else:
         sites=[(j,atomic_instruction(b,62)) for j,(_,b) in enumerate(rows)]
         sites=[(j,m) for j,m in sites if m]
-        need(len(sites)==1,'X86_ATOM_COUNT')
+        cas=[j for j,(_,b) in enumerate(rows) if re.match(rb'(?:\xf0)?[\x40-\x4f]?\x0f\xb1',b)]
+        initial=registers[probe['roles'][0]]
+        if atom['rmw_operation'] in BITWISE and not sites:
+            need(len(cas)==1,'X86_CAS_COUNT')
+            return bitwise_window(rows,cas[0],atom,initial,value)
+        need(len(sites)==1 and not cas,'X86_ATOM_COUNT')
         i,ins=sites[0]
-        need(satisfies(ins,atom,'target') and ins['inputRegister']==value,'X86_RMW')
-        start,end,loop=i-1,i+1,None
+        need(satisfies(ins,atom,'target'),'X86_RMW_SEMANTICS')
         address={'base':ins['addressRegister'],'offset':ins['displacement']}
+        start,end,loop=i-1,i+1,None
+        if ins['inputRegister']!=value or i!=1:
+            start,origins=prefix(rows,i,width,address,initial,value)
+            need(origins.get(ins['inputRegister'])=='input','X86_RMW_INPUT')
     need(start>=0 and end<len(rows) and address['base']==4,'X86_STACK')
     init=xd(rows[start]); reload=xd(rows[end])
     need(init['op']==reload['op']=='move' and init['destination']==address==reload['source']
@@ -173,3 +259,4 @@ def window(rows,probe,side):
     if initial_read:
         body['initialReadPC'], = initial_read
     return dict(body,windowIdentity=identity(body))
+
