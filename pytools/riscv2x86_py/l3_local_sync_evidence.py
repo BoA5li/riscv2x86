@@ -87,7 +87,11 @@ def compare(model, reports, req, prior, scope, previous=None):
         report = reports[side]
         window = report['window']
         from .atomic_extrema import EXTREMA_RELATIONS
-        retries = seq or (side=='target' and op['rmw_operation'] in EXTREMA_RELATIONS)
+        from .l3_local_region import BITWISE
+        bitwise_retry = (op['rmw_operation'] in BITWISE and
+                         window['instruction']['mechanism']=='x86-locked-cas-loop')
+        retries = seq or (side=='target' and
+                          (op['rmw_operation'] in EXTREMA_RELATIONS or bitwise_retry))
         rows = report['facts']['attempts']
         count = probe.audit(model,report['stdout'])
         require(count>0 and report['result']['completed']==len(rows)==count
@@ -148,3 +152,4 @@ def compare(model, reports, req, prior, scope, previous=None):
     if previous is not None:
         require_json_match(result, previous.get("comparison"), "L3_LOCAL_SYNC_REPLAY")
     return result,reasons
+
