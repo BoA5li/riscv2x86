@@ -18,6 +18,7 @@ def main():
     parser.add_argument('--closed-program',action='store_true',required=True)
     parser.add_argument('--jobs',type=int,default=4)
     parser.add_argument('--reserve-gib',type=float,default=6)
+    parser.add_argument('--atomic-only',action='store_true',help='retest the original local-atomic pilot only')
     a=parser.parse_args()
     a.mode='pilot'
     check(a.jobs>0 and a.reserve_gib>0 and a.out!=a.previous,'invalid output or limits')
@@ -45,6 +46,8 @@ def main():
     catalog.mkdir(exist_ok=True)
     back={}
     for name in ('control','atomic','lrsc'):
+        if a.atomic_only and name=='lrsc':
+            continue
         module=importlib.import_module('riscv2x86_py.l3_'+name+'_backend')
         original=((a.previous if name=='control' else a.calibration)/'backends'/name/'backend.json').resolve(strict=True)
         path=original
@@ -73,8 +76,9 @@ def main():
               backends={n:p.sha(v) for n,v in back.items()})
     def run(i,g):
         p.execute(a,g,a.out/f"{i:03d}-{g['name']}",pins,records,programs,items,front,back)
-    done,failed,_=p.run_selected(pilots,'pilot',None,run)
-    result=dict(pins=pins,accepted=done,failedGroups=failed,semanticApproval=False)
+    selected=['local-atomic'] if a.atomic_only else None
+    done,failed,skipped=p.run_selected(pilots,'pilot',selected,run)
+    result=dict(skippedRoutes=skipped,pins=pins,accepted=done,failedGroups=failed,semanticApproval=False)
     p.save(a.out/'retest.json',result)
     print('ACCEPTED PROGRAMS',len(done),'REJECTED GROUPS',len(failed))
     if failed:
