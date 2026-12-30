@@ -77,3 +77,27 @@ class Windows(unittest.TestCase):
                        (5,'f00fb14c24fc'),(6,'74f2'),(6,'75f0'),(7,'8b4424f8')]:
             with self.subTest(code=code),self.assertRaises(ValueError):
                 machine(XOR[:i]+[code]+XOR[i+1:],'fetch_xor',32)
+
+    def test_protected_stack_windows(self):
+        guard=['4883ec18','64488b042528000000','4889442408','31c0']
+        for code,op,width in [
+            (['897c2404','f00fc1742404','8b442404','488b4c2408'],'fetch_add',32),
+            (['48893c24','4889f0','f0480fc10424','488b0c24','48890a'],'fetch_add',64),
+            (['897c2404','8b442404','89c7','89c1','31f7','f00fb17c2404','75f2',
+              '8b442404','488902'],'fetch_xor',32)]:
+            guarded=machine(guard+code,op,width)
+            self.assertEqual(guarded['byteWindow'],''.join(code[:-1]))
+            self.assertEqual(bool(guarded['retryPCs']),op=='fetch_xor')
+
+    def test_guard_rejections(self):
+        guard=['4883ec18','64488b042528000000','4889442408','31c0']
+        code=['48893c24','4889f0','f0480fc10424','488b0c24','c3']
+        for i,bad in [(0,'4883ec08'),(1,'64488b042530000000'),(1,'65488b042528000000'),
+                      (2,'4889442404'),(2,'48894c2408'),(3,'31f6')]:
+            with self.subTest(bad=bad),self.assertRaises(ValueError):
+                machine(guard[:i]+[bad]+guard[i+1:]+code)
+        for extra in [guard,['4883ec10'],['488b0424']]:
+            with self.assertRaises(ValueError):
+                machine(guard+extra+code)
+        with self.assertRaises(ValueError):
+            machine(guard+code[:1]+code[2:])
