@@ -4,6 +4,7 @@ from .l3_local_region import instructions, rv_slot
 from .l3_trace_support import Elf, digest, run
 from .l3_control_deployment import region_of
 from .l3_projected_observation import check_events
+from .l3_private_access import sp_delta, verify as verify_private
 
 
 def local_offset(binary, name, pc, projection, fn):
@@ -53,19 +54,6 @@ def local_offset(binary, name, pc, projection, fn):
         require(op.op_name == 'DW_OP_fbreg' and op.args[0]+projection['objectBytes'] <= 0,
                 'DEBUG_OFFSET')
         return op.args[0]
-
-
-def sp_delta(raw):
-    w = int.from_bytes(raw, 'little')
-    if len(raw) == 4 and w & 0xfffff == 0x10113:
-        return int.from_bytes(raw, 'little', signed=True) >> 20
-    if len(raw) == 2:
-        if w & 0xef83 == 0x0101:
-            return ((w >> 2) & 31) - ((w >> 12) & 1)*32
-        if w & 0xef83 == 0x6101:
-            return (((w >> 6 & 1)<<4) | ((w >> 2 & 1)<<5) |
-                    ((w >> 5 & 1)<<6) | ((w >> 3 & 3)<<7)) - (w >> 12 & 1)*512
-    raise ValueError('L3_REGION_SP_ADJUSTMENT')
 
 
 def frame_window(rows, offset, projection):
@@ -159,8 +147,7 @@ def plan(work, fn, projection, side):
     if rv and private:
         block = [b for pc,b in rows if start<=pc<end]
         size = projection['objectBytes']
-        require(len(block)==4 and sp_delta(block[0])==-size and sp_delta(block[-1])==size,
-                'PRIVATE_SP')
+        verify_private(block, projection)
         offset = delta-size
     else:
         debug = work/'layout'
@@ -200,3 +187,4 @@ def compare(projection, raw, window, count):
     result = check_events(projection,dict(paths=paths,memory=memory),
                           dict(start=start,end=end),count,bases=bases)
     return result,bases
+
