@@ -1,5 +1,6 @@
 """Read-only inventory, immutable snapshot and offline integrity check for Q/R evidence."""
 import argparse
+import re
 import hashlib
 import json
 import os
@@ -124,7 +125,48 @@ def snapshot(a):
         return
     dest = a.dest.resolve()
     require(not any(dest.is_relative_to(p.resolve()) for p in roots), 'nested destination')
-    require(shutil.disk_usage(dest.parent).free > total + 6*2**30, 'need logical size plus 6 GiB free')
+    fs = os.statvfs(dest.parent)
+    block = fs.f_frsize or 4096
+    sizes, keys, refs = {}, {}, {}
+    def inspect(x, field=''):
+        if isinstance(x, dict):
+            for k,v in x.items():
+                inspect(k, '<key>')
+                inspect(v, k)
+        elif isinstance(x, list):
+            for v in x:
+                inspect(v, field)
+        elif isinstance(x, str) and '/experiment/results/' in x:
+            for hit in re.finditer(r'/[^\s"\x00]*?/experiment/results/([^/\s"]+)[^\s"]*', x):
+                target = Path(re.sub(r':\d+(?::\d+)?$', '', hit.group()))
+                if target in paths:
+                    continue
+                pair = (hit[1], field[:90])
+                if pair not in refs:
+                    refs[pair] = [0, str(p), str(target)[:350]]
+                refs[pair][0] += 1
+    for p in files:
+        key = (digest(p), p.stat().st_mode & 0o777)
+        keys[p] = key
+        sizes[key] = p.stat().st_size
+        if p.suffix == '.json':
+            inspect(read(p))
+    for pair, row in sorted(refs.items()):
+        print('REVIEW', *pair, *row)
+    payload = sum(((s+block-1)//block)*block for s in sizes.values())
+    metadata = (len(paths)-len(files)+len(sizes))*block + sum(
+        len(json.dumps(str(p)))+256 for p in paths) + 128*2**20
+    reserve = 6*2**30
+    free = shutil.disk_usage(dest.parent).free
+    print('unique', len(sizes), 'payload GiB', round(payload/2**30,3),
+          'overhead estimate GiB', round(metadata/2**30,3),
+          'required incl reserve GiB', round((payload+metadata+reserve)/2**30,3),
+          'free GiB', round(free/2**30,3))
+    require(not dest.exists(), 'destination exists')
+    require(free >= payload+metadata+reserve, 'insufficient space, no snapshot started')
+    if a.action == 'plan':
+        print('SPACE PLAN PASS')
+        return
     dest.mkdir(mode=0o700)
     tree = dest/'tree'
     def local(p):
@@ -136,10 +178,13 @@ def snapshot(a):
     for p in files:
         d = local(p)
         d.parent.mkdir(parents=True, exist_ok=True)
-        key = (digest(p), p.stat().st_mode & 0o777)
+        key = keys[p]
+        if len(copies) % 128 == 0:
+            require(shutil.disk_usage(dest).free >= reserve, 'reserve reached')
         if key in copies:
             os.link(copies[key], d)
         else:
+            require(shutil.disk_usage(dest).free >= reserve+sizes[key]+block, 'reserve reached')
             shutil.copyfile(p, d)
             d.chmod(key[1])
             require(digest(d) == key[0], p)
@@ -153,6 +198,7 @@ def snapshot(a):
     for p in files:
         require(entries[str(p.relative_to('/'))][1] == digest(p), p)
     mf = dest/'manifest.json'
+    require(shutil.disk_usage(dest).free >= reserve+sum(len(json.dumps(str(p)))+256 for p in paths), "manifest reserve")
     mf.write_text(json.dumps(dict(entries=entries, formalReplay=False), sort_keys=True))
     print('MANIFEST', digest(mf), 'unique files', len(copies))
     verify(dest, digest(mf))
@@ -161,7 +207,7 @@ def snapshot(a):
 if __name__ == '__main__':
     cli = argparse.ArgumentParser()
     sub = cli.add_subparsers(dest='action', required=True)
-    for action in ['scan','create','verify']:
+    for action in ['scan','plan','create','verify']:
         parser = sub.add_parser(action)
         if action != 'verify':
             for name in 'm k p4 q r s corpus'.split():
