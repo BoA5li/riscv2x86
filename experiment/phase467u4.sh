@@ -9,7 +9,7 @@ PIN=$4
 R=$PWD/experiment/results
 S=$B/experiment/results
 T=$A/tree
-D=$A/supplement-v1
+D=$A/supplement-v2
 U=$(dirname "$(realpath "$0")")
 export PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PWD/experiment:$PWD/pytools:$PWD"
 unset RISCV2X86_RVC_COMPAT
@@ -18,6 +18,7 @@ test "$R" != "$S"
 for dir in "$A" "$U" "$L"; do
     case "$dir/" in "$R/"*|"$S/"*) exit 2;; esac
 done
+export GIT_OPTIONAL_LOCKS=0
 python -u "$U/phase467u.py" verify --dest "$A" --sha256 "$PIN"
 mapfile -t paths < <(python - "$T" "$R" "$S" <<'PY'
 import json,sys
@@ -55,10 +56,22 @@ def check(ok,p):
     if not ok: raise ValueError(str(p))
 check(manifest.resolve()==manifest and manifest.is_relative_to(root),manifest)
 doc=json.loads(manifest.read_bytes())
-paths={manifest,*(Path(p) for p in doc['files'])}
-paths.update(p for p in (manifest.parent/'calibration').rglob('*') if p.is_file())
-check(bool(doc['files']),manifest)
+import os
 tmp.mkdir(mode=0o700)
+trees=[manifest.parent/n for n in ('source','dependency-preparation','calibration')]
+links={}
+for tree in trees:
+    check(tree.is_dir() and tree.resolve()==tree,tree)
+    for f in tree.rglob('*'):
+        if f.is_symlink():
+            link=os.readlink(f)
+            check(not os.path.isabs(link) and f.resolve().is_relative_to(tree),f)
+            links[str(Path('results')/f.relative_to(root))]=link
+    check(shutil.disk_usage(tmp.parent).free>4*2**30+sum(f.stat().st_size+4096 for f in tree.rglob('*') if not f.is_symlink()),tree)
+    shutil.copytree(tree,tmp/'results'/tree.relative_to(root),symlinks=True)
+paths={manifest,*(Path(p) for p in doc['files'])}
+paths.update(p for tree in trees for p in tree.rglob('*') if not p.is_symlink() and p.is_file())
+check(bool(doc['files']),manifest)
 hashes={}
 for p in sorted(paths):
     check(p.is_absolute() and p.is_file(),p)
@@ -70,11 +83,11 @@ for p in sorted(paths):
     check(shutil.disk_usage(tmp).free>4*2**30+p.stat().st_size,p)
     d=tmp/'results'/p.relative_to(root)
     d.parent.mkdir(parents=True,exist_ok=True)
-    shutil.copy2(p,d)
+    if not d.exists(): shutil.copy2(p,d)
     h=digest(p)
     check(digest(d)==h,p)
     hashes[str(d.relative_to(tmp))]=h
-(tmp/'index.json').write_text(json.dumps(dict(parent=sys.argv[4],files=hashes),sort_keys=True))
+(tmp/'index.json').write_text(json.dumps(dict(parent=sys.argv[4],links=links,files=hashes),sort_keys=True))
 tmp.rename(out)
 print('SUPPLEMENT FILES',len(hashes))
 PY
@@ -86,6 +99,8 @@ from pathlib import Path
 d=Path(sys.argv[1])
 i=json.loads((d/'index.json').read_bytes())
 if i['parent']!=sys.argv[2] or not i['files']: raise ValueError('parent')
+import os
+if {str(p.relative_to(d)):os.readlink(p) for p in (d/'results').rglob('*') if p.is_symlink()}!=i['links']: raise ValueError('links changed')
 for name,h in i['files'].items():
     p=d/name
     if not p.resolve().is_relative_to(d) or hashlib.sha256(p.read_bytes()).hexdigest()!=h: raise ValueError(name)
@@ -104,6 +119,14 @@ bind_ro "$D/results" "$S"
 bind_ro "$T$front" "$front"
 bind_ro "$T$corpus" "$corpus"
 echo 'ISOLATED RESULTS MOUNTS READY'
+python -u - "$4" <<'CHECK'
+import json,sys
+from pathlib import Path
+from riscv2x86_py.l3_qemu_backend import validate_backend
+control=Path(sys.argv[1])/'backends/control/backend.json'
+validate_backend(Path(json.loads(control.read_bytes())['baseBackendPath']))
+print('ISOLATED BASE BACKEND PASS')
+CHECK
 python -u "$L/audit.py" --m "$1" --k "$2" --p4 "$3" --out "$4" --report "$L/report"
 for f in summary.json programs.csv probes.csv review.csv sources.json; do
     cmp "$5/$f" "$L/report/$f"
