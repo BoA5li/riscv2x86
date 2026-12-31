@@ -103,6 +103,11 @@ def select(a):
 
 def snapshot(a):
     roots = select(a)
+    extra = getattr(a, 'include', [])
+    for item in extra:
+        require(item.is_relative_to(a.q.parents[1]) and item != a.q.parents[1], item)
+        print('EXTRA', item)
+    roots = roots + extra
     paths = set()
     def collect(p):
         if p in paths:
@@ -123,7 +128,9 @@ def snapshot(a):
     print('files', len(files), 'links', len(links), 'logical GiB', round(total/2**30, 3))
     if a.action == 'scan':
         return
+    require(not os.path.lexists(a.dest), 'destination exists')
     dest = a.dest.resolve()
+    require(not os.path.lexists(dest.with_name(dest.name+'.partial')), 'partial snapshot exists')
     require(not any(dest.is_relative_to(p.resolve()) for p in roots), 'nested destination')
     fs = os.statvfs(dest.parent)
     block = fs.f_frsize or 4096
@@ -139,13 +146,19 @@ def snapshot(a):
         elif isinstance(x, str) and '/experiment/results/' in x:
             for hit in re.finditer(r'/[^\s"\x00]*?/experiment/results/([^/\s"]+)[^\s"]*', x):
                 target = Path(re.sub(r':\d+(?::\d+)?$', '', hit.group()))
+                if target not in paths and '.c:' in str(target):
+                    source = Path(str(target).split('.c:', 1)[0]+'.c')
+                    if source in paths:
+                        continue
                 if target in paths:
                     continue
                 pair = (hit[1], field[:90])
                 if pair not in refs:
                     refs[pair] = [0, str(p), str(target)[:350]]
                 refs[pair][0] += 1
-    for p in files:
+    for i,p in enumerate(files, 1):
+        if i % 10000 == 0:
+            print('HASH', i, len(files), flush=True)
         key = (digest(p), p.stat().st_mode & 0o777)
         keys[p] = key
         sizes[key] = p.stat().st_size
@@ -156,7 +169,9 @@ def snapshot(a):
     payload = sum(((s+block-1)//block)*block for s in sizes.values())
     metadata = (len(paths)-len(files)+len(sizes))*block + sum(
         len(json.dumps(str(p)))+256 for p in paths) + 128*2**20
-    reserve = 6*2**30
+    gib = getattr(a, 'reserve_gib', 6)
+    require(gib >= 1, 'reserve must be positive')
+    reserve = gib*2**30
     free = shutil.disk_usage(dest.parent).free
     print('unique', len(sizes), 'payload GiB', round(payload/2**30,3),
           'overhead estimate GiB', round(metadata/2**30,3),
@@ -167,7 +182,10 @@ def snapshot(a):
     if a.action == 'plan':
         print('SPACE PLAN PASS')
         return
+    final = dest
+    dest = final.with_name(final.name+'.partial')
     dest.mkdir(mode=0o700)
+    print('STAGING', dest)
     tree = dest/'tree'
     def local(p):
         return tree/p.relative_to('/')
@@ -175,11 +193,13 @@ def snapshot(a):
         if p not in links and p.is_dir():
             local(p).mkdir(parents=True, exist_ok=True)
     copies = {}
-    for p in files:
+    for i,p in enumerate(files, 1):
+        if i % 10000 == 0:
+            print('COPY', i, len(files), flush=True)
         d = local(p)
         d.parent.mkdir(parents=True, exist_ok=True)
         key = keys[p]
-        if len(copies) % 128 == 0:
+        if i % 128 == 0:
             require(shutil.disk_usage(dest).free >= reserve, 'reserve reached')
         if key in copies:
             os.link(copies[key], d)
@@ -193,7 +213,7 @@ def snapshot(a):
         d = local(p)
         d.parent.mkdir(parents=True, exist_ok=True)
         d.symlink_to(os.path.relpath(local(t), d.parent))
-    require(select(a) == roots, 'source changed')
+    require(select(a) + extra == roots, 'source changed')
     entries = inventory(tree)
     for p in files:
         require(entries[str(p.relative_to('/'))][1] == digest(p), p)
@@ -202,6 +222,9 @@ def snapshot(a):
     mf.write_text(json.dumps(dict(entries=entries, formalReplay=False), sort_keys=True))
     print('MANIFEST', digest(mf), 'unique files', len(copies))
     verify(dest, digest(mf))
+    require(not os.path.lexists(final), 'destination appeared')
+    dest.rename(final)
+    print('SNAPSHOT READY', final, digest(final/'manifest.json'))
 
 
 if __name__ == '__main__':
@@ -209,6 +232,10 @@ if __name__ == '__main__':
     sub = cli.add_subparsers(dest='action', required=True)
     for action in ['scan','plan','create','verify']:
         parser = sub.add_parser(action)
+        if action in ('plan','create'):
+            parser.add_argument('--reserve-gib', type=int, default=6)
+            parser.add_argument('--include', type=lambda s: Path(s).resolve(strict=True),
+                                action='append', default=[])
         if action != 'verify':
             for name in 'm k p4 q r s corpus'.split():
                 parser.add_argument('--'+name, type=lambda s: Path(s).resolve(strict=True), required=True)
